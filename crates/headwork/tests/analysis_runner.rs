@@ -48,7 +48,7 @@ fn world(extra: &str) -> World {
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n{extra}"
     );
-    let config = Config::parse_tuned(&text, "test").unwrap();
+    let config = Config::parse_tuned(&text.replace("@MAIN@", &main_text), "test").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))
@@ -676,4 +676,189 @@ fn a_full_in_progress_column_holds_the_analyzers_and_analyzers_hold_no_place() {
         1,
         "the analyzers hold no In progress place"
     );
+}
+
+/// Starts a task for an item of its own, then makes `then` happen in the store the moment the runner claims an idea; `$TASK` and
+/// `$ITEM` in it are the task and the claimed item.
+fn on_claim(w: &mut World, then: &str) {
+    let other = w.idea("Another item");
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    headwork::ops::backlog::start_now(&mut w.store, &env, other).unwrap();
+    let task = w.store.backlog_item(other).unwrap().task.unwrap().id;
+    let then = then
+        .replace("$TASK", &task.to_string())
+        .replace("$ITEM", "json_extract(NEW.data, '$.item')");
+    w.sql(&format!(
+        "CREATE TRIGGER on_claim AFTER INSERT ON events WHEN NEW.type = 'analysis-claimed' BEGIN {then}; END;"
+    ));
+}
+
+#[test]
+fn an_idea_another_start_took_after_the_claim_is_left_alone() {
+    let mut w = world("");
+    on_claim(
+        &mut w,
+        "UPDATE backlog_items SET status = 'in_progress', task_id = $TASK WHERE id = $ITEM",
+    );
+    let id = w.idea("Raced idea");
+    w.pump();
+    assert_eq!(w.events("analysis-claimed").len(), 1, "it was claimed");
+    assert!(w.events("analysis-started").is_empty(), "not started");
+    assert!(w.events("analysis-start-failed").is_empty(), "no failure");
+    assert!(w.events("analysis-runner-error").is_empty(), "no error");
+    assert_eq!(w.status(id), BacklogStatus::InProgress, "as it was taken");
+}
+
+#[test]
+fn an_analyzer_that_took_the_slot_after_the_claim_sends_the_idea_back_without_an_error() {
+    let mut w = world("");
+    on_claim(
+        &mut w,
+        "INSERT INTO events (at, actor, type, data) VALUES (NEW.at, 'user', 'backlog-moved',
+             json_object('item', 0, 'kind', 'analyze', 'task', $TASK))",
+    );
+    let id = w.idea("Capped idea");
+    w.pump();
+    assert_eq!(w.events("analysis-claimed").len(), 1, "it was claimed");
+    assert_eq!(w.events("analysis-claim-released").len(), 1, "given back");
+    assert!(w.events("analysis-started").is_empty(), "not started");
+    assert!(w.events("analysis-start-failed").is_empty(), "no failure");
+    assert!(w.events("analysis-runner-error").is_empty(), "no error");
+    assert_eq!(w.status(id), BacklogStatus::Backlog, "still an idea");
+    assert_eq!(
+        w.store.analyzers_holding().unwrap(),
+        1,
+        "only the other analyzer holds a slot"
+    );
+}
+
+#[test]
+fn the_cap_holds_for_headwork_and_not_for_the_user() {
+    let mut w = world("");
+    let ideas = ["One", "Two", "Three"].map(|text| w.idea(text));
+    let mut analyze = |actor: Actor, id: i64| {
+        let env = Env {
+            home: &w.home,
+            config: &w.config,
+            host: &w.host,
+            exe: Path::new(EXE),
+            actor,
+        };
+        headwork::ops::backlog::analyze(&mut w.store, &env, &[id], (None, false))
+            .unwrap()
+            .remove(0)
+            .refused
+    };
+    assert_eq!(analyze(Actor::User, ideas[0]), None, "the first");
+    let refused = analyze(Actor::Tick, ideas[1]).unwrap();
+    assert!(refused.contains("max_analyzers 1"), "{refused}");
+    assert_eq!(analyze(Actor::User, ideas[2]), None, "the user's own");
+}
+
+impl World {
+    fn worktree_command(&mut self, project: &str, command: &str) {
+        let name = headwork_core::ProjectName::new(project).unwrap();
+        self.config.projects.get_mut(&name).unwrap().worktree_new = command.to_owned().into();
+    }
+
+    fn analyze_as_user(&mut self, id: i64) -> Option<String> {
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new(EXE),
+            actor: Actor::User,
+        };
+        headwork::ops::backlog::analyze(&mut self.store, &env, &[id], (None, false))
+            .unwrap()
+            .remove(0)
+            .refused
+    }
+
+    fn move_as_user(&mut self, id: i64, target: Target) {
+        let request = BacklogMove::new(target, BacklogActor::User, Actor::User, true)
+            .with_reason(Some("not now"));
+        self.store.move_backlog_item(id, &request).unwrap();
+    }
+}
+
+/// A world of two projects where the worktree command of `demo` is broken and the runner has met it with the returned idea; the
+/// second idea of `demo` waits.
+fn broken_demo() -> (World, i64, i64) {
+    let mut w = world(
+        "[project.rock]\nmain = \"@MAIN@\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
+         worktree_path = \"{main}-rock-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/rock\"]\n",
+    );
+    w.worktree_command("demo", "exit 3");
+    let first = w.idea("First idea");
+    let second = w.idea("Second idea");
+    for _ in 0..3 {
+        w.pump();
+    }
+    assert!(w.status(first).block().is_some(), "{:?}", w.status(first));
+    assert_eq!(w.status(second), BacklogStatus::Backlog, "not tried");
+    (w, first, second)
+}
+
+#[test]
+fn an_analyzer_that_fails_at_launch_blocks_its_idea_and_holds_the_project_for_an_hour() {
+    let (mut w, first, second) = broken_demo();
+    let errors = w.events("analysis-runner-error");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let error = errors[0]["error"].as_str().unwrap();
+    assert!(
+        error.contains(&format!("backlog analyze {first}")),
+        "{error}"
+    );
+    assert!(w.events("analysis-runner-ok").is_empty(), "still failing");
+    w.move_as_user(first, Target::Cancelled);
+    w.pump();
+    assert_eq!(
+        w.status(second),
+        BacklogStatus::Backlog,
+        "held whatever becomes of the first"
+    );
+    w.sql(
+        "UPDATE events SET at = '2000-01-01T00:00:00.000Z' WHERE type = 'analysis-start-failed';",
+    );
+    w.pump();
+    assert!(w.status(second).block().is_some(), "tried an hour later");
+}
+
+#[test]
+fn a_failed_launch_holds_only_its_own_project() {
+    let (mut w, _, second) = broken_demo();
+    let rock = w.add(&draft("rock", "Rock idea"), &ItemShape::default());
+    w.config.dispatch.max_analyzers = 2;
+    w.pump();
+    assert_eq!(w.status(rock), BacklogStatus::InProgress, "rock is sound");
+    w.pump();
+    assert_eq!(
+        w.status(second),
+        BacklogStatus::Backlog,
+        "an analyzer of rock does not free demo"
+    );
+    assert!(
+        w.store.analysis_retry_waiting().unwrap(),
+        "demo's failure is still waited out"
+    );
+}
+
+#[test]
+fn an_analyzer_that_starts_ends_the_hold_and_one_that_fails_does_not() {
+    let (mut w, first, second) = broken_demo();
+    assert!(w.analyze_as_user(first).is_some(), "still broken");
+    w.pump();
+    assert_eq!(w.status(second), BacklogStatus::Backlog, "still held");
+    w.worktree_command("demo", "builtin");
+    assert_eq!(w.analyze_as_user(first), None, "repaired");
+    w.config.dispatch.max_analyzers = 2;
+    w.pump();
+    assert_eq!(w.status(second), BacklogStatus::InProgress, "free again");
 }

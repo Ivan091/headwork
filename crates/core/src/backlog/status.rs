@@ -1154,11 +1154,11 @@ fn analyze(
         BacklogActor::Headwork => matches!(from, BacklogStatus::Backlog) && !facts.analyzed,
         BacklogActor::Explorer | BacklogActor::Worker => false,
     };
+    if let (Some(task), BacklogActor::User | BacklogActor::Headwork) = (facts.live_task, actor) {
+        return Err(MoveRefusal::TaskWorks(task.to_owned()));
+    }
     if !from_allowed || !actor_allowed {
         return Err(not_allowed(actor, Some(from.kind()), &Target::InProgress));
-    }
-    if let Some(task) = facts.live_task {
-        return Err(MoveRefusal::TaskWorks(task.to_owned()));
     }
     if !facts.has_project {
         return Err(MoveRefusal::NoProject);

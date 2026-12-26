@@ -218,7 +218,7 @@ fn a_tab_of_a_session_that_is_gone_does_not_exist() {
 #[test]
 fn a_listing_that_times_out_stays_a_timeout() {
     let labels = common::tempdir();
-    let recorder = Recorder::default().then_failing(TIMED_OUT);
+    let recorder = Recorder::default().always_failing(TIMED_OUT);
     let zellij = host(&recorder, labels.path());
     zellij.begin_pass();
     for _ in 0..2 {

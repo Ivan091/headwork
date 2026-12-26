@@ -15,13 +15,17 @@ use crate::{Store, StoreError};
 /// it never does.
 pub const EVENT_ANALYSIS_CLAIMED: &str = "analysis-claimed";
 
+/// The event of an analysis runner claim given back (`item`): another analyzer took the slot before the item's own started.
+pub const EVENT_ANALYSIS_CLAIM_RELEASED: &str = "analysis-claim-released";
+
 /// The event of an analysis runner pass, or a start inside it, that failed (`error`); the pass goes on where it can.
 pub const EVENT_ANALYSIS_RUNNER_ERROR: &str = "analysis-runner-error";
 
 /// The event of an analysis runner pass that went through without an error after a failing one.
 pub const EVENT_ANALYSIS_RUNNER_OK: &str = "analysis-runner-ok";
 
-/// The event of an analyzer start that failed after its claim (`item`, `error`).
+/// The event of an analyzer start that failed after its claim (`item`, `error`, `launched`: whether its task existed and failed at
+/// launch, which holds the other ideas of the project back).
 ///
 /// It releases the claim's slot at once and keeps the item out of the runner's ideas for [`RETRY_AFTER_S`] seconds, so the
 /// other ideas get their turn.
@@ -37,7 +41,8 @@ pub const RETRY_AFTER_S: u32 = 3600;
 /// paused, blocked or waiting on a dependency), past their `not_before`, every dependency done, and never worked on: no
 /// move ever linked a task to it (an analyzer, a Start now, a spawn) and no analysis of it was ever logged. A grill Park
 /// therefore never brings an idea back: the analysis it ends is logged. An idea whose start failed within
-/// [`RETRY_AFTER_S`] seconds waits.
+/// [`RETRY_AFTER_S`] seconds waits, and so does every idea of a project whose analyzer failed at launch that lately, until an
+/// analyzer of the project starts: a worktree command that is broken would take them all.
 const CANDIDATE: &str = "t.parent_id IS NULL AND t.owner = 'agent' AND t.status = 'backlog'
     AND (t.not_before IS NULL OR t.not_before <= date('now', 'localtime'))
     AND NOT EXISTS (SELECT 1 FROM backlog_deps d JOIN backlog_items o ON o.id = d.depends_on_id
@@ -47,7 +52,13 @@ const CANDIDATE: &str = "t.parent_id IS NULL AND t.owner = 'agent' AND t.status 
                     AND (json_extract(e.data, '$.task') IS NOT NULL OR json_extract(e.data, '$.kind') = 'analysis'))
     AND NOT EXISTS (SELECT 1 FROM events f WHERE f.type = ?2
                     AND json_extract(f.data, '$.item') = t.id
-                    AND f.at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?3 || ' seconds'))";
+                    AND f.at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?3 || ' seconds'))
+    AND NOT EXISTS (SELECT 1 FROM events f JOIN backlog_items l ON l.id = json_extract(f.data, '$.item')
+                    WHERE f.type = ?2 AND l.project = t.project AND json_extract(f.data, '$.launched')
+                    AND f.at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?3 || ' seconds')
+                    AND NOT EXISTS (SELECT 1 FROM events e JOIN tasks k ON k.id = json_extract(e.data, '$.task')
+                                    WHERE e.type = ?1 AND e.id > f.id AND json_extract(e.data, '$.kind') = 'analyze'
+                                    AND k.project = l.project AND k.state <> 'failed'))";
 
 /// What an analysis claim found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,8 +70,9 @@ pub enum AnalysisClaim {
 }
 
 /// The analyzers that hold a slot: tasks not over that a move of kind `analyze` linked to an item, whoever started them,
-/// plus claims younger than [`CLAIM_HOLD_S`] whose item no analyze move and no failed start followed.
-fn holding(conn: &Connection) -> Result<u32, StoreError> {
+/// plus claims younger than [`CLAIM_HOLD_S`] whose item no analyze move and no failed start followed; a claim of the item
+/// `except` is left out.
+fn holding(conn: &Connection, except: Option<i64>) -> Result<u32, StoreError> {
     let count: i64 = conn.query_row(
         "SELECT
            (SELECT count(DISTINCT k.id) FROM events e JOIN tasks k ON k.id = json_extract(e.data, '$.task')
@@ -68,20 +80,33 @@ fn holding(conn: &Connection) -> Result<u32, StoreError> {
             AND k.state NOT IN ('closed', 'dropped', 'failed'))
          + (SELECT count(*) FROM events c WHERE c.type = ?2
             AND c.at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?3 || ' seconds')
+            AND json_extract(c.data, '$.item') IS NOT ?5
             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.type = ?1 AND e.id > c.id AND json_valid(e.data)
                             AND json_extract(e.data, '$.item') = json_extract(c.data, '$.item')
                             AND json_extract(e.data, '$.kind') = 'analyze')
-            AND NOT EXISTS (SELECT 1 FROM events f WHERE f.type = ?4 AND f.id > c.id
+            AND NOT EXISTS (SELECT 1 FROM events f WHERE f.type IN (?4, ?6) AND f.id > c.id
                             AND json_extract(f.data, '$.item') = json_extract(c.data, '$.item')))",
         params![
             EVENT_BACKLOG_MOVED,
             EVENT_ANALYSIS_CLAIMED,
             CLAIM_HOLD_S,
-            EVENT_ANALYSIS_START_FAILED
+            EVENT_ANALYSIS_START_FAILED,
+            except,
+            EVENT_ANALYSIS_CLAIM_RELEASED
         ],
         |row| row.get(0),
     )?;
     Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+/// Refuses an analyzer of item `id` while `max` others hold a slot. Its own claim does not count, so the runner that holds it is
+/// stopped only by an analyzer that took the slot after the claim.
+pub(crate) fn check_cap(conn: &Connection, id: i64, max: u32) -> Result<(), StoreError> {
+    let others = holding(conn, Some(id))?;
+    if others >= max {
+        return Err(StoreError::AnalyzersFull { id, others, max });
+    }
+    Ok(())
 }
 
 fn is_candidate(conn: &Connection, id: i64) -> Result<bool, StoreError> {
@@ -99,9 +124,16 @@ fn is_candidate(conn: &Connection, id: i64) -> Result<bool, StoreError> {
 
 fn claimed_lately(conn: &Connection, id: i64) -> Result<bool, StoreError> {
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM events WHERE type = ?1 AND json_extract(data, '$.item') = ?2
-         AND at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?3 || ' seconds'))",
-        params![EVENT_ANALYSIS_CLAIMED, id, CLAIM_HOLD_S],
+        "SELECT EXISTS (SELECT 1 FROM events c WHERE c.type = ?1 AND json_extract(c.data, '$.item') = ?2
+         AND c.at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?3 || ' seconds')
+         AND NOT EXISTS (SELECT 1 FROM events r WHERE r.type = ?4 AND r.id > c.id
+                         AND json_extract(r.data, '$.item') = ?2))",
+        params![
+            EVENT_ANALYSIS_CLAIMED,
+            id,
+            CLAIM_HOLD_S,
+            EVENT_ANALYSIS_CLAIM_RELEASED
+        ],
         |row| row.get(0),
     )?)
 }
@@ -141,7 +173,7 @@ impl Store {
     ///
     /// Returns a read error.
     pub fn analyzers_holding(&self) -> Result<u32, StoreError> {
-        holding(&self.conn)
+        holding(&self.conn, None)
     }
 
     /// Claims a slot for the analyzer of item `id`: in one immediate transaction it reads the item again and logs
@@ -171,7 +203,7 @@ impl Store {
         if claimed_lately(&tx, id)? {
             return Ok(AnalysisClaim::Skipped(format!("#{id} is claimed already")));
         }
-        let now = holding(&tx)?;
+        let now = holding(&tx, None)?;
         if now >= max {
             return Ok(AnalysisClaim::Skipped(format!(
                 "{now} analyzers hold a slot, max_analyzers {max}"
@@ -193,25 +225,48 @@ impl Store {
         Ok(AnalysisClaim::Claimed)
     }
 
+    /// Gives the claim of item `id` back ([`EVENT_ANALYSIS_CLAIM_RELEASED`]): its slot is free, and the item may be claimed again.
+    ///
+    /// # Errors
+    ///
+    /// Returns a write error.
+    pub fn release_analysis_claim(&self, id: i64, by: Actor) -> Result<(), StoreError> {
+        insert_event(
+            &self.conn,
+            by,
+            None,
+            None,
+            EVENT_ANALYSIS_CLAIM_RELEASED,
+            &serde_json::json!({ "item": id }),
+        )
+    }
+
     /// Records that the analyzer start of claimed item `id` failed with `error` ([`EVENT_ANALYSIS_START_FAILED`]): the claim's
     /// slot is free at once and the item waits [`RETRY_AFTER_S`] seconds.
     ///
     /// # Errors
     ///
     /// Returns a write error.
-    pub fn analysis_start_failed(&self, id: i64, error: &str, by: Actor) -> Result<(), StoreError> {
+    pub fn analysis_start_failed(
+        &self,
+        id: i64,
+        error: &str,
+        launched: bool,
+        by: Actor,
+    ) -> Result<(), StoreError> {
         insert_event(
             &self.conn,
             by,
             None,
             None,
             EVENT_ANALYSIS_START_FAILED,
-            &serde_json::json!({ "item": id, "error": error }),
+            &serde_json::json!({ "item": id, "error": error, "launched": launched }),
         )
     }
 
-    /// Whether an idea waits out a failed start: an [`EVENT_ANALYSIS_START_FAILED`] younger than [`RETRY_AFTER_S`] whose item
-    /// is still in `backlog` with no analyze move since. While one waits, a pass cannot tell the runner works again.
+    /// Whether a failed start is waited out: an [`EVENT_ANALYSIS_START_FAILED`] younger than [`RETRY_AFTER_S`] whose item is still
+    /// in `backlog`, or whose task failed at launch, with no analyzer started since for the item or, after a failed launch, for
+    /// its project. While one waits, a pass cannot tell the runner works again.
     ///
     /// # Errors
     ///
@@ -219,10 +274,13 @@ impl Store {
     pub fn analysis_retry_waiting(&self) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM events f JOIN backlog_items t ON t.id = json_extract(f.data, '$.item')
-             WHERE f.type = ?1 AND t.status = 'backlog'
+             WHERE f.type = ?1 AND (t.status = 'backlog' OR json_extract(f.data, '$.launched'))
              AND f.at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?2 || ' seconds')
-             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.type = ?3 AND e.id > f.id AND json_valid(e.data)
-                             AND json_extract(e.data, '$.item') = t.id AND json_extract(e.data, '$.kind') = 'analyze'))",
+             AND NOT EXISTS (SELECT 1 FROM events e JOIN tasks k ON k.id = json_extract(e.data, '$.task')
+                             WHERE e.type = ?3 AND e.id > f.id AND json_extract(e.data, '$.kind') = 'analyze'
+                             AND (json_extract(e.data, '$.item') = t.id
+                                  OR (json_extract(f.data, '$.launched') AND k.project = t.project))
+                             AND k.state <> 'failed'))",
             params![EVENT_ANALYSIS_START_FAILED, RETRY_AFTER_S, EVENT_BACKLOG_MOVED],
             |row| row.get(0),
         )?)

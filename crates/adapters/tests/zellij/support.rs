@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use headwork_adapters::host::zellij::{Client, ListedPane, Runner, Zellij, parse_panes};
+use headwork_adapters::host::zellij::{Client, Clock, ListedPane, Runner, Zellij, parse_panes};
 use headwork_adapters::host::{HostError, PaneId, PaneTree, SurfaceId, WorkspaceId};
 
 /// A failure message the recorder answers as a command that did not finish in time.
@@ -12,7 +12,8 @@ pub(crate) const TIMED_OUT: &str = "<timed out>";
 #[derive(Debug, Default)]
 pub(crate) struct Recorder {
     pub(crate) answers: RefCell<VecDeque<Result<String, String>>>,
-    pub(crate) calls: RefCell<Vec<String>>,
+    pub(crate) then_always: Option<Result<String, String>>,
+    pub(crate) calls: std::rc::Rc<RefCell<Vec<String>>>,
     pub(crate) attached: RefCell<Vec<String>>,
     pub(crate) no_hidden_client: bool,
     pub(crate) touch_error: Option<String>,
@@ -38,11 +39,32 @@ impl Recorder {
         self
     }
 
+    pub(crate) fn always_failing(self, message: &str) -> Self {
+        Self {
+            then_always: Some(Err(message.to_owned())),
+            ..self
+        }
+    }
+
+    pub(crate) fn always_answering(self, text: &str) -> Self {
+        Self {
+            then_always: Some(Ok(text.to_owned())),
+            ..self
+        }
+    }
+
+    pub(crate) fn asked(&self, what: &str) -> usize {
+        self.calls()
+            .iter()
+            .filter(|call| call.contains(what))
+            .count()
+    }
+
     pub(crate) fn calls(&self) -> Vec<String> {
         self.calls
             .borrow()
             .iter()
-            .filter(|call| !call.starts_with("[touch]"))
+            .filter(|call| !call.starts_with("[touch]") && !call.starts_with("[client left]"))
             .cloned()
             .collect()
     }
@@ -64,7 +86,8 @@ impl Runner for &Recorder {
         let line = args.join(" ");
         let shown = pane.map_or_else(|| line.clone(), |pane| format!("[pane {pane}] {line}"));
         self.calls.borrow_mut().push(shown);
-        match self.answers.borrow_mut().pop_front() {
+        let answer = self.answers.borrow_mut().pop_front();
+        match answer.or_else(|| self.then_always.clone()) {
             Some(Err(message)) if message == TIMED_OUT => Err(HostError::TimedOut {
                 command: line,
                 message,
@@ -92,7 +115,9 @@ impl Runner for &Recorder {
         if self.no_hidden_client {
             return Err(HostError::Missing("no hidden client here".to_owned()));
         }
-        Ok(Client::none())
+        let calls = std::rc::Rc::clone(&self.calls);
+        let left = format!("[client left] {session}");
+        Ok(Client::watched(move || calls.borrow_mut().push(left)))
     }
 
     fn attach_with_layout(
@@ -118,7 +143,23 @@ impl Runner for &Recorder {
 }
 
 pub(crate) fn host<'a>(recorder: &'a Recorder, labels: &Path) -> Zellij<&'a Recorder> {
-    Zellij::new(recorder, labels.to_path_buf()).with_shell(PathBuf::from("bash"))
+    Zellij::new(recorder, labels.to_path_buf())
+        .with_shell(PathBuf::from("bash"))
+        .with_clock(Box::new(TestClock::default()))
+}
+
+/// A clock that moves only when somebody waits by it; its clones share the time.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TestClock(std::sync::Arc<std::sync::Mutex<Duration>>);
+
+impl Clock for TestClock {
+    fn now(&self) -> Duration {
+        *self.0.lock().unwrap()
+    }
+
+    fn sleep(&self, pause: Duration) {
+        *self.0.lock().unwrap() += pause;
+    }
 }
 
 pub(crate) fn json_pane(

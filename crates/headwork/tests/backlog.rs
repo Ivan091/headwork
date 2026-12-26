@@ -16,7 +16,7 @@ use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::backlog::{self, AddRequest};
 use headwork::ops::close::close;
-use headwork::ops::spawn::{SpawnRequest, spawn};
+use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{BacklogDraft, BacklogStatus, MoveVia};
 use headwork_core::{
@@ -616,7 +616,8 @@ fn a_reviewers_cli_output_leaves_the_implementers_output_current() {
     for (slug, kind) in [("work", "task"), ("look", "review")] {
         let mut spawned = request(&w.brief, slug);
         kind.clone_into(&mut spawned.request.kind);
-        let (task, _) = spawn(&mut w.store, &env, &spawned).unwrap();
+        let (task, _) =
+            spawn_shaped(&mut w.store, &env, &spawned, headwork_core::TaskShape::Lead).unwrap();
         sessions.push(w.store.session_of(task.id).unwrap().unwrap().id);
     }
     let id = item.to_string();

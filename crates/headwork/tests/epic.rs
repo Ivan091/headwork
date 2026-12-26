@@ -392,7 +392,6 @@ fn analyzing_an_epic_spawns_its_explorer_linked_to_it_with_the_plan_file_on_its_
     assert_eq!(spawned["task"], json!(name), "{started}");
     assert_eq!(spawned["item"], json!(epic));
     assert_eq!(spawned["plan"], json!(plan));
-    assert_eq!(spawned["unlinked"], Value::Null);
     let task = w.store.find_task(&name).unwrap().unwrap();
     assert_eq!(task.kind, "explore");
     assert_eq!(task.model, Model::Opus, "the kind's default model");
@@ -485,7 +484,7 @@ fn analyze_refuses_each_item_on_its_own_and_a_bare_start_of_an_idea_is_refused()
         "a refused analysis adds no note"
     );
     assert!(
-        !is_error && text.contains("may not move an item from in_progress"),
+        !is_error && text.contains(&format!("task demo-a{good}-good already works on it")),
         "a live analyzer refuses a second one: {text}"
     );
     w.ok("backlog_start", &json!({ "id": mine }));
@@ -3581,7 +3580,6 @@ fn spawn_as_user(store: &mut Store, env: &Env<'_>, args: &Value) -> anyhow::Resu
     Ok(serde_json::to_string_pretty(&json!({
         "task": spawned.task.name.to_string(),
         "queue": spawned.pumped.len(),
-        "backlog_unlinked": spawned.unlinked,
     }))?)
 }
 

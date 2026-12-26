@@ -399,7 +399,7 @@ fn applied(report: &TickReport, rule: FindingId) -> bool {
 }
 
 #[test]
-fn a_session_that_never_starts_is_started_once_more_then_the_task_fails() {
+fn a_session_that_never_starts_gets_three_tries_then_the_task_fails_and_the_user_is_asked_once() {
     let mut w = world();
     let task = spawn_task(&mut w, "sand");
     let first = newest_session(&w, &task);
@@ -441,14 +441,128 @@ fn a_session_that_never_starts_is_started_once_more_then_the_task_fails() {
         second.id,
         "the second start has its own time"
     );
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Spawning, "a third try");
+    assert_eq!(count(&w, "launch-retry"), 2, "each try has its event");
+    assert_ne!(newest_session(&w, &task).id, second.id, "a new session");
+    assert_eq!(panes_of(&w, &task).len(), 1, "one pane at a time");
+    assert_eq!(told(&w, "demo-sand"), 0, "still nothing to tell");
     let report = overdue_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "the second failed too");
+    assert_eq!(state(&w, &task), TaskState::Failed, "the third failed too");
     assert!(applied(&report, FindingId::SpawnTimeout), "{report:?}");
     assert!(panes_of(&w, &task).is_empty(), "nothing is left");
     assert_eq!(told(&w, "demo-sand could not be started"), 1, "asked");
     overdue_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "never a third start");
-    assert_eq!(count(&w, "launch-retry"), 1, "one retry");
+    assert_eq!(state(&w, &task), TaskState::Failed, "never a fourth try");
+    assert_eq!(count(&w, "launch-retry"), 2, "two retries");
+    assert_eq!(
+        told(
+            &w,
+            "demo-sand could not be started. What should headwork do? 1 "
+        ),
+        1,
+        "asked once: {:?}",
+        w.host.calls()
+    );
+}
+
+/// Moves the events of `kind` of the task's newest session `seconds` into the past.
+fn age_sign(w: &World, task: &Task, kind: &str, seconds: u32) {
+    let session = newest_session(w, task).id;
+    sql_for(
+        w,
+        &format!(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{seconds} seconds')
+             WHERE session_id = '{session}' AND type = '{kind}'"
+        ),
+    );
+}
+
+const OPENING: [&str; 3] = ["session-recorded", "session-workspace", "session-placed"];
+
+#[test]
+fn a_slow_open_does_not_use_up_the_wait_of_a_start() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    age_sign(&w, &task, "session-recorded", 500);
+    age_sign(&w, &task, "session-workspace", 400);
+    age_sign(&w, &task, "session-placed", 110);
+    run_tick(&mut w);
+    assert_eq!(
+        count(&w, "launch-retry"),
+        0,
+        "it has its time from the pane"
+    );
+    age_sign(&w, &task, "session-placed", 121);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 1, "silent for too long");
+}
+
+#[test]
+fn a_workspace_the_host_named_is_a_sign_of_life() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    let session = newest_session(&w, &task).id;
+    sql_for(
+        &w,
+        &format!("DELETE FROM events WHERE session_id = '{session}' AND type = 'session-placed'"),
+    );
+    age_sign(&w, &task, "session-recorded", 130);
+    age_sign(&w, &task, "session-workspace", 10);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 0, "the pane is being asked for");
+    age_sign(&w, &task, "session-workspace", 121);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 1, "silent for too long");
+}
+
+#[test]
+fn an_error_of_the_host_starts_the_wait_anew() {
+    let mut w = world();
+    w.host.answer_spawn_late();
+    let task = spawn_task(&mut w, "sand");
+    age_sign(&w, &task, "session-recorded", 500);
+    age_sign(&w, &task, "session-workspace", 400);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 0, "the host only just answered");
+}
+
+#[test]
+fn a_launcher_that_starts_late_in_the_wait_is_not_ended() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    for kind in OPENING {
+        age_sign(&w, &task, kind, 130);
+    }
+    let child = sleeper();
+    let session = newest_session(&w, &task).id;
+    w.store
+        .session_launched(&session, child.id(), child.id(), "job")
+        .unwrap();
+    w.children.push(child);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 0, "it is on its way");
+    assert_eq!(newest_session(&w, &task).id, session, "the same session");
+    assert_eq!(panes_of(&w, &task).len(), 1, "its pane stays");
+}
+
+#[test]
+fn every_further_try_waits_twice_as_long() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    for (attempt, wait) in [(1, 120), (2, 240), (3, 480)] {
+        for (silent, given_up) in [(wait - 10, false), (wait + 1, true)] {
+            let session = newest_session(&w, &task).id;
+            for kind in OPENING {
+                age_sign(&w, &task, kind, silent);
+            }
+            run_tick(&mut w);
+            let over =
+                newest_session(&w, &task).id != session || state(&w, &task) == TaskState::Failed;
+            assert_eq!(over, given_up, "try {attempt} after {silent} s");
+        }
+    }
+    assert_eq!(state(&w, &task), TaskState::Failed, "three tries");
 }
 
 #[test]
@@ -486,7 +600,7 @@ fn a_pane_the_host_never_named_is_closed_before_the_second_start() {
 }
 
 #[test]
-fn a_start_the_host_refuses_twice_fails_and_says_why() {
+fn a_start_the_host_refuses_every_time_fails_and_says_why() {
     let mut w = world();
     w.host.fail_spawn();
     let task = spawn_task(&mut w, "sand");
@@ -501,7 +615,8 @@ fn a_start_the_host_refuses_twice_fails_and_says_why() {
         "{retries:?}"
     );
     overdue_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "twice is enough");
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "three is enough");
     let why = w
         .host
         .calls()
@@ -885,7 +1000,9 @@ fn every_start_of_a_task_has_its_own_retry() {
     run_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Spawning, "resumed");
     overdue_tick(&mut w);
-    assert_eq!(count(&w, "launch-retry"), 2, "the resume has one too");
+    assert_eq!(count(&w, "launch-retry"), 2, "the resume has its own");
+    overdue_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 3, "two of them");
     overdue_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Failed, "and no more");
 }
@@ -3426,6 +3543,7 @@ fn a_part_whose_lead_failed_is_reported_orphaned_once() {
         quiet.lines
     );
     overdue_tick(&mut w);
+    overdue_tick(&mut w);
     let report = overdue_tick(&mut w);
     assert_eq!(state(&w, &lead), TaskState::Failed, "the lead failed");
     let line = report
@@ -5060,8 +5178,9 @@ unsettled_timeout_min = 0
         );
     }
 
-    /// Starts the part twice in vain, which leaves it `failed`.
+    /// Uses up every try of the part's start, which leaves it `failed`.
     fn starts_in_vain(w: &mut World) {
+        overdue_tick(w);
         overdue_tick(w);
         overdue_tick(w);
     }
@@ -5107,6 +5226,7 @@ unsettled_timeout_min = 0
     fn a_reviewer_that_cannot_be_started_fails_its_review_and_the_lead_is_told_once() {
         let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
+        overdue_tick(&mut w);
         overdue_tick(&mut w);
         let report = overdue_tick(&mut w);
         let failed = review_of(&w, &lead);
@@ -6307,7 +6427,7 @@ fn a_retry_of_a_working_task_is_refused_and_a_paused_one_says_why() {
     let env = env_as!(w, Actor::User);
     let refused = headwork::ops::resume_backlog::retry(&mut w.store, &env, ids[0]).unwrap_err();
     assert!(
-        format!("{refused:#}").contains("not blocked by a lost or partial task"),
+        format!("{refused:#}").contains("task demo-sand already works on it"),
         "{refused:#}"
     );
     assert_eq!(state(&w, &working_task), TaskState::Working, "left alone");
@@ -6347,13 +6467,9 @@ fn a_second_start_leaves_a_pane_alone_that_another_task_holds_now() {
     let mut w = world_with(true);
     let sand = spawn_task(&mut w, "sand");
     let rock = spawn_over(&mut w, &sand, "rock");
-    sql_for(
-        &w,
-        &format!(
-            "UPDATE sessions SET started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1000 seconds') WHERE task_id = {}",
-            sand.id.0
-        ),
-    );
+    for kind in OPENING {
+        age_sign(&w, &sand, kind, 1000);
+    }
     run_tick(&mut w);
     assert_eq!(count(&w, "launch-retry"), 1, "sand timed out");
     assert_eq!(state(&w, &rock), TaskState::Spawning, "rock did not");
@@ -8223,6 +8339,25 @@ mod comment_sessions {
         assert!(current.is_live(), "the item has a live task again");
         let routed = w.store.task_pr_comments(TaskId(current.id), None).unwrap();
         assert_eq!(routed.len(), 2, "both comments follow the item's live task");
+    }
+
+    #[test]
+    fn a_follow_up_that_cannot_start_is_not_made_anew_on_every_pass() {
+        let mut w = world();
+        closed_with_merged_pr(&mut w);
+        w.config.projects.values_mut().for_each(|project| {
+            project.worktree_new =
+                headwork_core::config::WorktreeCommand::Command("exit 3".to_owned());
+        });
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "first")]);
+        let before = count(&w, "task-created");
+        for _ in 0..3 {
+            run_tick(&mut w);
+        }
+        assert_eq!(count(&w, "task-created"), before + 1, "one task");
+        assert_eq!(count(&w, "pr-comment-followup"), 1, "one item");
+        assert!(items(&w)[0].draft.status.block().is_some(), "blocked");
     }
 
     #[test]

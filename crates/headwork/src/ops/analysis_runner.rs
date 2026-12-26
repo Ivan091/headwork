@@ -13,21 +13,26 @@
 //! good, and only the user's own `backlog analyze` brings it back.
 //!
 //! Each start is a claim first ([`Store::claim_analysis`]), which holds the slot until the analyzer is linked, so two pumps
-//! never start more than the cap. A start refused after its claim is recorded ([`Store::analysis_start_failed`]): the slot
-//! is free at once, that idea waits [`ANALYSIS_RETRY_AFTER_S`](headwork_store::ANALYSIS_RETRY_AFTER_S) seconds, and the
-//! pass goes on with the next idea, so one idea that cannot start never holds up the others. Its error is logged once as
-//! `analysis-runner-error`; `analysis-runner-ok` follows only a pass that tried every idea, with none waiting out a failed
-//! start.
+//! never start more than the cap; the start checks the cap once more as it links the analyzer, so an analysis the user started
+//! meanwhile counts too, and a start that lost its item or its slot that way is left without an error. A start
+//! refused after its claim is recorded ([`Store::analysis_start_failed`]): the slot is free at once, that idea waits
+//! [`ANALYSIS_RETRY_AFTER_S`](headwork_store::ANALYSIS_RETRY_AFTER_S) seconds, and the pass goes on with the next
+//! idea, so one idea that cannot start never holds up the others. Its error is logged once as
+//! `analysis-runner-error`; `analysis-runner-ok` follows only a pass that tried every idea, with none waiting out a failed start.
+//! An analyzer whose folder cannot be made has a task, which failed: its idea is blocked `task_lost` for the user, and no other idea
+//! of the project starts for the same hour, unless an analyzer of the project starts meanwhile.
 
 use std::collections::BTreeSet;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use headwork_core::Actor;
 use headwork_core::backlog::{BacklogItem, block_note_from_error};
 use headwork_core::config::Config;
-use headwork_store::{AnalysisClaim, EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK, Store};
+use headwork_store::{
+    AnalysisClaim, EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK, Store, StoreError,
+};
 
-use super::backlog::{Started, analyze, planned_item_project};
+use super::backlog::{FailedAtLaunch, Started, analyze_one, has_live_task, planned_item_project};
 use super::kanban;
 use super::spawn::Pumped;
 use crate::ops::Env;
@@ -165,9 +170,14 @@ fn candidate(
     };
     let spawned = match start(store, env, item.id) {
         Ok(spawned) => spawned,
+        Err(error) if is_full(&error) || has_live_task(store, item.id)? => {
+            store.release_analysis_claim(item.id, env.actor)?;
+            return Ok(None);
+        }
         Err(error) => {
             let note = block_note_from_error(&format!("{error:#}"));
-            store.analysis_start_failed(item.id, &note, env.actor)?;
+            let launched = error.is::<FailedAtLaunch>();
+            store.analysis_start_failed(item.id, &note, launched, env.actor)?;
             return Err(error);
         }
     };
@@ -191,18 +201,15 @@ fn candidate(
     Ok(Some(spawned.queue))
 }
 
+/// Whether a start was refused because other analyzers took the last slot after its claim, which is no failure.
+fn is_full(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<StoreError>(),
+        Some(StoreError::AnalyzersFull { .. })
+    )
+}
+
 /// Starts the analyzer of item `id` as `backlog analyze` does.
 fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Started> {
-    let result = analyze(store, env, &[id], (None, false))?
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow!("no analyze result for #{id}"))?;
-    result.spawned.ok_or_else(|| {
-        anyhow!(
-            "{}",
-            result
-                .refused
-                .unwrap_or_else(|| "refused with no reason".to_owned())
-        )
-    })
+    analyze_one(store, env, id, (None, false))
 }

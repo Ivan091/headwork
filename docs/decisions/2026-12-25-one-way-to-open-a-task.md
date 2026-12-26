@@ -7,6 +7,8 @@ as failed as soon as the Zellij command erred, though in tasks 1342, 1347 and 14
 later and was ended. It replaces five decision files (launch retry, spawn timeout retry, dead reviewer part, one worker per
 task, MCP probe), which git keeps.
 
+The single retry was replaced on 2026-12-26 by three tries with growing waits (`2026-12-26-starts-survive-a-busy-machine.md`).
+
 ## Decision
 
 - **One function**, `ops/open.rs`, opens a session for the queue start, the retry, `resume`, the tick's automatic resume, the

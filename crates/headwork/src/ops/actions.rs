@@ -718,6 +718,7 @@ const fn store_status(error: &StoreError) -> u16 {
         | StoreError::UnknownTask(_)
         | StoreError::UnknownBacklogItem(_)
         | StoreError::BacklogRefused { .. }
+        | StoreError::AnalyzersFull { .. }
         | StoreError::BacklogAddRefused(_)
         | StoreError::ParkRefused(_)
         | StoreError::NotQueued(_)
@@ -943,7 +944,7 @@ impl Aftermath {
     }
 }
 
-/// A change that moved its item but whose spawn failed, whose task runs unlinked or whose task's start errored answers
+/// A change that moved its item but whose spawn failed or whose task's start errored answers
 /// 500 with the change and why; a start that is not confirmed yet is no failure. A change with no task of its own
 /// (an epic's start, whose pump starts its
 /// children) only warns of errored starts.
@@ -958,24 +959,22 @@ fn changed(change: &Change) -> Result<WriteAnswer> {
         .map(|started| started.task.as_str())
         .collect();
     if let Some(started) = &change.spawned {
-        after.problems.extend(started.unlinked.iter().cloned());
         after.pumped(&started.queue, &own);
     }
     after.pumped(&change.queue, &own);
     Ok(after.answer(serde_json::to_value(change)?, 200))
 }
 
-/// A retry whose task runs unlinked or whose task's start errored answers 500; an uncounted respawn and another task's
+/// A retry whose task's start errored answers 500; an uncounted respawn and another task's
 /// errored start are warnings.
 fn retried(retried: &Retried) -> Result<WriteAnswer> {
     let mut after = Aftermath::default();
-    after.problems.extend(retried.unlinked.iter().cloned());
     after.warnings.extend(retried.uncounted.iter().cloned());
     after.pumped(&retried.queue, &[retried.respawned.task.as_str()]);
     Ok(after.answer(serde_json::to_value(retried)?, 200))
 }
 
-/// An analysis answers 409 when no analyzer started; 500 when one runs unlinked or the start of one this write spawned
+/// An analysis answers 409 when no analyzer started; 500 when the start of one this write spawned
 /// errored; a lost note and another task's errored start are warnings.
 fn analyzed(analyses: &[AnalyzeResult]) -> Result<WriteAnswer> {
     let own: Vec<&str> = analyses
@@ -988,7 +987,6 @@ fn analyzed(analyses: &[AnalyzeResult]) -> Result<WriteAnswer> {
         let Some(started) = &result.spawned else {
             continue;
         };
-        after.problems.extend(started.unlinked.iter().cloned());
         after.pumped(&started.queue, &own);
         if let Some(why) = &started.note_failed {
             after
@@ -1305,13 +1303,12 @@ mod tests {
             state: headwork_core::TaskState::Queued,
             plan: None,
             queue: Vec::new(),
-            unlinked: None,
             note_failed: None,
         }
     }
 
     #[test]
-    fn a_change_answers_500_when_its_spawn_failed_or_its_task_is_unlinked() {
+    fn a_change_answers_500_when_its_spawn_failed() {
         let plain = changed(&plain_change()).unwrap();
         assert_eq!(plain.status, 200, "{}", plain.body);
         assert!(plain.body.get("error").is_none(), "{}", plain.body);
@@ -1323,21 +1320,10 @@ mod tests {
         .unwrap();
         assert_eq!(failed.status, 500, "{}", failed.body);
         assert_eq!(failed.body["error"], "worktree busy");
-
-        let unlinked = changed(&Change {
-            spawned: Some(backlog::Started {
-                unlinked: Some("item moved".to_owned()),
-                ..started(1)
-            }),
-            ..plain_change()
-        })
-        .unwrap();
-        assert_eq!(unlinked.status, 500, "{}", unlinked.body);
-        assert_eq!(unlinked.body["error"], "item moved");
     }
 
     #[test]
-    fn analyzed_warns_on_a_lost_note_fails_on_an_unlinked_task_and_refuses_when_none_started() {
+    fn analyzed_warns_on_a_lost_note_and_refuses_when_none_started() {
         let noted = analyzed(&[AnalyzeResult {
             item: 7,
             spawned: Some(backlog::Started {
@@ -1353,18 +1339,6 @@ mod tests {
             warning.contains("#7") && warning.contains("locked"),
             "{warning}"
         );
-
-        let unlinked = analyzed(&[AnalyzeResult {
-            item: 8,
-            spawned: Some(backlog::Started {
-                unlinked: Some("not linked".to_owned()),
-                ..started(8)
-            }),
-            refused: None,
-        }])
-        .unwrap();
-        assert_eq!(unlinked.status, 500, "{}", unlinked.body);
-        assert_eq!(unlinked.body["error"], "not linked");
 
         let refused = analyzed(&[AnalyzeResult {
             item: 9,
@@ -1536,14 +1510,13 @@ mod tests {
                 task: "demo-new".to_owned(),
             },
             queue,
-            unlinked: None,
             uncounted: None,
             resumed: false,
         }
     }
 
     #[test]
-    fn a_retry_fails_on_an_unlinked_task_or_its_own_failed_start_and_warns_on_the_rest() {
+    fn a_retry_fails_on_its_own_failed_start_and_warns_on_the_rest() {
         let plain = retried(&retry_of(Vec::new())).unwrap();
         assert_eq!(plain.status, 200, "{}", plain.body);
         assert!(plain.body.get("warning").is_none(), "{}", plain.body);
@@ -1552,14 +1525,6 @@ mod tests {
             "{}",
             plain.body
         );
-
-        let unlinked = retried(&Retried {
-            unlinked: Some("the item moved".to_owned()),
-            ..retry_of(Vec::new())
-        })
-        .unwrap();
-        assert_eq!(unlinked.status, 500, "{}", unlinked.body);
-        assert_eq!(unlinked.body["error"], "the item moved");
 
         let own = retried(&retry_of(vec![failed_start("demo-new")])).unwrap();
         assert_eq!(own.status, 500, "{}", own.body);

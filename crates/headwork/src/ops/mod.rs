@@ -117,13 +117,14 @@ mod wake;
 pub mod windowless;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use headwork_adapters::forge::LocalGit;
 use headwork_adapters::git::{FakeGit, Gh, GitHost};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::process::ProcessHost;
-use headwork_adapters::host::zellij::{Cli as ZellijCli, OnlySession, Runner, Zellij};
+use headwork_adapters::host::zellij::{Cli as ZellijCli, LATE_WAIT, OnlySession, Runner, Zellij};
 use headwork_adapters::host::{HostError, TerminalHost};
 use headwork_adapters::worktree::Worktrees;
 use headwork_core::config::{HostChoice, ProjectConfig, TaskVars, ZellijSessions};
@@ -241,6 +242,20 @@ impl Env<'_> {
 ///
 /// Never fails today; a host this build cannot drive would.
 pub fn host_for(home: &Home, config: &Config) -> Result<Box<dyn TerminalHost>> {
+    host_waiting(home, config, LATE_WAIT)
+}
+
+/// [`host_for`] for a Claude Code hook, which ends after 15 s with its answer lost: a question the host answers late is not
+/// asked again.
+///
+/// # Errors
+///
+/// As [`host_for`].
+pub fn host_for_hook(home: &Home, config: &Config) -> Result<Box<dyn TerminalHost>> {
+    host_waiting(home, config, Duration::ZERO)
+}
+
+fn host_waiting(home: &Home, config: &Config, late: Duration) -> Result<Box<dyn TerminalHost>> {
     if config.machine.host == Some(HostChoice::Process) {
         return Ok(Box::new(process_host(home)));
     }
@@ -248,11 +263,13 @@ pub fn host_for(home: &Home, config: &Config) -> Result<Box<dyn TerminalHost>> {
         return Ok(Box::new(FakeHost::new()));
     }
     let Some(session) = home.eval_session() else {
-        return build_host(config, || Ok(home.root().to_path_buf()));
+        return build_host(config, late, || Ok(home.root().to_path_buf()));
     };
     let runner = OnlySession::new(zellij_cli(config), session.clone());
     Ok(Box::new(
-        dressed(runner, config, home.root()).with_own_session(session),
+        dressed(runner, config, home.root())
+            .with_late_wait(late)
+            .with_own_session(session),
     ))
 }
 
@@ -275,16 +292,20 @@ fn process_host(home: &Home) -> ProcessHost {
 ///
 /// Never fails today; a host this build cannot drive would.
 pub fn configured_host(config: &Config) -> Result<Box<dyn TerminalHost>> {
-    build_host(config, || Ok(Home::locate()?.root().to_path_buf()))
+    build_host(config, LATE_WAIT, || {
+        Ok(Home::locate()?.root().to_path_buf())
+    })
 }
 
 fn build_host(
     config: &Config,
+    late: Duration,
     home_root: impl FnOnce() -> Result<PathBuf>,
 ) -> Result<Box<dyn TerminalHost>> {
     let root = home_root()?;
     let grouping = config.machine.zellij_sessions;
     let zellij = dressed(zellij_cli(config), config, &root)
+        .with_late_wait(late)
         .with_project_sessions(grouping == ZellijSessions::Project);
     Ok(Box::new(if grouping == ZellijSessions::One {
         zellij.with_one_session()
@@ -480,7 +501,7 @@ mod host_tests {
         let absent = slashed(&root.path().join("no-zellij.exe"));
         let text = format!("[machine]\nhost_bin = \"{absent}\"\n{machine}");
         let config = Config::parse(&text, "test").unwrap();
-        build_host(&config, || Ok(root.path().to_path_buf())).unwrap()
+        build_host(&config, LATE_WAIT, || Ok(root.path().to_path_buf())).unwrap()
     }
 
     fn shows(host: &dyn TerminalHost) -> bool {

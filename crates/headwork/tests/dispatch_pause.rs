@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::dispatch;
-use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump, spawn, spawn_shaped};
+use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump, spawn_shaped};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, ItemKind, TaskHolds,
@@ -143,7 +143,7 @@ impl World {
     fn spawn(&mut self, slug: &str, holds: TaskHolds) -> anyhow::Result<Task> {
         let request = request(&self.brief, slug, holds);
         let env = env!(self, Actor::User);
-        spawn(&mut self.store, &env, &request).map(|(task, _)| task)
+        spawn_shaped(&mut self.store, &env, &request, TaskShape::Lead).map(|(task, _)| task)
     }
 
     fn pause(&mut self) {
@@ -268,14 +268,16 @@ fn a_task_whose_dependency_merged_stays_queued_during_a_pause() {
     request.depends_on = Some(first.id);
     w.pause();
     let env = env!(w, Actor::User);
-    let refused = spawn(&mut w.store, &env, &request);
+    let refused = spawn_shaped(&mut w.store, &env, &request, TaskShape::Lead);
     assert!(
         refused.is_err(),
         "a new top-level task is refused while paused"
     );
     w.sql("UPDATE machine SET dispatch_paused_at = NULL");
     let env = env!(w, Actor::User);
-    let created = spawn(&mut w.store, &env, &request).unwrap().0;
+    let created = spawn_shaped(&mut w.store, &env, &request, TaskShape::Lead)
+        .unwrap()
+        .0;
     w.sql("UPDATE tasks SET state = 'queued' WHERE slug = 'second'");
     w.pause();
     let pumped = w.pump();

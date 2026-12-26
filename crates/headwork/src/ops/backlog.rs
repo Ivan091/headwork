@@ -28,7 +28,7 @@ use super::epic::{
 };
 use super::limits::Overshoot;
 use super::refusal::Refusal;
-use super::spawn::{Outcome, Pumped, SpawnRequest, spawn, spawn_on_item};
+use super::spawn::{Outcome, Pumped, SpawnRequest, spawn_on_item, spawn_with_own_item};
 
 /// An item to add.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,8 +136,6 @@ pub struct Started {
     pub plan: Option<String>,
     /// The queued tasks the spawn started.
     pub queue: Vec<Pumped>,
-    /// Why the item was not linked to the task, when the link was refused after the task started.
-    pub unlinked: Option<String>,
     /// Why the user's note was not added to the item after the analyzer started; the brief quotes it all the same.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note_failed: Option<String>,
@@ -151,7 +149,6 @@ impl Started {
             state: spawned.task.state,
             plan,
             queue: spawned.pumped,
-            unlinked: spawned.unlinked,
             note_failed: None,
         }
     }
@@ -164,13 +161,6 @@ impl Started {
             let _infallible = write!(out, ", analysis {plan}");
         }
         out.push('\n');
-        if let Some(why) = &self.unlinked {
-            let _infallible = writeln!(
-                out,
-                "#{} was NOT linked to {}; the task runs anyway: {why}",
-                self.item, self.task
-            );
-        }
         if let Some(why) = &self.note_failed {
             let _infallible = writeln!(out, "the note was not added to #{}: {why}", self.item);
         }
@@ -736,6 +726,17 @@ pub fn start_or_approve(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Cha
 /// The reason the `backlog-moved` event of a [`start_now`] carries: the user's go in place of an analysis.
 pub const START_NOW_REASON: &str = "start now: the user's go, no analysis";
 
+/// Refuses a start of item `id` while `task` works on it.
+pub(crate) fn refuse_started(id: i64, task: Option<&LinkedTask>) -> Result<()> {
+    task.map_or(Ok(()), |task| {
+        Err(Refusal::wrong_state(format!(
+            "#{id} is started already: task {} already works on it",
+            task.name
+        ))
+        .into())
+    })
+}
+
 /// The user's "Start now": the go on an item never analyzed, with no analysis in between.
 ///
 /// It spawns a plain task for the item from the user's own fields (the plan stored when the ticket was added or edited:
@@ -791,6 +792,7 @@ pub fn start_now(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
         ))
         .into());
     }
+    refuse_started(item.id, item.task.as_ref().filter(|task| task.is_live()))?;
     if item.draft.status.kind() != ItemStatus::Backlog {
         return Err(Refusal::wrong_state(format!(
             "#{id} is {}: Start now takes an item in the backlog; unblock or reopen it first (`backlog_unblock`, \
@@ -1528,7 +1530,12 @@ pub fn analyze(
     Ok(results)
 }
 
-fn analyze_one(
+/// [`analyze`] of one item.
+///
+/// # Errors
+///
+/// Why no analyzer was started.
+pub(crate) fn analyze_one(
     store: &mut Store,
     env: &Env<'_>,
     id: i64,
@@ -1610,7 +1617,7 @@ fn analyze_one(
         &brief,
         (id, Some(id), MoveVia::Analyze),
     )?;
-    if park && spawned.unlinked.is_none() {
+    if park {
         store.request_park(env.actor, spawned.task.id, id)?;
     }
     let mut started = Started::of(id, Some(plan), spawned);
@@ -1744,9 +1751,8 @@ pub(crate) fn start_analyzed(
         }
         Err(error) => {
             change.spawn_failed = Some(format!("{error:#}"));
-            if let Some(blocked) = block_stranded(store, env, id, &error)? {
-                change.items = changed(&[blocked]).items;
-            }
+            block_stranded(store, env, id, &error)?;
+            change.items = changed(&[store.backlog_item(id)?]).items;
         }
     }
     Ok(())
@@ -1864,20 +1870,51 @@ pub struct LinkedSpawn {
     pub task: Task,
     /// The queued tasks the spawn started.
     pub pumped: Vec<Pumped>,
-    /// Why the item was not linked, when the link was refused after the task started: the task then runs unlinked.
-    pub unlinked: Option<String>,
 }
 
-/// `spawn` for a task that comes from a backlog item: the item moves to in progress, linked to the task.
+/// A task whose start failed at once, since its folder could not be made: the task is `failed` and its item is blocked.
+#[derive(Debug)]
+pub struct FailedAtLaunch {
+    /// The failed task.
+    pub task: TaskId,
+    /// The queued tasks the spawn started, and this one's own failure.
+    pub pumped: Vec<Pumped>,
+    name: String,
+    item: i64,
+    via: MoveVia,
+    why: String,
+}
+
+impl std::fmt::Display for FailedAtLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            name, item, why, ..
+        } = self;
+        let again = if self.via == MoveVia::Analyze {
+            "analyze"
+        } else {
+            "retry"
+        };
+        write!(
+            f,
+            "task {name} failed at launch: {why}; #{item} is blocked until it is started again (`backlog {again} {item}`)"
+        )
+    }
+}
+
+impl std::error::Error for FailedAtLaunch {}
+
+/// Spawns a top-level task with its backlog item: `item`, moved to in progress, or an item of its own.
 ///
-/// The guard runs before the spawn (from the backlog, from in progress with no live task, or a respawn of an item blocked
-/// as `task_lost` or `partial`; an analyzer's also from a block for a decision), both moves made for `via` (a spawn, or an
-/// analyzer's spawn); the move runs after it. A move refused after the task started leaves the task running
-/// unlinked and says so in [`LinkedSpawn::unlinked`], so the caller can tell the user.
+/// The task is created and the item linked to it in one transaction, before anything is launched, whoever asks: the user, a
+/// runner, a retry or a pull request comment. So one item never gets two tasks: whoever comes second creates nothing and its
+/// refusal names the task that works on the item. The guard takes the item from the backlog, from in progress with no live task,
+/// or blocked as `task_lost` or `partial` (an analyzer's also from a block for a decision); the move is made for `via`.
 ///
 /// # Errors
 ///
-/// As [`spawn`], and the refusal of the check before it.
+/// As `spawn_on_item`, which leaves the item as it was; and [`FailedAtLaunch`], whose item the end of the task blocked as
+/// `task_lost`. Anything later is the task's own to settle.
 pub fn spawn_linked(
     store: &mut Store,
     env: &Env<'_>,
@@ -1885,88 +1922,88 @@ pub fn spawn_linked(
     item: Option<i64>,
     via: MoveVia,
 ) -> Result<LinkedSpawn> {
-    let item_row = item.map(|id| store.backlog_item(id)).transpose()?;
-    let cap = match &item_row {
-        Some(row) => stage_cap(store, env, row, &request.request.kind)?,
-        None => None,
+    let Some(id) = item else {
+        let draft = own_item(store, request)?;
+        let (task, pumped) = spawn_with_own_item(store, env, request, &draft)?;
+        return Ok(LinkedSpawn { task, pumped });
     };
-    let link = |task: Option<TaskId>| {
-        let mover = backlog_actor(env.actor);
-        let start = BacklogMove {
-            link: task,
-            reason: (via == MoveVia::StartNow).then_some(START_NOW_REASON),
-            ..BacklogMove::new(Target::InProgress, mover, env.actor, true).with_via(via)
-        };
-        match cap {
-            Some(cap) => start.with_epic_cap(cap),
-            None => start,
+    let row = store.backlog_item(id)?;
+    refuse_task_order(request, id, &row)?;
+    let start = start_move(store, env, &row, &request.request.kind, via)?;
+    store.check_backlog_move(id, &start)?;
+    spawn_started(store, env, request, id, start)
+}
+
+/// [`spawn_linked`] for item `id`, moved by `start`.
+///
+/// # Errors
+///
+/// As [`spawn_linked`].
+pub(crate) fn spawn_started(
+    store: &mut Store,
+    env: &Env<'_>,
+    request: &SpawnRequest<'_>,
+    id: i64,
+    start: BacklogMove<'_>,
+) -> Result<LinkedSpawn> {
+    let via = start.via;
+    let (task, pumped) = spawn_on_item(store, env, request, id, start)?;
+    if task.state == TaskState::Failed {
+        let name = task.name.to_string();
+        let why = pumped
+            .iter()
+            .filter(|one| one.name == name)
+            .find_map(|one| one.outcome.failure())
+            .unwrap_or_else(|| "its folder could not be made".to_owned());
+        return Err(FailedAtLaunch {
+            task: task.id,
+            pumped,
+            name,
+            item: id,
+            via,
+            why,
         }
-    };
-    if let (Some(id), Some(row)) = (item, &item_row) {
-        refuse_task_order(request, id, row)?;
-        store.check_backlog_move(id, &link(None))?;
+        .into());
     }
-    let claimed = match item {
-        Some(id) if cap.is_some() => {
-            store.move_backlog_item(id, &link(None))?;
-            true
-        }
-        _ => false,
+    Ok(LinkedSpawn { task, pumped })
+}
+
+/// The move that starts `row` as a task of `kind`, with the caps that hold for it.
+fn start_move(
+    store: &Store,
+    env: &Env<'_>,
+    row: &BacklogItem,
+    kind: &str,
+    via: MoveVia,
+) -> Result<BacklogMove<'static>> {
+    let mover = backlog_actor(env.actor);
+    let start = BacklogMove::new(Target::InProgress, mover, env.actor, true)
+        .with_via(via)
+        .with_reason((via == MoveVia::StartNow).then_some(START_NOW_REASON));
+    let start = match stage_cap(store, env, row, kind)? {
+        Some(cap) => start.with_epic_cap(cap),
+        None => start,
     };
-    let spawned = match item {
-        Some(id) => spawn_on_item(store, env, request, id),
-        None => spawn(store, env, request),
-    };
-    let (task, pumped) = match spawned {
-        Ok(spawned) => spawned,
-        Err(error) => {
-            if claimed && let Some(id) = item {
-                release_claim(store, env, id, &error);
-            }
-            return Err(error);
-        }
-    };
-    if let Some(id) = item
-        && item_row
-            .as_ref()
-            .is_some_and(|row| row.draft.status == BacklogStatus::Backlog)
-        && store.task(task.id)?.state == TaskState::Failed
-    {
-        let error = anyhow::anyhow!(
-            "task {} failed at launch; backlog item {id} was not started and can be started again",
-            task.name
-        );
-        if claimed {
-            release_claim(store, env, id, &error);
-        }
-        return Err(error);
-    }
-    let mut unlinked = None;
-    match item {
-        Some(id) => match store.move_backlog_item(id, &link(Some(TaskId(task.id.0)))) {
-            Ok(_) => {}
-            Err(error) => {
-                unlinked = Some(format!(
-                    "task {} runs without a link to backlog item {id}: {error}",
-                    task.name
-                ));
-            }
+    Ok(
+        if via == MoveVia::Analyze && mover == BacklogActor::Headwork {
+            start.with_analyzer_cap(env.config.dispatch.max_analyzers)
+        } else {
+            start
         },
-        None => match auto_item(store, env, request, &task) {
-            Ok(_) => {}
-            Err(error) => {
-                unlinked = Some(format!(
-                    "task {} runs without a backlog item of its own: {error:#}",
-                    task.name
-                ));
-            }
-        },
-    }
-    Ok(LinkedSpawn {
-        task,
-        pumped,
-        unlinked,
-    })
+    )
+}
+
+/// Whether a live task works on item `id`, so that a start of it refused just now lost to another one.
+///
+/// # Errors
+///
+/// Fails when the item cannot be read.
+pub(crate) fn has_live_task(store: &Store, id: i64) -> Result<bool> {
+    Ok(store
+        .backlog_item(id)?
+        .task
+        .as_ref()
+        .is_some_and(LinkedTask::is_live))
 }
 
 /// Blocks a plain item left in progress with no live task by a refused spawn as `task_lost`, the refusal as its note.
@@ -2002,23 +2039,6 @@ pub(crate) fn block_stranded(
     Ok(Some(store.move_backlog_item(id, &block)?))
 }
 
-/// Puts back an item a start by hand claimed ([`spawn_linked`]) when its spawn failed: no move leads from in progress to
-/// the backlog, so the item is blocked `task_lost` with the error, as the epic runner does for a failed spawn, and starts
-/// again by a respawn.
-fn release_claim(store: &mut Store, env: &Env<'_>, id: i64, error: &anyhow::Error) {
-    let note = block_note_from_error(&format!("spawn failed: {error:#}"));
-    let block = BacklogMove::new(
-        Target::Blocked {
-            reason: BlockReason::TaskLost,
-            note: Some(note),
-        },
-        BacklogActor::Headwork,
-        env.actor,
-        true,
-    );
-    drop(store.move_backlog_item(id, &block));
-}
-
 /// The stage cap a start by hand of `item` as a task of `kind` is checked against: the item's own project's `max_parallel_for`,
 /// or `None` for an item outside an epic or an `explore` task. The store applies it in the move itself
 /// ([`BacklogMove::with_epic_cap`]), so a tick's claim cannot slip a stage in between, and names the live stages.
@@ -2039,19 +2059,12 @@ fn stage_cap(store: &Store, env: &Env<'_>, item: &BacklogItem, kind: &str) -> Re
     Ok(Some(env.config.epics.max_parallel_for(project)))
 }
 
-/// The item a spawn without `--backlog` gets (decision D1): the brief's goal line as text, owner agent, in progress and
-/// linked to the task, added and started by headwork. Returns its id.
-fn auto_item(
-    store: &mut Store,
-    env: &Env<'_>,
-    request: &SpawnRequest<'_>,
-    task: &Task,
-) -> Result<i64> {
+/// The item a spawn without `--backlog` gets (decision D1): the brief's goal line as text, owner agent.
+fn own_item(store: &Store, request: &SpawnRequest<'_>) -> Result<BacklogDraft> {
     let brief = std::fs::read_to_string(request.brief).unwrap_or_default();
-    let project = request.request.project.to_string();
     let today = store.backlog_today()?;
     let draft_for = |text: String| BacklogDraft {
-        project: project.clone(),
+        project: request.request.project.to_string(),
         section: None,
         text,
         notes: Vec::new(),
@@ -2063,22 +2076,13 @@ fn auto_item(
         done_on: None,
         done_note: None,
     };
-    let text = backlog::goal_line(&brief)
-        .map(|goal| backlog::normalize(&goal).text)
-        .filter(|text| draft_for(text.clone()).validate().is_ok())
-        .unwrap_or_else(|| format!("Task {}", task.name));
-    let item = store.add_backlog_item_for(
-        &draft_for(text),
-        env.actor,
-        BacklogActor::Headwork,
-        Some(TaskId(task.id.0)),
-    )?;
-    let start = BacklogMove {
-        link: Some(TaskId(task.id.0)),
-        ..BacklogMove::new(Target::InProgress, BacklogActor::Headwork, env.actor, true)
-    };
-    store.move_backlog_item(item.id, &start)?;
-    Ok(item.id)
+    Ok(backlog::goal_line(&brief)
+        .map(|goal| draft_for(backlog::normalize(&goal).text))
+        .filter(|draft| draft.validate().is_ok())
+        .unwrap_or_else(|| {
+            let task = &request.request;
+            draft_for(format!("Task {}-{}", task.project, task.slug))
+        }))
 }
 
 /// The statuses a `--status` word names: one status, `open` (backlog, in progress and blocked) or `all`.

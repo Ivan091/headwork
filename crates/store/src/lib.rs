@@ -39,6 +39,7 @@ mod reviews;
 mod sessions;
 mod stalled;
 mod stalls;
+mod starts;
 #[cfg(test)]
 mod test_tmp;
 #[cfg(feature = "testing")]
@@ -56,9 +57,9 @@ use headwork_core::{Actor, MachineMode};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
 pub use analyses::{
-    AnalysisClaim, CLAIM_HOLD_S as ANALYSIS_CLAIM_HOLD_S, EVENT_ANALYSIS_CLAIMED,
-    EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK, EVENT_ANALYSIS_START_FAILED,
-    RETRY_AFTER_S as ANALYSIS_RETRY_AFTER_S,
+    AnalysisClaim, CLAIM_HOLD_S as ANALYSIS_CLAIM_HOLD_S, EVENT_ANALYSIS_CLAIM_RELEASED,
+    EVENT_ANALYSIS_CLAIMED, EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK,
+    EVENT_ANALYSIS_START_FAILED, RETRY_AFTER_S as ANALYSIS_RETRY_AFTER_S,
 };
 pub use backlog::{
     AnalysisFinish, BacklogEdit, BacklogFilter, BacklogMove, DeskPlan, DeskPlanRequest,
@@ -134,6 +135,7 @@ pub use reviews::{
 };
 pub use sessions::{EVENT_PLACE_TAKEN, EndedSession, Launched, LivePids, LivePlace, Place};
 pub use stalled::{EVENT_CHILD_SKIPPED, StalledItem};
+pub use starts::{TaskItem, TaskStart};
 pub use tick::{
     EVENT_FINDING_TOLD, KindEvent, OpenFinding, PrSeen, RecentEvent, SessionClock, StoredAsk,
     TopicAsk, WaitingAsk,

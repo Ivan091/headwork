@@ -19,7 +19,7 @@ use headwork::ops::clean::{
     CleanOptions, CleanReport, GcOutcome, Outcome, WorktreeClean, clean, is_agent_worktree,
 };
 use headwork::ops::close::{close, close_lock_folder, close_lock_path};
-use headwork::ops::spawn::{SpawnRequest, spawn};
+use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::worktree::same_path;
 use headwork_core::{
@@ -124,7 +124,9 @@ fn spawn_task(w: &mut World, slug: &str, in_main: bool) -> Task {
         epic: None,
     };
     let env = env!(w);
-    spawn(&mut w.store, &env, &request).unwrap().0
+    spawn_shaped(&mut w.store, &env, &request, headwork_core::TaskShape::Lead)
+        .unwrap()
+        .0
 }
 
 /// A closed task whose worktree stayed behind, as one kept at close does.

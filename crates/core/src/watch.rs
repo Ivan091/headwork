@@ -13,7 +13,7 @@ pub struct Limits {
     pub disk_warn: u64,
     /// Free bytes below which the queue pauses.
     pub disk_stop: u64,
-    /// Seconds a spawning task may take to report `SessionStart`.
+    /// Seconds the first try of a start may stay without a sign of life before `SessionStart` ([`start_wait`]).
     pub spawn_timeout: u64,
     /// Seconds an ask may wait before its one reminder.
     pub ask_remind: u64,
@@ -92,10 +92,23 @@ pub const fn disk_level(free: u64, limits: &Limits) -> DiskLevel {
     }
 }
 
-/// Whether a spawning task has waited for `SessionStart` for too long.
+/// How many times a task's start is tried before the task fails.
+pub const START_TRIES: u32 = 3;
+
+/// Seconds try number `attempt` (from 1) of a start may stay without a sign of life: `spawn_timeout` for the first, twice as
+/// long for every further one, since a busy machine is what most starts wait for.
 #[must_use]
-pub const fn spawn_timed_out(age_s: u64, limits: &Limits) -> bool {
-    age_s >= limits.spawn_timeout
+pub const fn start_wait(attempt: u32, limits: &Limits) -> u64 {
+    limits
+        .spawn_timeout
+        .saturating_mul(2_u64.saturating_pow(attempt.saturating_sub(1)))
+}
+
+/// Whether try number `attempt` of a start has gone `silent_s` seconds since its last sign of life without `SessionStart`,
+/// which is too long.
+#[must_use]
+pub const fn start_timed_out(silent_s: u64, attempt: u32, limits: &Limits) -> bool {
+    silent_s >= start_wait(attempt, limits)
 }
 
 /// Whether an ask waiting `age_s` seconds, last notified `since_notified_s` seconds ago (none: never), is due its one
@@ -473,9 +486,12 @@ Is this a project you created or one you trust?
     }
 
     #[test]
-    fn the_spawn_timeout_is_inclusive() {
-        assert!(!spawn_timed_out(119, &LIMITS), "just under");
-        assert!(spawn_timed_out(120, &LIMITS), "at the limit");
+    fn each_try_of_a_start_waits_twice_as_long_and_the_limit_is_inclusive() {
+        for (attempt, wait) in [(1, 120), (2, 240), (START_TRIES, 480)] {
+            assert_eq!(start_wait(attempt, &LIMITS), wait, "try {attempt}");
+            assert!(!start_timed_out(wait - 1, attempt, &LIMITS), "just under");
+            assert!(start_timed_out(wait, attempt, &LIMITS), "at the limit");
+        }
     }
 
     #[test]

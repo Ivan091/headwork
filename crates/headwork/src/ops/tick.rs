@@ -1136,11 +1136,13 @@ impl<'b> Run<'_, 'b> {
         self.sweep(FindingId::RulesStale)
     }
 
-    /// Starts once more every task whose session did not start in time, and fails one whose second start did not either.
+    /// Starts again every task whose session did not start in time, and fails one whose last try ([`watch::START_TRIES`]) did
+    /// not either.
     ///
-    /// The session is the one test: an error the host or the launcher gave before decides nothing. What the first start
-    /// left is ended, and gone, before the second begins. While dispatch may not run, the lead of a part is not back or the
-    /// host does not answer, the task waits as it is.
+    /// The session is the one test: an error the host or the launcher gave before decides nothing. A try has
+    /// [`watch::start_wait`] from its last sign of life ([`Store::start_silent_s`]), so neither a slow host nor a launcher
+    /// that comes up late uses up its time. What a try left is ended, and gone, before the next begins. While dispatch may
+    /// not run, the lead of a part is not back or the host does not answer, the task waits as it is.
     fn starts(&mut self) -> Result<()> {
         let ids = self.store.tasks_in(TaskState::Spawning)?;
         self.each_task("starts", &[], ids, Self::start)
@@ -1155,7 +1157,7 @@ impl<'b> Run<'_, 'b> {
         let Some(session) = session else {
             return self.preparing(&task);
         };
-        let age = self.store.session_clock(&session.id)?.started_age_s;
+        let attempt = self.start_attempt(id)?;
         if self.waiting_on_trust(id)? {
             if lost::local_cause(self.env().home, &session).is_none() {
                 return Ok(());
@@ -1163,10 +1165,11 @@ impl<'b> Run<'_, 'b> {
             let surface = SurfaceId(session.host_surface.clone().unwrap_or_default());
             self.retire_trust_ask(id, &session.id, &surface)?;
         }
-        if !watch::spawn_timed_out(age, &self.limits) {
+        if self.start_overdue(&session, attempt)?.is_none() {
             return Ok(());
         }
-        let last_try = self.over_sandbox() || self.trust_declined(id)? || self.start_retried(id)?;
+        let last_try =
+            self.over_sandbox() || self.trust_declined(id)? || attempt >= watch::START_TRIES;
         if !last_try
             && (!super::dispatch::may_dispatch(self.store)?
                 || super::resume::waiting_for_lead(self.store, &task)?.is_some()
@@ -1178,6 +1181,9 @@ impl<'b> Run<'_, 'b> {
         if self.store.task(id)?.state != TaskState::Spawning {
             return Ok(());
         }
+        let Some(silent) = self.start_overdue(&session, attempt)? else {
+            return Ok(());
+        };
         self.end_start(&task, &session)?;
         if self.store.task(id)?.state != TaskState::Spawning {
             return Ok(());
@@ -1187,9 +1193,15 @@ impl<'b> Run<'_, 'b> {
             .session_event(&session.id, "launch-error")?
             .and_then(|data| data.get("error")?.as_str().map(str::to_owned));
         if last_try {
-            return self.start_failed(&task, age, error.as_deref());
+            return self.start_failed(&task, silent, error.as_deref());
         }
-        self.start_again(&task, age, error.as_deref())
+        self.start_again(&task, silent, error.as_deref())
+    }
+
+    /// The seconds try number `attempt` has been without a sign of life, when that is longer than it may be.
+    fn start_overdue(&self, session: &SessionRow, attempt: u32) -> Result<Option<u64>> {
+        let silent = self.store.start_silent_s(&session.id)?.unwrap_or_default();
+        Ok(watch::start_timed_out(silent, attempt, &self.limits).then_some(silent))
     }
 
     /// The session of the task's current start: its newest, unless that is from before the start or its retry began, which
@@ -1209,7 +1221,7 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// Fails a task whose start recorded no session within [`PREPARE_LIMIT_S`]: whoever made its worktree is gone. It gets
-    /// no second start, which would trust a half-made folder.
+    /// no further try, which would trust a half-made folder.
     fn preparing(&mut self, task: &Task) -> Result<()> {
         let age = self
             .store
@@ -1225,10 +1237,13 @@ impl<'b> Run<'_, 'b> {
         self.start_failed(task, age, Some("its worktree was never finished"))
     }
 
-    /// Whether the task's current start is its second: a `launch-retry` was logged since it last moved to `spawning`.
-    fn start_retried(&self, id: TaskId) -> Result<bool> {
-        Ok(self.store.last_task_event_id(id, EVENT_LAUNCH_RETRY)?
-            > self.store.transition_event_id(id, TaskState::Spawning)?)
+    /// The number of the task's current try, from 1: one more than the `launch-retry` events since it last moved to `spawning`.
+    fn start_attempt(&self, id: TaskId) -> Result<u32> {
+        let began = self.store.transition_event_id(id, TaskState::Spawning)?;
+        let retried = self
+            .store
+            .task_events_after(id, EVENT_LAUNCH_RETRY, began)?;
+        Ok(retried.saturating_add(1))
     }
 
     /// Whether the user answered the trust ask of the task with [`DONT_TRUST_FOLDER`], which ends the session on purpose.
@@ -1251,7 +1266,7 @@ impl<'b> Run<'_, 'b> {
             !session_procs::any_runs(self.env().home, session)
         }) {
             bail!(
-                "{} was not started again: a process of its first start still runs",
+                "{} was not started again: a process of its last start still runs",
                 task.name
             );
         }

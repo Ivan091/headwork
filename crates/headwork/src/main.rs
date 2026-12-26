@@ -55,7 +55,7 @@ use headwork::ops::update::{
 use headwork::ops::usage::{self, UsageOptions};
 use headwork::ops::wait::Target as WaitTarget;
 use headwork::ops::waiting::{CachedSlots, LiveSlots};
-use headwork::ops::{Env, git_host, host_for};
+use headwork::ops::{Env, git_host, host_for, host_for_hook};
 use headwork_adapters::disk::SystemDisks;
 use headwork_adapters::git::Gh;
 use headwork_adapters::release::Curl;
@@ -3017,7 +3017,6 @@ fn spawn_command(
             &serde_json::json!({
                 "task": spawned.task,
                 "queue": spawned.pumped,
-                "backlog_unlinked": spawned.unlinked,
                 "wip_over": warning,
             }),
         )?;
@@ -3025,9 +3024,6 @@ fn spawn_command(
         writeln!(out, "{} {}", spawned.task.name, spawned.task.state)?;
         if let Some(text) = &warning {
             writeln!(out, "{text}")?;
-        }
-        if let Some(why) = &spawned.unlinked {
-            writeln!(out, "the task runs unlinked: {why}")?;
         }
         out.write_all(render::pumped(&spawned.pumped).as_bytes())?;
     }
@@ -4186,7 +4182,7 @@ fn answer_hook(
     let home = Home::locate()?;
     let config = home.load_config()?;
     let mut store = home.open_store()?;
-    let host = host_for(&home, &config)?;
+    let host = host_for_hook(&home, &config)?;
     let exe = std::env::current_exe().context("finding the headwork program")?;
     let temp = std::env::temp_dir();
     let slots = LiveSlots {

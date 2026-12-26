@@ -11,6 +11,7 @@
 mod common;
 mod hidden;
 mod host;
+mod late;
 mod notify;
 mod parse;
 mod sessions;

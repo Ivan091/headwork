@@ -33,7 +33,7 @@ const RECAP_LIMIT: usize = 120;
 /// Why headwork asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
-    /// The task's session could not be started, the second try included.
+    /// The task's session could not be started, its further tries included.
     NotStarted,
     /// The session was lost and cannot be reopened.
     CannotReopen,

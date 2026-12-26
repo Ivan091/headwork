@@ -411,7 +411,7 @@ fn a_bare_shared_session_is_never_ended_with_project_sessions() {
 #[test]
 fn a_bare_task_session_is_still_ended_with_project_sessions() {
     let labels = common::tempdir();
-    let recorder = Recorder::default();
+    let recorder = Recorder::answering(&[&tabs(&[(0, 0, "headwork-item-816-fix")])]);
     let zellij = projects(&recorder, labels.path()).with_shared_sessions(["headwork"]);
     zellij
         .close_workspace(&WorkspaceId("headwork-item-816-fix".to_owned()))

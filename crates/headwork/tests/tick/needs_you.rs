@@ -57,8 +57,9 @@ fn lost_twice(w: &mut World) -> Task {
 
 fn failed_task(w: &mut World) -> Task {
     let task = spawn_task(w, "sand");
-    overdue_tick(w);
-    overdue_tick(w);
+    for _ in 0..3 {
+        overdue_tick(w);
+    }
     assert_eq!(state(w, &task), TaskState::Failed, "failed");
     task
 }
@@ -143,7 +144,7 @@ fn notices(w: &World) -> usize {
 }
 
 #[test]
-fn a_second_failed_start_asks_once_and_close_closes_the_task() {
+fn a_start_that_failed_every_try_asks_once_and_close_closes_the_task() {
     let mut w = world();
     let task = failed_task(&mut w);
     let (ask, reason) = only_ask(&w);
@@ -168,8 +169,9 @@ fn a_failed_start_of_an_item_can_start_again_as_a_new_task() {
     let ids = add_demo_items(&mut w, &["Sand"]);
     let task = spawn_task(&mut w, "sand");
     link_item(&mut w, ids[0], &task);
-    overdue_tick(&mut w);
-    overdue_tick(&mut w);
+    for _ in 0..3 {
+        overdue_tick(&mut w);
+    }
     assert_eq!(state(&w, &task), TaskState::Failed, "failed");
     let (ask, _) = only_ask(&w);
     assert_eq!(ask.options[0], "Start it again (Recommended)");

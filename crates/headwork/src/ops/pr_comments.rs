@@ -20,7 +20,9 @@ use headwork_store::{
     ItemPlan, ItemShape, PolledPr, PrCommentRow, SeenComment, Settled, Store, TaskId,
 };
 
-use super::backlog::{AddRequest, add_item_for, planned_item_project, planned_item_request};
+use super::backlog::{
+    AddRequest, FailedAtLaunch, add_item_for, planned_item_project, planned_item_request,
+};
 use super::epic::spawn_with_brief;
 use super::resume::TaskOutcome;
 use super::{Env, park};
@@ -931,11 +933,14 @@ fn follow_up_one(
                     task.name,
                     task.state
                 ),
+                None if tried_in_vain(store, item.id, rows)? => anyhow::bail!(
+                    "the task of the follow-up item #{} was lost before it answered the comments; start it again or cancel it",
+                    item.id
+                ),
                 None => {
                     let plan = store.backlog_plan(item.id)?;
                     let brief = plan.brief.clone().unwrap_or_default();
-                    let spawned = spawn_followup(store, env, &item, &plan, &brief)?;
-                    store.route_pr_comments(rows, spawned.task.id, actor)?;
+                    spawn_followup(store, env, actor, &item, (&plan, &brief, rows))?;
                     Ok(Some(Handled::Routed(rows.len())))
                 }
             };
@@ -984,18 +989,36 @@ fn follow_up_one(
         &serde_json::json!({ "pr": url, "item": item.id, "comments": ids }),
     )?;
     let plan = store.backlog_plan(item.id)?;
-    let spawned = spawn_followup(store, env, &item, &plan, &brief)?;
-    store.route_pr_comments(rows, spawned.task.id, actor)?;
+    spawn_followup(store, env, actor, &item, (&plan, &brief, rows))?;
     Ok(Some(Handled::Filed(item.id, rows.len())))
 }
 
+/// Whether the task follow-up item `id` lost had every one of the comments `rows` already: only a new comment or the user starts
+/// the item again, so a task that cannot start is not made anew on every pass.
+fn tried_in_vain(store: &Store, id: i64, rows: &[PrCommentRow]) -> Result<bool> {
+    let lost = store.blocked_task(id)?;
+    Ok(rows.iter().all(|row| Some(row.task) == lost))
+}
+
+/// Spawns the task of follow-up `item` and hands it the comments `rows`, also when it failed at launch.
 fn spawn_followup(
     store: &mut Store,
     env: &Env<'_>,
+    actor: Actor,
     item: &headwork_core::backlog::BacklogItem,
-    plan: &ItemPlan,
-    brief: &str,
-) -> Result<super::backlog::LinkedSpawn> {
-    let task = planned_item_request(store, env, item, plan)?;
-    spawn_with_brief(store, env, task, brief, (item.id, None, MoveVia::Spawn))
+    (plan, brief, rows): (&ItemPlan, &str, &[PrCommentRow]),
+) -> Result<()> {
+    let request = planned_item_request(store, env, item, plan)?;
+    let via = (item.id, None, MoveVia::Spawn);
+    let spawned = spawn_with_brief(store, env, request, brief, via);
+    let task = match &spawned {
+        Ok(spawned) => Some(spawned.task.id),
+        Err(error) => error
+            .downcast_ref::<FailedAtLaunch>()
+            .map(|failed| failed.task),
+    };
+    if let Some(task) = task {
+        store.route_pr_comments(rows, task, actor)?;
+    }
+    spawned.map(drop)
 }

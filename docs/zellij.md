@@ -139,8 +139,8 @@ Windows:
    is closed first, so no stray session stays). With no client attached it runs under a hidden
    client (`Runner::hidden_client`: on Windows `zellij attach <project>` with `CREATE_NO_WINDOW`, also outside the caller's
    Job Object; elsewhere the same attach under a pty of 500 by 200, as the touch uses, whose output is read and cursor
-   queries answered), waited for in `list-clients` for at most 5 s and ended right after. The printed id must then be in
-   `list-tabs`, else a tab of that title is looked for; one retry, then
+   queries answered), waited for in `list-clients` for at most 5 s (15 s while the answers are late) and ended once the tab is there. The printed id must then be in
+   `list-tabs`, else a tab of that title is looked for; one retry, never after a late answer (see "Late answers"), then
 5. the fallback: a session of its own named after `title` (today's path), with a note (`take_notes`, stored as
    `host-session-reset`). The desk and the console take the same path through `ensure_control_tab` (session
    `headwork-control`); `console::open` drains the note into the event log like a task's open does. On macOS the hidden
@@ -152,6 +152,25 @@ its tab, a shell replaced in place in each tab and a `Target::Tab` pane landing 
 tab showing only its own panes, the blocked tab renamed `beta · needs you` and back, both tabs closed by id and the session
 gone with its last tab, and no client left behind.
 
+## Late answers
+
+Zellij waits one second for an action (`zellij-server/src/route.rs`, a private constant in 0.46.2; no setting changes it). On a
+busy machine it then exits 2 with `Action <name> did not complete within 1s, its outcome is unknown`, still carries the
+action out later and never reports the new id. `list-panes` and `list-tabs` answer `Timeout listing panes` and `Timeout listing
+tabs`, and a listing once printed nothing at all. headwork takes these, a call that ran for 60 s, and an empty listing of a
+session that is still listed as one kind of error, `HostError::TimedOut` (`is_timeout`), which is never a failure:
+
+- **A question is asked again**, with pauses that grow from 0.2 s to 2 s, for at most 15 s in all (`zellij::LATE_WAIT`). A hook asks
+  once (`ops::host_for_hook`), since Claude Code ends it after 15 s.
+- **A command that makes something is sent once.** After a late `run` the pane is looked for by its label for 15 s: the newest
+  one of that title that runs the arguments of this start and has no label file yet. After a late `new-tab` the tab is looked for by its
+  title, with the hidden client kept until then, and no second `new-tab` is sent. What is found is used as if Zellij had named it.
+- **No other session is opened** because of a late answer, whatever `zellij_sessions` says (`HostError::forbids_fallback`): the new
+  one would answer late too. Every other error of a tab keeps the fallback.
+- When the 15 s are over, a start stays `unconfirmed` and the tick decides by the session alone (`docs/internals.md`).
+
+The host waits by a `Clock`, so the tests in `crates/adapters/tests/zellij/late.rs` do not sleep.
+
 ## One session
 
 `[machine] zellij_sessions = "one"` (opt-in) puts every project's leads and tasks, the desk and the consoles into the session
@@ -161,7 +180,7 @@ desk and every worker end with it.
 - A task's tab is `<project>/<title>`, or `<project>` when the title is the project's name; the desk's and the consoles' tabs
   carry their title alone. A tab is looked up by its full name, so equal task names in two projects get two tabs.
   `workspaces` returns the titles without the `<project>/` prefix, which `ops/place.rs` compares with task names.
-- A tab that cannot be made falls back to a session of its own, as with project sessions.
+- A tab that cannot be made falls back to a session of its own, as with project sessions; a late answer never does.
 - `headwork-all` is shared under every setting: a bare close never ends it, and ids recorded under another mode keep working.
 - `control_session` is `headwork-all`, so `headwork control` attaches there. `end_control_sessions` never sends
   `kill-session` or `delete-session` for it: it ends only an old `headwork-control`, `headwork-desk` and
@@ -412,7 +431,7 @@ otherwise.
 | Change | What broke | What fixed it | Covered by |
 |---|---|---|---|
 | trial, #483 | `dump-screen` glues soft-wrapped rows, so an idle Claude pane read as `Absent` or as a `Draft` of an old prompt and PR comment lines were never typed | `read_screen` cuts lines at `pane_content_columns` (`screen_rows`, wide characters counted twice) and takes the cursor from the listing (`viewport_screen`) | `glued_rows_are_cut_at_the_pane_width_counting_wide_characters_twice`, `an_idle_claude_pane_reads_as_idle_once_its_rows_are_cut_apart`, `read_screen_takes_the_width_and_cursor_from_the_listing` |
-| item 105, #491 (item 808 settled it) | `zellij run` right after a client attached or left printed no pane id, so a launch found no pane, and the failed launch left its `claude` running | `started` falls back to the newest pane with the label as title (`found_by_title`, `RUN_LOOKUPS` x `RUN_LOOKUP_PAUSE`); `launch.rs` `end_orphan` and the tick's `starts` stage end what a failed launch left; an analysis returns its item to the backlog once its start failed twice | `a_run_that_printed_no_pane_id_is_found_by_its_title`; `an_unconfirmed_analysis_holds_the_item_until_its_start_times_out_and_can_be_retried` (`crates/headwork/tests/actions.rs`) |
+| item 105, #491 (item 808 settled it) | `zellij run` right after a client attached or left printed no pane id, so a launch found no pane, and the failed launch left its `claude` running | `started` falls back to the newest pane with the label as title (`new_pane`, looked for during `RUN_LOOKUP`, 2 s); `launch.rs` `end_orphan` and the tick's `starts` stage end what a failed launch left; an analysis returns its item to the backlog once every try of its start failed | `a_run_that_printed_no_pane_id_is_found_by_its_title`; `an_unconfirmed_analysis_holds_the_item_until_its_start_times_out_and_can_be_retried` (`crates/headwork/tests/actions.rs`) |
 
 Item 808 rebased #491 onto master after #492 to #503 had landed, found none of its three changes covered there, and merged
 it whole (`af6b718a`).

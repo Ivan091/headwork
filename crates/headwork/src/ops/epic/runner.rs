@@ -2,24 +2,22 @@
 //! starts the ready children of each epic in progress, re-plans an epic whose children are lost or all finished, and
 //! blocks an epic that re-planned too often.
 //!
-//! Each start is a claim ([`Store::claim_epic_child`]), the ordinary [`spawn`], then the link; the pure decision is
-//! [`epic_step`]. The runner is best effort: an error is logged as [`EVENT_RUNNER_ERROR`] and never fails the pump.
-
-use std::path::Path;
+//! Each start is a claim ([`Store::claim_epic_child`]), then the ordinary spawn, which links the child as it creates the
+//! task; the pure decision is [`epic_step`]. The runner is best effort: an error is logged as [`EVENT_RUNNER_ERROR`]
+//! and never fails the pump.
 
 use anyhow::{Result, anyhow, bail};
 use headwork_core::MergeMode;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, ChildBrief,
     EpicLimits, EpicStep, ItemKind, ItemStatus, ReplanBrief, ReplanTrigger, Target, TaskHolds,
-    block_note_from_error, child_brief, child_id_prefix, child_refusal, child_slug, epic_step,
-    replan_brief, replan_stuck_note, runner_brief,
+    block_note_from_error, child_brief, child_refusal, child_slug, epic_step, replan_brief,
+    replan_stuck_note, runner_brief,
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::user_go::GoRefusal;
 use headwork_core::{
     Config, DecidedBy, EXPLORE_KIND, FlagDecision, Model, PermissionMode, ProjectName, TaskRequest,
-    TaskState,
 };
 use headwork_store::{
     BacklogFilter, BacklogMove, EpicClaim, ItemPlan, ItemShape, NewReplan, ReplanRow, Store, Task,
@@ -28,7 +26,8 @@ use headwork_store::{
 
 use super::{DEFAULT_CHILD_KIND, epic_plan_file, free_slug, write_new};
 use crate::ops::Env;
-use crate::ops::spawn::{Explored, Pumped, SpawnRequest, spawn_on_item};
+use crate::ops::backlog::{FailedAtLaunch, has_live_task, spawn_started};
+use crate::ops::spawn::{Explored, Pumped, SpawnRequest};
 
 /// The event of a runner step that failed (`error`, `epic` and `child` when they are known); the pump goes on.
 ///
@@ -338,22 +337,12 @@ fn add_replan(
     Ok(added.is_some())
 }
 
-/// A spawn of a child that did not come back with its task.
-#[derive(Debug)]
-struct SpawnFailure {
-    /// `<project>/<slug>` once the runner chose the task's name: a task row of that name may exist.
-    name: Option<String>,
-    /// What failed.
-    error: anyhow::Error,
-}
-
-/// Claims child `id`, spawns its task and links it. Returns whether a task now holds the child.
+/// Claims child `id` and spawns its task, linked to it as it is created. Returns whether a task now holds the child, which it
+/// also does when another start of the child came first.
 ///
-/// A spawn can fail after its task row exists, at any later step of `spawn_shaped`. The child is linked to that task only
-/// when the task is whole ([`whole`]: its brief file written and, for an explore task, its epic recorded), so the
-/// task's lifecycle settles it; a half-made task is dropped through the store's own transition, so it never starts,
-/// and the child is blocked `task_lost`, as with no row or a task already over. The spawn error is logged with the
-/// child either way, and a link or block that fails is logged with it and left to [`reconcile`].
+/// A spawn that is refused leaves no task, so the child is blocked `task_lost`; one whose task failed at launch had it blocked by
+/// that task's end. The spawn error is logged with the child, and a block that fails is logged with it and left to
+/// [`reconcile`].
 fn start_child(
     store: &mut Store,
     env: &Env<'_>,
@@ -386,115 +375,26 @@ fn start_child(
     let EpicClaim::Claimed(child) = claim else {
         return Ok(false);
     };
-    let held = match spawn_child(store, env, epic, &child) {
-        Ok((task, pumped)) => {
+    let error = match spawn_child(store, env, epic, &child) {
+        Ok(pumped) => {
             out.extend(pumped);
-            settle(store, env, (epic.id, id), Some(task), None, failed)
+            return Ok(true);
         }
-        Err(failure) => {
-            let found = failure
-                .name
-                .as_deref()
-                .and_then(|name| store.find_task(name).ok().flatten());
-            let task = match found {
-                Some(task) if !is_over(task.state) && !whole(&task) => {
-                    if let Err(error) = store.drop_task(task.id, env.actor) {
-                        log_error(
-                            store,
-                            env,
-                            Some(epic.id),
-                            Some(id),
-                            &format!("dropping the half-made task {}: {error}", task.name),
-                            failed,
-                        );
-                    }
-                    None
-                }
-                other => other,
-            };
-            settle(
-                store,
-                env,
-                (epic.id, id),
-                task,
-                Some(&failure.error),
-                failed,
-            )
+        Err(_) if has_live_task(store, id)? => return Ok(true),
+        Err(error) => error,
+    };
+    let text = format!("spawn failed: {error:#}");
+    log_error(store, env, Some(epic.id), Some(id), &text, failed);
+    if let Some(failed) = error.downcast_ref::<FailedAtLaunch>() {
+        out.extend(failed.pumped.iter().cloned());
+    } else {
+        let note = user_only_note(id, Some(&error)).unwrap_or_else(|| text.clone());
+        if let Err(blocked) = lost(store, env, id, &note) {
+            let text = format!("{blocked:#} (after the {text})");
+            log_error(store, env, Some(epic.id), Some(id), &text, failed);
         }
-    };
-    Ok(held)
-}
-
-/// Whether a task a failed spawn left is whole enough to run: its brief file exists and, for an explore task, its epic
-/// is recorded (without it the explorer has no `plan_*` tools).
-fn whole(task: &Task) -> bool {
-    Path::new(&task.brief_path).is_file() && (task.kind != EXPLORE_KIND || task.epic.is_some())
-}
-
-const fn is_over(state: TaskState) -> bool {
-    matches!(
-        state,
-        TaskState::Closed | TaskState::Dropped | TaskState::Failed
-    )
-}
-
-/// Links claimed child `id` to `task` while it is live, else blocks it `task_lost`; logs `spawn_error` and any failure
-/// of the move with the child. Returns whether a task holds the child.
-fn settle(
-    store: &mut Store,
-    env: &Env<'_>,
-    (epic, id): (i64, i64),
-    task: Option<Task>,
-    spawn_error: Option<&anyhow::Error>,
-    failed: &mut bool,
-) -> bool {
-    let spawn_text = spawn_error.map(|error| format!("{error:#}"));
-    if let Some(text) = &spawn_text {
-        log_error(
-            store,
-            env,
-            Some(epic),
-            Some(id),
-            &format!("spawn failed: {text}"),
-            failed,
-        );
     }
-    let (moved, held) = match task {
-        Some(task) if !is_over(task.state) => (link(store, env, id, task.id), true),
-        Some(task) => (
-            lost(
-                store,
-                env,
-                id,
-                Some(task.id),
-                &format!("task {} failed to start", task.name),
-            ),
-            false,
-        ),
-        None => (
-            lost(
-                store,
-                env,
-                id,
-                None,
-                &user_only_note(id, spawn_error).unwrap_or_else(|| {
-                    format!(
-                        "spawn failed: {}",
-                        spawn_text.as_deref().unwrap_or("no task")
-                    )
-                }),
-            ),
-            false,
-        ),
-    };
-    if let Err(error) = moved {
-        let text = spawn_text.as_ref().map_or_else(
-            || format!("{error:#}"),
-            |spawn| format!("{error:#} (after the spawn failed: {spawn})"),
-        );
-        log_error(store, env, Some(epic), Some(id), &text, failed);
-    }
-    held
+    Ok(false)
 }
 
 /// The note of a child whose spawn the user-only check refused: which item to fix and how, not the spawn's own hint.
@@ -509,9 +409,8 @@ pub(crate) fn user_only_note(id: i64, error: Option<&anyhow::Error>) -> Option<S
 }
 
 /// Blocks a claimed child `task_lost` with `note` cut to one line the status tag can hold; the whole error is in the
-/// `epic-runner-error` event. The move is logged for `task` when the failed spawn left one, so a retry of its launch finds
-/// the child.
-fn lost(store: &mut Store, env: &Env<'_>, id: i64, task: Option<TaskId>, note: &str) -> Result<()> {
+/// `epic-runner-error` event.
+fn lost(store: &mut Store, env: &Env<'_>, id: i64, note: &str) -> Result<()> {
     let note = block_note_from_error(note);
     let block = BacklogMove::new(
         Target::Blocked {
@@ -522,35 +421,22 @@ fn lost(store: &mut Store, env: &Env<'_>, id: i64, task: Option<TaskId>, note: &
         env.actor,
         true,
     );
-    let block = BacklogMove {
-        actor_task: task,
-        ..block
-    };
     store.move_backlog_item(id, &block)?;
     Ok(())
 }
 
-fn link(store: &mut Store, env: &Env<'_>, id: i64, task: TaskId) -> Result<()> {
-    let link = BacklogMove {
-        link: Some(task),
-        ..BacklogMove::new(Target::InProgress, BacklogActor::Headwork, env.actor, true)
-    };
-    store.move_backlog_item(id, &link)?;
-    Ok(())
-}
-
 /// The grace a claim gets before [`reconcile`] settles it: a spawn takes seconds, so a claim older than this was cut
-/// off (a crash, a killed tick, a failed link).
+/// off (a crash, a killed tick).
 const CLAIM_GRACE_S: u32 = 600;
 
 /// The note of a claim [`reconcile`] found with no task.
 const NEVER_LINKED: &str = "claimed but never linked";
 
-/// Settles each child of `epic` the runner claimed over [`CLAIM_GRACE_S`] ago that no task holds: linked to the live
-/// task named for it (`e<epic>-<child>`, `-<words>`, `-2`), else blocked `task_lost` as [`NEVER_LINKED`].
+/// Blocks each child of `epic` the runner claimed over [`CLAIM_GRACE_S`] ago that no task holds `task_lost` as
+/// [`NEVER_LINKED`]: the pump that claimed it was cut off before it created the task, which is linked from its first moment.
 fn reconcile(store: &mut Store, env: &Env<'_>, epic: i64, failed: &mut bool) -> Result<()> {
     for id in store.stale_epic_claims(epic, CLAIM_GRACE_S)? {
-        if let Err(error) = relink_or_lose(store, env, epic, id) {
+        if let Err(error) = lost(store, env, id, NEVER_LINKED) {
             log_error(
                 store,
                 env,
@@ -562,15 +448,6 @@ fn reconcile(store: &mut Store, env: &Env<'_>, epic: i64, failed: &mut bool) -> 
         }
     }
     Ok(())
-}
-
-fn relink_or_lose(store: &mut Store, env: &Env<'_>, epic: i64, id: i64) -> Result<()> {
-    let child = store.backlog_item(id)?;
-    let base = child_id_prefix(epic, id);
-    match store.live_task_runner_named(&child.draft.project, &base)? {
-        Some(task) => link(store, env, id, task),
-        None => lost(store, env, id, None, NEVER_LINKED),
-    }
 }
 
 /// What a child's spawn needs: its task request (whose project and slug make the task's name), its brief, and whether
@@ -587,22 +464,13 @@ fn spawn_child(
     env: &Env<'_>,
     epic: &BacklogItem,
     child: &BacklogItem,
-) -> Result<(Task, Vec<Pumped>), SpawnFailure> {
-    let unnamed = |error| SpawnFailure { name: None, error };
-    let prepared = linked_task(store, child)
-        .and_then(|old| prepare(store, env, epic, child, old.as_ref()))
-        .map_err(unnamed)?;
-    let name = format!("{}/{}", prepared.request.project, prepared.request.slug);
-    let named = |error| SpawnFailure {
-        name: Some(name.clone()),
-        error,
-    };
+) -> Result<Vec<Pumped>> {
+    let old = linked_task(store, child)?;
+    let prepared = prepare(store, env, epic, child, old.as_ref())?;
     let incoming = env.home.root().join("incoming");
-    std::fs::create_dir_all(&incoming)
-        .map_err(anyhow::Error::from)
-        .map_err(unnamed)?;
+    std::fs::create_dir_all(&incoming)?;
     let stem = format!("{}-{}", prepared.request.project, prepared.request.slug);
-    let file = write_new(&incoming, &stem, &prepared.brief).map_err(unnamed)?;
+    let file = write_new(&incoming, &stem, &prepared.brief)?;
     let request = SpawnRequest {
         holds: TaskHolds::default(),
         request: prepared.request,
@@ -611,9 +479,10 @@ fn spawn_child(
         permission_mode: PermissionMode::Auto,
         epic: prepared.explore.then_some(Explored::Epic(epic.id)),
     };
-    let spawned = spawn_on_item(store, env, &request, child.id);
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::Headwork, env.actor, true);
+    let spawned = spawn_started(store, env, &request, child.id, start);
     std::fs::remove_file(&file).ok();
-    spawned.map_err(named)
+    Ok(spawned?.pumped)
 }
 
 /// A child's spawn made again after its task was lost: the request and brief of its first spawn, and the epic when it

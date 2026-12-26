@@ -243,7 +243,7 @@ pub enum Trigger {
     Start(StartFacts),
     /// `SessionStart` arrived: `spawning` → `working`, or back to the state before a park.
     SessionStarted(SessionFacts),
-    /// No `SessionStart` in time after the task's second start: `spawning` → `failed`.
+    /// No `SessionStart` in time after the last try of the task's start: `spawning` → `failed`.
     SpawnTimedOut,
     /// The task's folder is gone or could not be made, so nothing was started: `spawning` → `failed`.
     LaunchFailed,

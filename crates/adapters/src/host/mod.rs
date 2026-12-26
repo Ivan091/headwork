@@ -55,8 +55,9 @@ pub enum HostError {
         /// What the host printed.
         message: String,
     },
-    /// The host did not answer in time, so the command may or may not have taken effect.
-    #[error("`{command}` timed out: {message} The command may still have completed.")]
+    /// The host answered late or not at all, so the command may or may not have taken effect, or may do so later. Never a
+    /// failure: a question is asked again, and what a command should have made is looked for.
+    #[error("`{command}` was not answered in time and may still take effect: {message}")]
     TimedOut {
         /// The command line, without the program.
         command: String,
@@ -127,12 +128,16 @@ impl HostError {
         matches!(self, Self::Unreachable { .. } | Self::Unreadable { .. })
     }
 
-    /// Whether no other session may be opened instead: one would be hidden or a duplicate.
+    /// Whether no other session may be opened instead: one would be hidden or a duplicate, or the host only answers late,
+    /// as it would for the other one.
     #[must_use]
     pub const fn forbids_fallback(&self) -> bool {
         matches!(
             self,
-            Self::Unreachable { .. } | Self::Unreadable { .. } | Self::Elevated { .. }
+            Self::Unreachable { .. }
+                | Self::Unreadable { .. }
+                | Self::Elevated { .. }
+                | Self::TimedOut { .. }
         )
     }
 }
