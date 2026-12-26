@@ -248,7 +248,7 @@ pub fn release(
     say: &mut dyn FnMut(&str),
     update: &mut dyn FnMut() -> Result<UpdateReport>,
 ) -> Result<ReleaseReport> {
-    super::sandbox::refuse_outside(env.home, "a release")?;
+    super::sandbox::refuse_machine(env.home, "a release")?;
     if opts.dry_run {
         return plan(env, repo_of(env.config)?);
     }
@@ -266,7 +266,7 @@ pub fn tell_error(
     task: Option<TaskId>,
     error: &anyhow::Error,
 ) {
-    if home.is_sandbox() {
+    if home.is_confined() {
         return;
     }
     let detail = format!("the command failed: {error:#}");

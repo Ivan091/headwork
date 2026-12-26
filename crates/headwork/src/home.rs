@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use headwork_core::config::RetiredHit;
 use headwork_core::config::expand_home;
-use headwork_core::sandbox::is_sandbox_home;
+use headwork_core::sandbox::{eval_session, is_eval_home, is_misnamed_eval_home, is_sandbox_home};
 use headwork_core::{Actor, Config, TaskName};
 use headwork_store::{Migrate, Store, StoreError};
 use sha2::{Digest, Sha256};
@@ -26,6 +26,32 @@ pub const CLAUDE_DIR_VAR: &str = "HEADWORK_CLAUDE_DIR";
 /// The name of the retired project-local file: a checkout that still holds one is reported and the file ignored.
 pub const OVERLAY_FILE: &str = ".headwork.toml";
 
+/// What a home may do, told by its path alone ([`headwork_core::sandbox`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HomeClass {
+    Ordinary,
+    Sandbox,
+    Eval,
+}
+
+impl HomeClass {
+    fn of(path: &Path) -> Self {
+        match path.to_str() {
+            Some(path) if is_sandbox_home(path) => Self::Sandbox,
+            Some(path) if is_eval_home(path) => Self::Eval,
+            Some(_) | None => Self::Ordinary,
+        }
+    }
+
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Ordinary => "home",
+            Self::Sandbox => "sandbox home",
+            Self::Eval => "eval home",
+        }
+    }
+}
+
 /// A located home folder.
 #[derive(Debug, Clone)]
 pub struct Home {
@@ -33,7 +59,7 @@ pub struct Home {
     user_dir: PathBuf,
     claude_json: PathBuf,
     claude_dir: PathBuf,
-    sandbox: bool,
+    class: HomeClass,
     whereabouts: Whereabouts,
 }
 
@@ -50,28 +76,30 @@ impl Home {
 
     /// The home at `root`, else as [`Home::locate`] finds it.
     ///
-    /// A home whose path, as written or as it resolves, is a sandbox home ([`headwork_core::sandbox`]) is that resolved
-    /// path, a sandbox ([`Home::is_sandbox`]), with Claude Code's state file and the user's Claude folder inside it.
+    /// A home whose path, as written or as it resolves, is a sandbox home or an eval home ([`headwork_core::sandbox`]) is
+    /// that resolved path, of that class ([`Home::is_sandbox`], [`Home::is_eval`]), with Claude Code's state file and the
+    /// user's Claude folder inside it.
     ///
     /// # Errors
     ///
-    /// Fails when the user's home folder is unknown, or when `root` is written as a sandbox home but resolves (through a
-    /// symbolic link) to a folder that is not one.
+    /// Fails when the user's home folder is unknown, when `root` is written as a sandbox or eval home but resolves (through
+    /// a symbolic link) to a folder that is not one, when it lies among the eval homes under a name they do not take, or
+    /// when such a home holds a link to a file outside it.
     pub fn at(root: Option<PathBuf>) -> Result<Self> {
         let user_dir = std::env::home_dir().context("the user's home folder is unknown")?;
         let root = root.unwrap_or_else(|| {
             std::env::var_os(HOME_VAR).map_or_else(|| user_dir.join(".headwork"), PathBuf::from)
         });
-        let (root, sandbox) = sandbox_root(root)?;
-        if sandbox {
-            refuse_links_inside(&root)?;
+        let (root, class) = classed_root(root)?;
+        if class != HomeClass::Ordinary {
+            refuse_links_inside(&root, class)?;
             return Ok(Self {
                 claude_json: root.join(".claude.json"),
                 claude_dir: root.join("claude"),
                 root,
                 whereabouts: Whereabouts::of(&user_dir),
                 user_dir,
-                sandbox,
+                class,
             });
         }
         let claude_json = std::env::var_os(CLAUDE_JSON_VAR)
@@ -90,7 +118,7 @@ impl Home {
             user_dir,
             claude_json,
             claude_dir,
-            sandbox,
+            class,
         })
     }
 
@@ -99,7 +127,34 @@ impl Home {
     /// "Sandbox homes").
     #[must_use]
     pub const fn is_sandbox(&self) -> bool {
-        self.sandbox
+        matches!(self.class, HomeClass::Sandbox)
+    }
+
+    /// Whether this home is an eval home: one where the real lifecycle runs, but only over its own projects, in its own
+    /// terminal session, ending only processes its store recorded (`docs/operations.md`, "Eval homes").
+    #[must_use]
+    pub const fn is_eval(&self) -> bool {
+        matches!(self.class, HomeClass::Eval)
+    }
+
+    /// Whether this home is confined to its own folder, a sandbox or an eval home: what belongs to the machine (the
+    /// installed build, its schedule, gate slots, migrations, desks) is not its business.
+    #[must_use]
+    pub const fn is_confined(&self) -> bool {
+        self.is_sandbox() || self.is_eval()
+    }
+
+    /// The terminal session an eval home's panes live in, `hw-eval-<name>`; `None` for any other home.
+    #[must_use]
+    pub fn eval_session(&self) -> Option<String> {
+        self.root.to_str().and_then(eval_session)
+    }
+
+    /// Whether `path`, relative to the current folder when it is not absolute, lies inside this home once symbolic links are
+    /// followed. The home itself does not.
+    #[must_use]
+    pub fn contains(&self, path: &Path) -> bool {
+        resolved(path).is_some_and(|path| path != self.root && path.starts_with(&self.root))
     }
 
     /// Whether the home sits in a `target/tmp` folder, where the test suite keeps its temporary homes: over it the terminal
@@ -349,22 +404,34 @@ impl Home {
         Ok((self.confine(config)?, droppable))
     }
 
-    /// The config of a sandbox home with every folder it writes to moved inside the home: the notes
+    /// The config of a sandbox or eval home with every folder it writes to moved inside the home: the notes
     /// folder exports write to, the gate slots and the store copies; no push outbox is read. A project whose main
-    /// checkout lies outside the home is refused. Any other home's config is left as it is.
+    /// checkout lies outside the home is refused, and over an eval home also one whose worktrees, remotes or writable
+    /// paths do ([`crate::confine`]); an eval home's config names no shell and no terminal program either. Any other
+    /// home's config is left as it is.
     fn confine(&self, mut config: Config) -> Result<Config> {
-        if !self.sandbox {
+        if !self.is_confined() {
             return Ok(config);
         }
+        let noun = self.class.noun();
         for (name, project) in &config.projects {
             let main = self.expand(&project.main);
             if !resolved(&main).is_some_and(|main| main.starts_with(&self.root)) {
                 bail!(
-                    "project `{name}` has its main checkout at {}, outside the sandbox home {}: a sandbox home's projects \
-                     live inside it",
+                    "project `{name}` has its main checkout at {}, outside the {noun} {}: a {noun}'s projects live inside it",
                     main.display(),
                     self.root.display()
                 );
+            }
+            if self.is_eval() {
+                crate::confine::check_project(self, name.as_str(), project)
+                    .map_err(|error| crate::confine::with_way_out(self, &error))?;
+            }
+        }
+        if self.is_eval() {
+            config.machine.shell = None;
+            if !self.is_test_scratch() {
+                config.machine.host_bin = None;
             }
         }
         let inside = |name: &str| crate::ops::slashed(&self.root.join(name));
@@ -413,8 +480,8 @@ impl Home {
         let counted =
             self.whereabouts.count_scratch || std::env::var_os(REFUSE_IN_SCRATCH_VAR).is_some();
         let scratch = self.is_test_scratch() && !counted;
-        if self.sandbox || scratch || !self.is_default_home() {
-            return migration_policy(false, self.sandbox, scratch, false);
+        if self.is_confined() || scratch || !self.is_default_home() {
+            return migration_policy(false, self.is_confined(), scratch, false);
         }
         migration_policy(true, false, false, self.whereabouts.running_is_installed())
     }
@@ -445,7 +512,8 @@ impl Home {
     /// # Errors
     ///
     /// Fails when the folder or the database cannot be created or opened, or when the store is behind this build and
-    /// this program is not the installed headwork, which the store belongs to.
+    /// this program is not the installed headwork, which the store belongs to. An eval home's store also fails when it
+    /// records a worktree outside the home.
     pub fn open_store(&self) -> Result<Store> {
         self.open_store_under(self.migrate_policy())
     }
@@ -473,7 +541,14 @@ impl Home {
             Err(StoreError::MigrationRefused { found, known }) => {
                 bail!("{}", self.whereabouts.refusal(&path, found, known))
             }
-            opened => opened.with_context(|| format!("opening {}", path.display())),
+            opened => {
+                let store = opened.with_context(|| format!("opening {}", path.display()))?;
+                if self.is_eval() {
+                    crate::confine::check_worktrees(self, &store)
+                        .map_err(|error| crate::confine::with_way_out(self, &error))?;
+                }
+                Ok(store)
+            }
         }
     }
 }
@@ -561,85 +636,150 @@ fn installed_version(path: &Path) -> Option<String> {
     (output.status.success() && !line.is_empty()).then(|| line.to_owned())
 }
 
-/// `root` as the home runs on it, and whether it is a sandbox home: one when the path as written or as it resolves is
-/// one, and then the resolved path; a path written as a sandbox home that resolves to one that is not is refused.
-fn sandbox_root(root: PathBuf) -> Result<(PathBuf, bool)> {
-    let written = root.to_str().is_some_and(is_sandbox_home);
-    match resolved(&root) {
-        Some(real) if real.to_str().is_some_and(is_sandbox_home) => Ok((real, true)),
-        Some(real) if written => bail!(
-            "{} is written as a sandbox home but resolves to {}, which is not one: refusing to run over it",
+/// `root` as the home runs on it, with its class: a sandbox or eval home when the path as it resolves is one, and then the
+/// resolved path. A path written as one that resolves to a home of another class is refused, and so is a folder among the
+/// eval homes whose name they do not take.
+fn classed_root(root: PathBuf) -> Result<(PathBuf, HomeClass)> {
+    let written = HomeClass::of(&root);
+    let noun = written.noun();
+    let Some(real) = resolved(&root) else {
+        if written != HomeClass::Ordinary {
+            bail!(
+                "{} is written as a {noun} but cannot be resolved: refusing to run over it",
+                root.display()
+            );
+        }
+        return Ok((root, HomeClass::Ordinary));
+    };
+    let class = HomeClass::of(&real);
+    if written != HomeClass::Ordinary && class != written {
+        bail!(
+            "{} is written as a {noun} but resolves to {}, which is not one: refusing to run over it",
             root.display(),
             real.display()
-        ),
-        None if written => bail!(
-            "{} is written as a sandbox home but cannot be resolved: refusing to run over it",
-            root.display()
-        ),
-        Some(_) | None => Ok((root, false)),
+        );
+    }
+    if real.to_str().is_some_and(is_misnamed_eval_home) {
+        bail!(
+            "{} lies among the eval homes but its name is not kebab-case: refusing to run over it",
+            real.display()
+        );
+    }
+    match class {
+        HomeClass::Ordinary => Ok((root, class)),
+        HomeClass::Sandbox | HomeClass::Eval => Ok((real, class)),
     }
 }
 
-/// Refuses a sandbox home that holds a symbolic link, or a file with more than one hard link, anywhere inside it: through
-/// either, the store, the backlog file or another file the sandbox writes could be the user's real one (a `state.db`
-/// linked to `~/.headwork/state.db` would take backlog writes as the user's). A home not made yet holds nothing.
-fn refuse_links_inside(root: &Path) -> Result<()> {
+/// How often [`refuse_links_inside`] looks before it takes a hard link for one that leads outside: a build that links its
+/// outputs while the home is read shows a link whose other name was not listed yet.
+const LINK_LOOKS: u32 = 3;
+
+/// The pause between two of the [`LINK_LOOKS`].
+const LINK_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// A file with more than one hard link: how many it has, how many of them the home holds, and one of them.
+struct Linked {
+    links: u64,
+    inside: u64,
+    path: PathBuf,
+}
+
+/// Refuses a sandbox or eval home that holds any symbolic link, or a file with a hard link outside it, anywhere inside it:
+/// through either, the store, the backlog file or another file headwork writes there could be the user's real one (a
+/// `state.db` linked to `~/.headwork/state.db` would take backlog writes as the user's). Hard links that all lie inside the
+/// home, as `cargo` and a local `git clone` make them, lead nowhere else and are fine. A home not made yet holds nothing.
+fn refuse_links_inside(root: &Path, class: HomeClass) -> Result<()> {
+    let noun = class.noun();
+    let mut looks = 0;
+    loop {
+        looks += 1;
+        let Some(stray) = link_leading_outside(root, noun)? else {
+            return Ok(());
+        };
+        if looks >= LINK_LOOKS {
+            bail!(
+                "the {noun} {} holds {}, which has another hard link outside it: a {noun} holds only its own files, refusing \
+                 to run over it",
+                root.display(),
+                stray.display()
+            );
+        }
+        std::thread::sleep(LINK_PAUSE);
+    }
+}
+
+/// A file under `root` with a hard link that is not under it; fails at a symbolic link.
+fn link_leading_outside(root: &Path, noun: &str) -> Result<Option<PathBuf>> {
+    let reading = |folder: &Path| format!("reading the {noun}'s folder {}", folder.display());
+    let gone = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    let mut linked: std::collections::HashMap<(u64, u64), Linked> =
+        std::collections::HashMap::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
         let entries = match std::fs::read_dir(&folder) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("reading the sandbox folder {}", folder.display()));
-            }
+            Err(error) if gone(&error) => continue,
+            Err(error) => return Err(error).with_context(|| reading(&folder)),
         };
         for entry in entries {
-            let path = entry
-                .with_context(|| format!("reading the sandbox folder {}", folder.display()))?
-                .path();
-            let meta = std::fs::symlink_metadata(&path)
-                .with_context(|| format!("reading {}", path.display()))?;
+            let entry = entry.with_context(|| reading(&folder))?;
+            let path = entry.path();
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(error) if gone(&error) => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| format!("reading {}", path.display()));
+                }
+            };
             if meta.file_type().is_symlink() {
                 bail!(
-                    "the sandbox home {} holds the symbolic link {}: a sandbox home holds only its own files, refusing to run \
-                     over it",
+                    "the {noun} {} holds the symbolic link {}: a {noun} holds only its own files, refusing to run over it",
                     root.display(),
                     path.display()
                 );
             }
             if meta.is_dir() {
                 folders.push(path);
-            } else if hard_links(&meta) > 1 {
-                bail!(
-                    "the sandbox home {} holds {}, which has another hard link: a sandbox home holds only its own files, \
-                     refusing to run over it",
-                    root.display(),
-                    path.display()
-                );
+            } else if let Some((file, links)) = hard_links(&meta).filter(|(_, links)| *links > 1) {
+                linked
+                    .entry(file)
+                    .or_insert(Linked {
+                        links,
+                        inside: 0,
+                        path,
+                    })
+                    .inside += 1;
             }
         }
     }
-    Ok(())
+    Ok(linked
+        .into_values()
+        .find(|file| file.inside < file.links)
+        .map(|file| file.path))
 }
 
-/// The number of hard links of a file.
+/// Which file this is (device and inode) and how many hard links it has.
 #[cfg(unix)]
-fn hard_links(meta: &std::fs::Metadata) -> u64 {
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the other systems cannot tell, and both share one signature"
+)]
+fn hard_links(meta: &std::fs::Metadata) -> Option<((u64, u64), u64)> {
     use std::os::unix::fs::MetadataExt as _;
-    meta.nlink()
+    Some(((meta.dev(), meta.ino()), meta.nlink()))
 }
 
-/// The number of hard links of a file: Windows' count is not readable on stable Rust, so one; a hard link to the real
-/// store there stays a gap (`docs/decisions/2026-12-06-sandbox-homes.md`).
+/// Which file this is and how many hard links it has: not readable on stable Rust for Windows, so `None`; a hard link to
+/// the real store there stays a gap (`docs/decisions/2026-12-06-sandbox-homes.md`).
 #[cfg(not(unix))]
-const fn hard_links(_meta: &std::fs::Metadata) -> u64 {
-    1
+const fn hard_links(_meta: &std::fs::Metadata) -> Option<((u64, u64), u64)> {
+    None
 }
 
 /// `path` made absolute with its longest existing part resolved (symbolic links followed) and the rest appended as
 /// written; `None` when a part that does not exist yet is `.` or `..`, or the path cannot be made absolute.
-fn resolved(path: &Path) -> Option<PathBuf> {
+pub(crate) fn resolved(path: &Path) -> Option<PathBuf> {
     let full = std::path::absolute(path).ok()?;
     let mut rest = Vec::new();
     let mut base = full.as_path();

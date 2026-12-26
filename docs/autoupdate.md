@@ -51,7 +51,7 @@ project's repository. The workflow (`release.yml`) and the branch are constants;
 7. When the release is out it runs the ordinary `headwork update`, unless `--no-update`.
 
 `--dry-run` prints the decision and changes nothing. One release runs at a time on a machine (`<home>/release.lock`, held
-until the update is done). A sandbox home is refused.
+until the update is done). A sandbox or eval home is refused.
 
 | Event | When |
 |---|---|

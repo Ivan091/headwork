@@ -149,6 +149,16 @@ fn orphan_of_recorded(table: &[Process], chain: &[&Process], spawned: &[Spawned]
         })
 }
 
+/// Whether `target` is one of the processes in `roots` or descends from one, a root whose process has ended included.
+///
+/// The kill guard of an eval home: its store's recorded processes are the roots, and only what this says yes to may be
+/// ended (`docs/decisions/2026-12-26-eval-homes.md`). A target that does not run descends from nothing.
+#[must_use]
+pub fn descends_from(table: &[Process], target: u32, roots: &[Spawned]) -> bool {
+    let chain = ancestry(table, target);
+    chain.iter().any(|process| recorded(roots, process)) || orphan_of_recorded(table, &chain, roots)
+}
+
 /// Whether `me` runs under test.
 ///
 /// A test runner is among its ancestors, or it descends from a program a test started detached (whose parent, and so
@@ -267,6 +277,33 @@ pub fn zellij_target(args: &[&str]) -> Option<ZellijTarget> {
     } else {
         None
     }
+}
+
+/// Whether a Zellij command stays inside `session`: it names that session and no other, or only lists the sessions.
+///
+/// Reading counts too: a command that reads another session's panes, one that names no session and one on every session
+/// do not stay inside. A host kept to one session runs nothing else.
+#[must_use]
+pub fn zellij_stays_in(args: &[&str], session: &str) -> bool {
+    let mut named: Option<&str> = None;
+    let mut rest = args.iter().copied();
+    let verb = loop {
+        let Some(arg) = rest.next() else {
+            return named.is_none_or(|name| name == session);
+        };
+        if matches!(arg, "-s" | "--session") {
+            named = rest.next();
+        } else if !arg.starts_with('-') {
+            break arg;
+        }
+    };
+    if named.is_some_and(|name| name != session) || ZELLIJ_ALL_VERBS.contains(&verb) {
+        return false;
+    }
+    if ZELLIJ_SESSION_VERBS.contains(&verb) {
+        return rest.find(|arg| !arg.starts_with('-')) == Some(session);
+    }
+    verb == "list-sessions" || named.is_some()
 }
 
 /// Whether a test may run a destructive Zellij command on `target`: only on a session named `hw-test-*`.
@@ -431,6 +468,67 @@ mod tests {
             1,
             "the walk stops at the reused pid"
         );
+    }
+
+    #[test]
+    fn only_a_recorded_process_and_what_it_started_descend_from_the_record() {
+        let table = machine();
+        let launcher = Spawned {
+            pid: 11,
+            started: 300,
+        };
+        let ended = Spawned {
+            pid: 999,
+            started: 515,
+        };
+        let reused = Spawned {
+            pid: 11,
+            started: 250,
+        };
+        let cases = [
+            (11, launcher, true, "the recorded process"),
+            (12, launcher, true, "its child"),
+            (10, launcher, false, "its parent, the terminal"),
+            (23, launcher, false, "an unrelated process"),
+            (30, ended, true, "a child whose recorded parent ended"),
+            (30, launcher, false, "a child of an unrecorded parent"),
+            (11, reused, false, "another program under a recorded pid"),
+            (4242, launcher, false, "a process that does not run"),
+        ];
+        for (target, root, expected, what) in cases {
+            assert_eq!(descends_from(&table, target, &[root]), expected, "{what}");
+        }
+        assert!(
+            !descends_from(&table, 11, &[]),
+            "with nothing recorded nothing descends"
+        );
+    }
+
+    #[test]
+    fn a_zellij_command_stays_in_a_session_only_when_it_names_it() {
+        let own = "hw-eval-demo";
+        let cases: [(&[&str], bool); 17] = [
+            (&["list-sessions", "-n"], true),
+            (&["--version"], true),
+            (&["-s", own, "action", "write-chars", "x"], true),
+            (&["-s", own, "run", "--", "bash"], true),
+            (&["--session", own, "pipe", "--name", "x"], true),
+            (&["attach", "-b", own], true),
+            (&["attach", "-c", own, "options"], true),
+            (&["kill-session", own], true),
+            (&["-s", "headwork-all", "action", "write-chars", "x"], false),
+            (&["-s", "headwork-all", "action", "dump-screen"], false),
+            (&["-s", "headwork-all", "list-sessions"], false),
+            (&["action", "close-pane"], false),
+            (&["run", "--", "bash"], false),
+            (&["attach", "headwork-all"], false),
+            (&["-s", own, "kill-session", "headwork-all"], false),
+            (&["kill-all-sessions"], false),
+            (&["-s", own, "delete-all-sessions"], false),
+        ];
+        for (args, expected) in cases {
+            assert_eq!(zellij_stays_in(args, own), expected, "{args:?}");
+        }
     }
 
     #[test]

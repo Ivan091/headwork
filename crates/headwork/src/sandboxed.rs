@@ -3,8 +3,11 @@
 //! The home is a sandbox by its path ([`headwork_core::sandbox`]), never by anything inside it, since whoever made it
 //! wrote its config and store. Every command and subcommand is classified here by a match with no catch-all, so a new
 //! one must be placed on a side before it builds.
+//!
+//! An eval home ("Eval homes" there) runs those and the lifecycle's own commands ([`runs_over_eval`]); every other command
+//! is refused over it too, so a new one stays out until it is let in, and none may name a path outside the home.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use headwork::home::Home;
@@ -15,19 +18,20 @@ use super::{
 };
 
 /// Refuses `command` when it would run over a sandbox home (`HEADWORK_HOME`, or its own `--home`) and acts outside the
-/// store.
+/// store, or over an eval home and is not one of the lifecycle or names a path outside that home.
 ///
 /// # Errors
 ///
-/// Fails when the home is written as a sandbox home but resolves elsewhere ([`Home::at`]), or when the home is a sandbox
-/// and the command is not one that stays inside the store.
+/// Fails when the home is written as a sandbox or eval home but resolves elsewhere ([`Home::at`]), when the home is a
+/// sandbox and the command is not one that stays inside the store, or when an eval home refuses it.
 pub(crate) fn refuse_over_sandbox(command: &Command) -> Result<()> {
     let flagged = explicit_home(command)
         .map(|root| Home::at(Some(root.clone())))
         .transpose()?;
-    let sandbox = Home::locate()?.is_sandbox() || flagged.is_some_and(|home| home.is_sandbox());
+    let located = Home::locate()?;
+    let sandbox = located.is_sandbox() || flagged.as_ref().is_some_and(Home::is_sandbox);
     if !sandbox {
-        return Ok(());
+        return refuse_over_eval(command, &located, flagged.as_ref());
     }
     if let Some(name) = outside(command) {
         bail!(
@@ -36,6 +40,98 @@ pub(crate) fn refuse_over_sandbox(command: &Command) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Refuses `command` over the eval home it runs over: the one `--home` names, else `located`. A command started over an eval
+/// home whose `--home` leads to a home of another class is refused as well. Another eval home is fine: a pane inherits its
+/// `HEADWORK_HOME` from the terminal session, which two checkouts with an eval home of one name share.
+fn refuse_over_eval(command: &Command, located: &Home, flagged: Option<&Home>) -> Result<()> {
+    if let Some(other) = flagged.filter(|other| located.is_eval() && !other.is_eval()) {
+        bail!(
+            "`--home {}` leads out of the eval home {}",
+            other.root().display(),
+            located.root().display()
+        );
+    }
+    let home = flagged.unwrap_or(located);
+    if !home.is_eval() {
+        return Ok(());
+    }
+    if let Some(name) = outside(command).filter(|_| !runs_over_eval(command)) {
+        bail!(
+            "`headwork {name}` is not part of the lifecycle an eval home runs, so it does not run over {}",
+            home.root().display()
+        );
+    }
+    if let Some(path) = named_paths(command)
+        .into_iter()
+        .find(|path| !home.contains(path))
+    {
+        bail!(
+            "{} lies outside the eval home {}: a command over an eval home names only paths inside it",
+            path.display(),
+            home.root().display()
+        );
+    }
+    Ok(())
+}
+
+/// Whether an eval home runs `command` although it acts outside the store: the lifecycle of its own tasks, with the
+/// commands headwork starts by itself on the way (`finish`, `self-exit`, `exited`). Pure.
+///
+/// The MCP tools an eval home runs are [`headwork::ops::sandbox::EVAL_TOOLS`]; a test holds the two to each other.
+#[must_use]
+const fn runs_over_eval(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Spawn(_)
+            | Command::Launch { .. }
+            | Command::Hook { .. }
+            | Command::Mcp { .. }
+            | Command::McpMissing
+            | Command::Close { .. }
+            | Command::Answer { .. }
+            | Command::Reap { .. }
+            | Command::Finish { .. }
+            | Command::SelfExit { .. }
+            | Command::Exited { .. }
+            | Command::Backlog(BacklogArgs {
+                action: Some(BacklogAction::Start { .. }),
+                ..
+            })
+    )
+}
+
+/// The files and folders the arguments of `command` name, for the commands an eval home runs.
+fn named_paths(command: &Command) -> Vec<&Path> {
+    let mut paths: Vec<&Path> = Vec::new();
+    if let Command::Spawn(args) = command {
+        paths.push(&args.brief);
+    }
+    if let Command::Snapshot { out, .. } = command {
+        paths.extend(out.as_deref());
+    }
+    if let Command::Rule {
+        action: RuleAction::Test { cwd, .. },
+    } = command
+    {
+        paths.extend(cwd.as_deref());
+    }
+    if let Command::Backlog(args) = command {
+        if let Some(BacklogAction::Add { brief_file, .. }) = &args.action {
+            paths.extend(brief_file.as_deref());
+        }
+        if let Some(BacklogAction::Output {
+            action: OutputAction::Add {
+                body_file, path, ..
+            },
+        }) = &args.action
+        {
+            paths.extend(body_file.as_deref());
+            paths.extend(path.as_deref().map(Path::new));
+        }
+    }
+    paths
 }
 
 /// The `--home` a command names, which it runs over instead of `HEADWORK_HOME`.
@@ -107,7 +203,8 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Usage { .. }
         | Command::Numbers { .. }
         | Command::Rule { .. }
-        | Command::Dev { .. } => None,
+        | Command::Dev { .. }
+        | Command::Eval { .. } => None,
     }
 }
 
@@ -119,6 +216,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
 /// test`), changing it (`backlog` but the subcommands that spawn or ask git), and `dev`. Over a sandbox home those run on
 /// the fake terminal and git hosts, as the user, with every folder they write to inside the home.
 #[must_use]
+#[expect(clippy::too_many_lines, reason = "one arm per command")]
 pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
     match command {
         Command::Dispatch {
@@ -164,6 +262,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         }
         | Command::Comment { .. }
         | Command::Dev { .. }
+        | Command::Eval { .. }
         | Command::Control {
             action: Some(super::ControlAction::List { .. }),
             ..
@@ -262,13 +361,124 @@ mod tests {
 
     use clap::Parser as _;
 
-    use super::outside;
+    use super::{named_paths, outside, runs_over_eval};
     use crate::Cli;
 
     fn verdict(args: &str) -> Option<&'static str> {
         let cli = Cli::try_parse_from(std::iter::once("headwork").chain(args.split_whitespace()))
             .unwrap();
         outside(&cli.command)
+    }
+
+    #[test]
+    fn an_eval_home_runs_the_lifecycle_and_refuses_the_rest() {
+        let table = [
+            ("board", true),
+            ("backlog add demo text", true),
+            ("backlog start 1", true),
+            ("spawn demo x brief.md", true),
+            ("launch --task 1 --session s", true),
+            ("hook stop", true),
+            ("mcp", true),
+            ("mcp --serve", true),
+            ("mcp-missing", true),
+            ("tick", true),
+            ("close demo-x", true),
+            ("answer 1 1", true),
+            ("reap", true),
+            ("finish --task 1 --wait-pid 2", true),
+            ("self-exit --task 1 --session s --after 2", true),
+            ("exited --session s --launcher-pid 2", true),
+            ("tick --install", false),
+            ("tick --uninstall", false),
+            ("install", false),
+            ("update", false),
+            ("release --dry-run", false),
+            ("migrate list", false),
+            ("gate status", false),
+            ("doctor", false),
+            ("clean --dry-run", false),
+            ("park", false),
+            ("resume", false),
+            ("restart", false),
+            ("wait --job 1", false),
+            ("job forget 1 --reason r", false),
+            ("backlog analyze 1", false),
+            ("restore state-2026-12-01.db", false),
+        ];
+        for (args, runs) in table {
+            let cli =
+                Cli::try_parse_from(std::iter::once("headwork").chain(args.split_whitespace()))
+                    .unwrap();
+            let allowed = outside(&cli.command).is_none() || runs_over_eval(&cli.command);
+            assert_eq!(allowed, runs, "headwork {args}");
+        }
+    }
+
+    #[test]
+    fn a_command_and_its_tool_run_over_an_eval_home_alike() {
+        let pairs = [
+            ("board", "board"),
+            ("log", "log"),
+            ("digest", "digest"),
+            ("snapshot", "snapshot"),
+            ("backlog add demo text", "backlog_add"),
+            ("backlog start 1", "backlog_start"),
+            ("backlog analyze 1", "backlog_analyze"),
+            ("backlog unblock 1", "backlog_unblock"),
+            ("backlog unblock 1", "item_unblock"),
+            ("backlog retry 1", "backlog_retry"),
+            ("backlog cancel 1", "backlog_cancel"),
+            ("spawn demo x brief.md", "part_spawn"),
+            ("close demo-x", "task_close"),
+            ("answer 1 1", "answer"),
+            ("reap", "reap"),
+            ("clean", "clean"),
+            ("queue", "queue"),
+            ("job forget 1 --reason r", "job_forget"),
+            ("migrate list", "migrate_list"),
+            ("update", "update"),
+            ("release", "release"),
+            ("desk", "desk_open"),
+            ("console", "console_open"),
+            ("control restart", "control_restart"),
+        ];
+        for (args, tool) in pairs {
+            let cli =
+                Cli::try_parse_from(std::iter::once("headwork").chain(args.split_whitespace()))
+                    .unwrap();
+            let runs = outside(&cli.command).is_none() || runs_over_eval(&cli.command);
+            assert_eq!(
+                headwork::ops::sandbox::EVAL_TOOLS.contains(&tool),
+                runs,
+                "`headwork {args}` and the tool `{tool}`"
+            );
+        }
+    }
+
+    #[test]
+    fn every_path_an_argument_names_is_found() {
+        let table: [(&str, &[&str]); 6] = [
+            ("spawn demo x brief.md", &["brief.md"]),
+            ("snapshot --out o.md", &["o.md"]),
+            ("rule test ls --cwd here", &["here"]),
+            ("backlog add demo text --brief-file b.md", &["b.md"]),
+            (
+                "backlog output add 1 --kind note --title t --body-file f.md --path p.md",
+                &["f.md", "p.md"],
+            ),
+            ("board", &[]),
+        ];
+        for (args, expected) in table {
+            let cli =
+                Cli::try_parse_from(std::iter::once("headwork").chain(args.split_whitespace()))
+                    .unwrap();
+            let found: Vec<&str> = named_paths(&cli.command)
+                .iter()
+                .filter_map(|path| path.to_str())
+                .collect();
+            assert_eq!(found, expected, "headwork {args}");
+        }
     }
 
     #[test]

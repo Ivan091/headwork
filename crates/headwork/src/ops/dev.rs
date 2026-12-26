@@ -76,7 +76,7 @@ pub fn checkout_root(dir: &Path) -> Result<PathBuf> {
     let top = ran.stdout.trim();
     if !ran.success() || top.is_empty() {
         bail!(
-            "{} is not inside a git checkout: run `headwork dev init` from the checkout whose build you test",
+            "{} is not inside a git checkout: run this from the checkout whose build you test",
             dir.display()
         );
     }
@@ -101,18 +101,13 @@ pub fn init(checkout: &Path, options: InitOptions<'_>) -> Result<Initialized> {
         .join("target")
         .join(SANDBOX_DIR)
         .join(name.as_str());
-    if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        bail!(
-            "{} is a symbolic link: a sandbox home is a folder of its own; remove the link by hand",
-            path.display()
-        );
-    }
+    refuse_link(&path, "sandbox home")?;
     let home = Home::at(Some(path.clone()))?;
     if !home.is_sandbox() || !home.root().to_str().is_some_and(is_sandbox_home) {
         bail!("{} is not a sandbox home path", path.display());
     }
     let root = home.root().to_path_buf();
-    clear(&root, options.force)?;
+    clear(&root, options.force, "sandbox home")?;
     let projects = root.join("projects");
     for project in [APP, DOCS] {
         let main = projects.join(project);
@@ -145,9 +140,20 @@ pub fn init(checkout: &Path, options: InitOptions<'_>) -> Result<Initialized> {
     })
 }
 
+/// Refuses a home to be made at `path` when that is a symbolic link; `noun` names the kind of home.
+pub(super) fn refuse_link(path: &Path, noun: &str) -> Result<()> {
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        bail!(
+            "{} is a symbolic link: a {noun} is a folder of its own; remove the link by hand",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 /// Makes sure `root` is an empty folder: refuses one that holds anything unless `force`, and then removes it, never
-/// through a symbolic link.
-fn clear(root: &Path, force: bool) -> Result<()> {
+/// through a symbolic link; `noun` names the kind of home.
+pub(super) fn clear(root: &Path, force: bool, noun: &str) -> Result<()> {
     let meta = match std::fs::symlink_metadata(root) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -168,7 +174,7 @@ fn clear(root: &Path, force: bool) -> Result<()> {
     }
     if !force {
         bail!(
-            "the sandbox home {} holds something already: pass --force to replace it, or pick another name",
+            "the {noun} {} holds something already: pass --force to replace it, or pick another name",
             root.display()
         );
     }

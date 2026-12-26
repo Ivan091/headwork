@@ -536,6 +536,9 @@ pub fn within_roots(roots: &[GuardPath], path: &str) -> bool {
 pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Result<Added> {
     let normal = request.path.and_then(|path| normal_path(env.home, path));
     let path = normal.as_deref();
+    if let Some(path) = path {
+        super::sandbox::refuse_path(env.home, "an output's file", Path::new(path))?;
+    }
     let read = match (request.body, path) {
         (None, Some(path)) if carries_text(request.kind) => {
             if !exportable(env, path) && !home_report(env, path) {

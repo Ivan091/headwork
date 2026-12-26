@@ -24,7 +24,7 @@ use headwork::ops::console::{ConsoleHere, ConsoleOpened, ConsoleStart};
 use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
 use headwork::ops::hook::{
-    Git, HookEnv, HookEvent, parse_input, release_facts, run_hook, scope_for,
+    Git, GitProbe, HookEnv, HookEvent, parse_input, release_facts, run_hook, scope_for,
 };
 use headwork::ops::hook_journal;
 use headwork::ops::identity::Identity;
@@ -39,7 +39,7 @@ use headwork::ops::release::{ReleaseEnv, ReleaseOptions, release, tell_error};
 use headwork::ops::reload;
 use headwork::ops::restart::RestartOptions;
 use headwork::ops::resume::{self, ResumeOptions, TaskOutcome, resume};
-use headwork::ops::sandbox::OfflineGit;
+use headwork::ops::sandbox::{EvalGit, OfflineGit};
 use headwork::ops::schedule::Schtasks;
 use headwork::ops::shadow::shadow_report;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump};
@@ -726,6 +726,12 @@ enum Command {
         #[command(subcommand)]
         action: DevAction,
     },
+    /// Eval homes, where the evaluation suite runs the real lifecycle over projects of its own, under the checkout's
+    /// `target/headwork-eval/` (`docs/operations.md`, "Eval homes").
+    Eval {
+        #[command(subcommand)]
+        action: EvalAction,
+    },
     /// Run a task's session: the program each pane runs.
     Launch {
         /// The task's id.
@@ -758,6 +764,23 @@ enum DevAction {
         #[arg(long)]
         empty: bool,
         /// Replace a home of that name that holds anything.
+        #[arg(long)]
+        force: bool,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// What `eval` does.
+#[derive(Debug, Subcommand)]
+enum EvalAction {
+    /// Make the eval home `<checkout>/target/headwork-eval/<name>`: a config with no projects and an empty store; print the
+    /// home and its terminal session.
+    Init {
+        /// The home's name, kebab-case.
+        name: String,
+        /// Replace a home of that name that holds anything; the processes its store recorded are ended first.
         #[arg(long)]
         force: bool,
         /// Print JSON instead of text.
@@ -1816,11 +1839,17 @@ fn forward_if_launcher() -> Option<ExitCode> {
 )]
 fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
     let despite_pause = cli.despite_pause;
-    if !matches!(cli.command, Command::Dev { .. }) {
-        sandboxed::refuse_over_sandbox(&cli.command)?;
+    if !matches!(cli.command, Command::Dev { .. } | Command::Eval { .. })
+        && let Err(error) = sandboxed::refuse_over_sandbox(&cli.command)
+    {
+        if let Command::Hook { event } = cli.command {
+            return Ok(failed_hook(event, &error));
+        }
+        return Err(error);
     }
     let command = match cli.command {
         Command::Dev { action } => return dev_command(action, out),
+        Command::Eval { action } => return eval_command(action, out),
         Command::Hook { event } => return Ok(hook_command(event, out)),
         Command::McpMissing => return mcp_missing_command(out),
         Command::Mcp { serve: true } => return mcp_command(),
@@ -2351,7 +2380,8 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Release { .. }
         | Command::Rule { .. }
         | Command::Job { .. }
-        | Command::Dev { .. } => Ok(ExitCode::SUCCESS),
+        | Command::Dev { .. }
+        | Command::Eval { .. } => Ok(ExitCode::SUCCESS),
     }
 }
 
@@ -2372,6 +2402,18 @@ fn dev_command(action: DevAction, out: &mut impl Write) -> Result<ExitCode> {
             force,
         },
     )?;
+    if json {
+        json_out(out, &made)?;
+    } else {
+        out.write_all(made.text().as_bytes())?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn eval_command(action: EvalAction, out: &mut impl Write) -> Result<ExitCode> {
+    let EvalAction::Init { name, force, json } = action;
+    let here = std::env::current_dir().context("reading the current directory")?;
+    let made = headwork::ops::eval::init(&headwork::ops::dev::checkout_root(&here)?, &name, force)?;
     if json {
         json_out(out, &made)?;
     } else {
@@ -3832,13 +3874,17 @@ fn mcp_command() -> Result<ExitCode> {
     let git = git_host(&home);
     let identity = Identity::resolve_serving(&store)?;
     serve_lines(io::stdin().lock(), io::stdout().lock(), |message| {
-        if let Ok(fresh) = home.reload_config()
-            && fresh != config
-        {
-            store
-                .sync_projects(&fresh)
-                .context("recording the configured projects")?;
-            config = fresh;
+        match home.reload_config() {
+            Ok(fresh) if fresh != config => {
+                store
+                    .sync_projects(&fresh)
+                    .context("recording the configured projects")?;
+                config = fresh;
+            }
+            Err(error) if home.is_eval() => {
+                return Ok(headwork::ops::mcp::refused(message, &error));
+            }
+            Ok(_) | Err(_) => {}
         }
         let host = host_for(&home, &config)?;
         let env = Env {
@@ -4088,15 +4134,33 @@ fn hook_command(event: HookEvent, out: &mut impl Write) -> ExitCode {
                 1
             })
         }
-        Err(error) => {
-            let written = writeln!(
-                io::stderr().lock(),
-                "headwork hook {}: {error:#}",
-                event.claude_name()
-            );
-            ExitCode::from(if written.is_ok() { 1 } else { 3 })
-        }
+        Err(error) => failed_hook(event, &error),
     }
+}
+
+/// Reports a hook that could not answer: exit 1, which lets the turn go on, but 2, which blocks the call, for a tool call
+/// over an eval home.
+fn failed_hook(event: HookEvent, error: &anyhow::Error) -> ExitCode {
+    let written = writeln!(
+        io::stderr().lock(),
+        "headwork hook {}: {error:#}",
+        event.claude_name()
+    );
+    ExitCode::from(if event == HookEvent::PreToolUse && over_eval_home() {
+        2
+    } else if written.is_ok() {
+        1
+    } else {
+        3
+    })
+}
+
+/// Whether this process runs over an eval home, as `HEADWORK_HOME` is written or as it resolves: there a tool call no rule
+/// could judge is refused, since what failed may be the check that keeps the home to itself.
+fn over_eval_home() -> bool {
+    std::env::var(headwork::home::HOME_VAR)
+        .is_ok_and(|path| headwork_core::sandbox::is_eval_home(&path))
+        || Home::locate().is_ok_and(|home| home.is_eval())
 }
 
 fn answer_hook(
@@ -4119,12 +4183,13 @@ fn answer_hook(
         home: &home,
         exe: &exe,
     };
+    let prs = git_host(&home);
     let env = HookEnv {
         home: &home,
         config: &config,
         host: host.as_ref(),
-        git: &Git,
-        prs: &Gh::default(),
+        git: git_probe(&home),
+        prs: prs.as_ref(),
         exe: &exe,
         temp: &temp,
         slots: &slots,
@@ -4140,6 +4205,17 @@ struct RuleProbe<'a> {
     cwd: Option<PathBuf>,
     branch: Option<String>,
     background: bool,
+}
+
+/// The git facts the hooks and `rule test` decide with, by the home's class.
+const fn git_probe(home: &Home) -> &'static dyn GitProbe {
+    if home.is_sandbox() {
+        &OfflineGit
+    } else if home.is_eval() {
+        &EvalGit
+    } else {
+        &Git
+    }
 }
 
 fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<ExitCode> {
@@ -4162,12 +4238,13 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
         home: &home,
         exe: &exe,
     };
+    let prs = git_host(&home);
     let env = HookEnv {
         home: &home,
         config: &config,
         host: host.as_ref(),
-        git: if home.is_sandbox() { &OfflineGit } else { &Git },
-        prs: &Gh::default(),
+        git: git_probe(&home),
+        prs: prs.as_ref(),
         exe: &exe,
         temp: &temp,
         slots: &slots,
@@ -4355,6 +4432,30 @@ fn tick_run(
                     env,
                     git: git.as_ref(),
                     disks: &headwork_adapters::disk::RoomyDisks,
+                    temp: &temp,
+                    limits: Limits::from_config(&ctx.config.watch),
+                    updates: &headwork::ops::update::NoUpdates,
+                    watch: &headwork::ops::update::NoWatch,
+                    slots: &slots,
+                    also_acting: &[],
+                },
+                pass,
+                cache,
+            )
+        })?
+    } else if ctx.home.is_eval() {
+        let git = git_host(ctx.home);
+        let slots = LiveSlots {
+            home: ctx.home,
+            exe: ctx.exe,
+        };
+        ctx.with_actor(Actor::Tick, |env| {
+            tick_pass(
+                store,
+                &TickEnv {
+                    env,
+                    git: git.as_ref(),
+                    disks: &SystemDisks,
                     temp: &temp,
                     limits: Limits::from_config(&ctx.config.watch),
                     updates: &headwork::ops::update::NoUpdates,
@@ -5209,6 +5310,30 @@ fn dispatch_command(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod git_probe_tests {
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests fail loudly on an unexpected error"
+    )]
+
+    use super::*;
+
+    #[test]
+    fn hooks_over_an_eval_home_never_ask_the_git_host() {
+        let url = "https://github.com/Ivan091/headwork/pull/1";
+        let parent = Path::new("target");
+        let eval = Home::at(Some(parent.join("headwork-eval/probe-test"))).unwrap();
+        let asked = git_probe(&eval).pr_merged(url).unwrap_err();
+        assert!(asked.contains("asks no git host"), "{asked}");
+        let sandbox = Home::at(Some(parent.join("headwork-dev/probe-test"))).unwrap();
+        let asked = git_probe(&sandbox).pr_merged(url).unwrap_err();
+        assert!(asked.contains("asks no git host"), "{asked}");
+        let plain = Home::at(Some(parent.join("probe-test"))).unwrap();
+        assert_eq!(format!("{:?}", git_probe(&plain)), "Git", "the real one");
+    }
 }
 
 #[cfg(test)]

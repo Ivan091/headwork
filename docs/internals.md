@@ -491,7 +491,7 @@ own pane is unknown finishes once the task's processes are gone and logs `pane-l
 
 ## Desks and consoles after an install
 
-`ops/desk_reload.rs`, tick stage `desk_reload` (slow, skipped on a sandbox home). A desk or console records
+`ops/desk_reload.rs`, tick stage `desk_reload` (slow, skipped on a sandbox or eval home). A desk or console records
 a `build` event in `console::start_claude`, like a task launcher. For each live desk and console (`console::live_sessions`) whose newest
 `build` event does not classify as `Current` (`reload::classify`; no event counts as old), the stage restarts it when it is quiet:
 `Store::turn_open` is false (the `Stop` hook records a `turn-stopped` event when it lets a turn end; a refused stop does not),

@@ -226,6 +226,7 @@ fn spawn_checked(
     loop_spec: Option<LoopSpec>,
 ) -> Result<(Task, Vec<Pumped>)> {
     super::sandbox::refuse_outside(env.home, "spawning a task")?;
+    super::sandbox::refuse_path(env.home, "the brief", new.brief)?;
     let brief = std::fs::read_to_string(new.brief)
         .with_context(|| format!("reading the brief {}", new.brief.display()))?;
     let name = TaskName::new(new.request.project.clone(), new.request.slug.clone());

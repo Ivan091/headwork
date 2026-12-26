@@ -893,6 +893,7 @@ impl Server<'_> {
         if name == "migrate_list" {
             super::sandbox::refuse_outside(self.env.home, "the `migrate_list` tool")?;
         }
+        super::sandbox::refuse_tool(self.env.home, name)?;
         if name == "backlog_add" {
             return self.console_add(session, args);
         }

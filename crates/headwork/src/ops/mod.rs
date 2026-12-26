@@ -26,6 +26,7 @@ pub mod done_check;
 pub mod effort;
 pub mod entry;
 pub mod epic;
+pub mod eval;
 pub mod exit;
 pub mod explore;
 pub mod feature_check;
@@ -118,7 +119,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use headwork_adapters::git::{FakeGit, Gh, GitHost};
 use headwork_adapters::host::fake::FakeHost;
-use headwork_adapters::host::zellij::{Cli as ZellijCli, Zellij};
+use headwork_adapters::host::zellij::{Cli as ZellijCli, OnlySession, Runner, Zellij};
 use headwork_adapters::host::{HostError, TerminalHost};
 use headwork_adapters::worktree::Worktrees;
 use headwork_core::config::{ProjectConfig, TaskVars, ZellijSessions};
@@ -225,6 +226,8 @@ impl Env<'_> {
 
 /// The terminal host: Zellij; the fake one over a sandbox home or a test scratch home.
 ///
+/// An eval home's Zellij is kept to the one session `hw-eval-<name>` ([`OnlySession`]), whatever its config and its store name.
+///
 /// A test scratch home is one in `target/tmp` whose config names no `host_bin`: no pane is touched and no Claude session starts.
 ///
 /// # Errors
@@ -234,7 +237,13 @@ pub fn host_for(home: &Home, config: &Config) -> Result<Box<dyn TerminalHost>> {
     if home.is_sandbox() || (home.is_test_scratch() && config.machine.host_bin.is_none()) {
         return Ok(Box::new(FakeHost::new()));
     }
-    build_host(config, || Ok(home.root().to_path_buf()))
+    let Some(session) = home.eval_session() else {
+        return build_host(config, || Ok(home.root().to_path_buf()));
+    };
+    let runner = OnlySession::new(zellij_cli(config), session.clone());
+    Ok(Box::new(
+        dressed(runner, config, home.root()).with_own_session(session),
+    ))
 }
 
 /// The terminal host, Zellij, whatever the home: for `doctor`, which never runs over a sandbox home.
@@ -252,23 +261,29 @@ fn build_host(
 ) -> Result<Box<dyn TerminalHost>> {
     let root = home_root()?;
     let grouping = config.machine.zellij_sessions;
-    let zellij = Zellij::new(
-        ZellijCli::locate(config.machine.host_bin.as_deref().map(Path::new)),
-        root.join("host/zellij"),
-    )
-    .with_project_sessions(grouping == ZellijSessions::Project)
-    .with_shared_sessions(config.projects.keys().map(ProjectName::as_str))
-    .with_sidebar(
-        config
-            .machine
-            .zellij_sidebar
-            .then(|| sidebar::of_home(&root)),
-    );
+    let zellij = dressed(zellij_cli(config), config, &root)
+        .with_project_sessions(grouping == ZellijSessions::Project);
     Ok(Box::new(if grouping == ZellijSessions::One {
         zellij.with_one_session()
     } else {
         zellij
     }))
+}
+
+fn zellij_cli(config: &Config) -> ZellijCli {
+    ZellijCli::locate(config.machine.host_bin.as_deref().map(Path::new))
+}
+
+/// Zellij behind `runner` with the labels, projects and sidebar of the home at `root`; the caller sets the grouping.
+fn dressed<R: Runner>(runner: R, config: &Config, root: &Path) -> Zellij<R> {
+    Zellij::new(runner, root.join("host/zellij"))
+        .with_shared_sessions(config.projects.keys().map(ProjectName::as_str))
+        .with_sidebar(
+            config
+                .machine
+                .zellij_sidebar
+                .then(|| sidebar::of_home(root)),
+        )
 }
 
 /// Whether `error` comes from a host session whose state is unknown.
@@ -295,10 +310,11 @@ pub fn host_cannot_run(error: &anyhow::Error) -> bool {
         .any(HostError::cannot_run)
 }
 
-/// The git host: `gh`, or over a sandbox home a fake one in memory that knows no pull request, so nothing asks GitHub.
+/// The git host: `gh`, or over a sandbox or eval home a fake one in memory that knows no pull request, so nothing asks
+/// GitHub.
 #[must_use]
 pub fn git_host(home: &Home) -> Box<dyn GitHost> {
-    if home.is_sandbox() {
+    if home.is_confined() {
         Box::new(FakeGit::new())
     } else {
         Box::new(Gh::default())
@@ -458,6 +474,38 @@ mod host_tests {
         let one = built("zellij_sessions = \"one\"\n");
         assert_eq!(one.control_session().as_deref(), Some(ALL_SESSION));
         assert_eq!(built("").control_session(), None);
+    }
+
+    #[test]
+    fn an_eval_home_is_kept_to_its_own_session_whatever_the_config_says() {
+        let dir = crate::test_tmp::tempdir();
+        let home = Home::at(Some(dir.path().join("target/headwork-eval/demo"))).unwrap();
+        let absent = slashed(&dir.path().join("no-zellij.exe"));
+        for sessions in ["one", "project", "task"] {
+            let text =
+                format!("[machine]\nhost_bin = \"{absent}\"\nzellij_sessions = \"{sessions}\"\n");
+            let config = Config::parse(&text, "test").unwrap();
+            let host = host_for(&home, &config).unwrap();
+            assert_eq!(
+                host.control_session().as_deref(),
+                Some("hw-eval-demo"),
+                "{sessions}"
+            );
+            let theirs = SurfaceId("headwork-all:3".to_owned());
+            let refused = host.read_screen(&theirs, 5).unwrap_err().to_string();
+            assert!(
+                refused.contains("kept to the session `hw-eval-demo`"),
+                "refused before Zellij is run: {refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_eval_home_knows_no_pull_request_and_asks_no_one() {
+        let dir = crate::test_tmp::tempdir();
+        let home = Home::at(Some(dir.path().join("target/headwork-eval/demo"))).unwrap();
+        let found = git_host(&home).pr_by_url("https://github.com/Ivan091/headwork/pull/1");
+        assert!(matches!(found, Ok(None)), "{found:?}");
     }
 
     #[test]
