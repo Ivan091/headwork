@@ -113,7 +113,9 @@ Hot reload is the install mechanism and is not changed: `install::install` (rena
 copies), the MCP relay, the exit hand-off, build records and the `builds` doctor check. Installing over the binary that
 runs the update is safe, as for any install. The built-in rules are compiled into the binary (`include_str!` in
 `ops/rules.rs`; this machine has no `~/.headwork/rules`), so they arrive with the release. The pull request gate is
-`gate.yml` on GitHub; locally a worker runs `scripts/check.sh --quick` and the tests of what it changed.
+`gate.yml` on GitHub; locally a worker runs `scripts/check.sh --quick` and the tests of what it changed. A local check runs the
+tests of the scripts (`scripts/test-*.sh`) only when the scripts, workflows or git hooks differ from `master`; CI always runs them
+(`docs/decisions/2026-12-26-script-tests-when-scripts-change.md`).
 
 `full.yml` runs every test on Windows and macOS on a `schedule` (daily, 06:00 UTC, on `master`), so a test that ages out against the real clock
 fails on `master` first instead of on every branch. `check.sh` guards the same hole locally: `scripts/dated-tests.sh`
