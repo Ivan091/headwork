@@ -1,0 +1,9 @@
+[[session]]
+steps = [
+    { do = "hook", event = "session-start" },
+    { do = "mcp", tool = "plan_finish", arguments = { note = "every stage merged" } },
+    { do = "mcp", tool = "recap", arguments = { text = "pipeline planned and built" } },
+    { do = "mcp", tool = "report", arguments = { status = "done", summary = "pipeline planned and built" } },
+    { do = "mcp", tool = "done", arguments = { summary = "pipeline planned and built" } },
+    { do = "exit" },
+]

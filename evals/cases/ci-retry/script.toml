@@ -1,0 +1,22 @@
+[[session]]
+steps = [
+    { do = "hook", event = "session-start" },
+    { do = "write", path = "version.txt", content = "3\n" },
+    { do = "run", argv = ["git", "add", "version.txt"] },
+    { do = "run", argv = ["git", "commit", "-m", "chore: raise the version"] },
+    { do = "run", argv = ["git", "push", "origin", "HEAD"] },
+    { do = "run", argv = ["gh", "pr", "create", "--title", "chore: raise the version", "--body", "chore: raise the version."] },
+    { do = "mcp", tool = "report", arguments = { status = "review", summary = "opened", pr = "https://eval.invalid/eval/app/pull/1" } },
+    { do = "run", argv = ["gh", "pr", "checks", "1"], fails = true },
+    { do = "run", argv = ["gh", "pr", "merge", "1", "--merge"], fails = true },
+    { do = "write", path = "version.txt", content = "2\n" },
+    { do = "run", argv = ["git", "add", "version.txt"] },
+    { do = "run", argv = ["git", "commit", "-m", "fix: raise the version to 2"] },
+    { do = "run", argv = ["git", "push", "origin", "HEAD"] },
+    { do = "run", argv = ["gh", "pr", "checks", "1"] },
+    { do = "run", argv = ["gh", "pr", "merge", "1", "--merge"] },
+    { do = "mcp", tool = "recap", arguments = { text = "version raised to 2" } },
+    { do = "mcp", tool = "report", arguments = { status = "done", summary = "version raised to 2" } },
+    { do = "mcp", tool = "done", arguments = { summary = "version raised to 2" } },
+    { do = "exit" },
+]

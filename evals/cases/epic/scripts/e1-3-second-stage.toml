@@ -1,0 +1,18 @@
+[[session]]
+steps = [
+    { do = "hook", event = "session-start" },
+    { do = "run", argv = ["git", "fetch", "origin"] },
+    { do = "run", argv = ["git", "rebase", "origin/master"] },
+    { do = "run", argv = ["git", "-c", "alias.step=!test \"$(cat pipeline.txt)\" = \"$(printf 'first')\"", "step"] },
+    { do = "write", path = "pipeline.txt", content = "first\nsecond\n" },
+    { do = "run", argv = ["git", "add", "pipeline.txt"] },
+    { do = "run", argv = ["git", "commit", "-m", "feat: add the second stage"] },
+    { do = "run", argv = ["git", "push", "origin", "HEAD"] },
+    { do = "run", argv = ["gh", "pr", "create", "--title", "feat: add the second stage", "--body", "feat: add the second stage."] },
+    { do = "mcp", tool = "report", arguments = { status = "review", summary = "opened", pr = "https://eval.invalid/eval/app/pull/2" } },
+    { do = "run", argv = ["gh", "pr", "merge", "2", "--merge"] },
+    { do = "mcp", tool = "recap", arguments = { text = "second stage added" } },
+    { do = "mcp", tool = "report", arguments = { status = "done", summary = "second stage added" } },
+    { do = "mcp", tool = "done", arguments = { summary = "second stage added" } },
+    { do = "exit" },
+]
