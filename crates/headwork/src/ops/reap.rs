@@ -93,12 +93,13 @@ pub fn reap(store: &mut Store, env: &Env<'_>, options: ReapOptions) -> Result<Re
         shells_known,
         parents_kept: cfg!(windows),
     });
-    let chosen = within_reach(store, env, &procs, decided.end)?;
-    let ended = end(store, env, None, chosen, options.dry_run)?;
+    let (ended, out_of_reach) = end(store, env, None, &procs, decided.end, options.dry_run)?;
+    let mut spared = decided.spare;
+    spared.extend(out_of_reach);
     Ok(ReapReport {
         dry_run: options.dry_run,
         ended,
-        spared: decided.spare,
+        spared,
         shells_judged: shells_known,
     })
 }
@@ -137,20 +138,23 @@ pub fn end_task_leftovers(store: &mut Store, env: &Env<'_>, task: TaskId) -> Res
         .into_iter()
         .filter(|verdict| matches!(verdict.why, Reason::Session { .. }))
         .collect();
-    let leftovers = within_reach(store, env, &procs, leftovers)?;
-    end(store, env, Some(task), leftovers, false)
+    end(store, env, Some(task), &procs, leftovers, false).map(|(ended, _)| ended)
 }
 
-/// The verdicts this home may carry out: all of them, or over an eval home only those on a process its store recorded or
-/// one such a process started. A leftover known only by its folder, and an orphan of the machine, are left alone there.
+/// The processes left alone because the home may not end them ([`Spare::OutOfReach`]).
+type OutOfReach = Vec<Verdict<Spare>>;
+
+/// The verdicts this home may carry out, and what it has to leave: all of them and nothing, or over an eval home only those
+/// on a process its store recorded or one such a process started. A leftover known only by its folder, and an orphan of
+/// the machine, are left alone there.
 fn within_reach(
     store: &Store,
     env: &Env<'_>,
     procs: &[Proc],
     chosen: Vec<Verdict<Reason>>,
-) -> Result<Vec<Verdict<Reason>>> {
+) -> Result<(Vec<Verdict<Reason>>, OutOfReach)> {
     if !env.home.is_eval() {
-        return Ok(chosen);
+        return Ok((chosen, Vec::new()));
     }
     let recorded = store.recorded_processes()?;
     let table: Vec<Process> = procs
@@ -163,10 +167,19 @@ fn within_reach(
             argv: Vec::new(),
         })
         .collect();
-    Ok(chosen
+    let (within, beyond): (Vec<_>, Vec<_>) = chosen
         .into_iter()
-        .filter(|verdict| descends_from(&table, verdict.pid, &recorded))
-        .collect())
+        .partition(|verdict| descends_from(&table, verdict.pid, &recorded));
+    let beyond = beyond
+        .into_iter()
+        .map(|verdict| Verdict {
+            pid: verdict.pid,
+            image: verdict.image,
+            started: verdict.started,
+            why: Spare::OutOfReach,
+        })
+        .collect();
+    Ok((within, beyond))
 }
 
 fn now() -> u64 {
@@ -228,13 +241,30 @@ fn live_jobs(store: &Store) -> Result<Vec<u32>> {
         .collect())
 }
 
+/// The event of a leftover an eval home left running because it may not end it.
+pub const EVENT_OUT_OF_REACH: &str = "reap-out-of-reach";
+
+/// Ends the `chosen` processes this home may end and returns them with the ones left alone, each of which is logged.
 fn end(
     store: &Store,
     env: &Env<'_>,
     task: Option<TaskId>,
+    procs: &[Proc],
     chosen: Vec<Verdict<Reason>>,
     dry_run: bool,
-) -> Result<Vec<Reaped>> {
+) -> Result<(Vec<Reaped>, OutOfReach)> {
+    let (chosen, out_of_reach) = within_reach(store, env, procs, chosen)?;
+    if !dry_run {
+        for spared in &out_of_reach {
+            store.append_event(
+                env.actor,
+                task,
+                None,
+                EVENT_OUT_OF_REACH,
+                &serde_json::json!({ "pid": spared.pid, "image": spared.image }),
+            )?;
+        }
+    }
     let mut ended = Vec::with_capacity(chosen.len());
     for verdict in chosen {
         let outcome = if dry_run {
@@ -273,5 +303,99 @@ fn end(
             outcome,
         });
     }
-    Ok(ended)
+    Ok((ended, out_of_reach))
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "tests fail loudly")]
+mod tests {
+    use headwork_adapters::host::fake::FakeHost;
+    use headwork_core::{Actor, Config};
+
+    use super::*;
+    use crate::home::Home;
+
+    fn own_process(started: u64) -> Proc {
+        Proc {
+            pid: std::process::id(),
+            parent: None,
+            image: "a-test".to_owned(),
+            started,
+            cpu_ms: 0,
+            cwd: None,
+        }
+    }
+
+    #[test]
+    fn a_process_an_eval_home_did_not_record_is_left_running_and_said_so() {
+        let dir = crate::test_tmp::tempdir();
+        let home = Home::at(Some(dir.path().join("target/headwork-eval/demo"))).unwrap();
+        let store = home.open_store().unwrap();
+        let config = Config::default();
+        let host = FakeHost::new();
+        let env = Env {
+            home: &home,
+            config: &config,
+            host: &host,
+            exe: std::path::Path::new("headwork"),
+            actor: Actor::User,
+        };
+        let process = own_process(1_000);
+        let chosen = |why| {
+            vec![Verdict {
+                pid: process.pid,
+                image: process.image.clone(),
+                started: process.started,
+                why,
+            }]
+        };
+        let named = Reason::Session {
+            name: "thing".to_owned(),
+        };
+        for why in [Reason::Orphan, named] {
+            let (ended, spared) = end(
+                &store,
+                &env,
+                None,
+                std::slice::from_ref(&process),
+                chosen(why),
+                false,
+            )
+            .unwrap();
+            assert!(ended.is_empty(), "nothing is even tried: {ended:?}");
+            assert_eq!(
+                spared.first().map(|left| (left.pid, &left.why)),
+                Some((process.pid, &Spare::OutOfReach)),
+                "it is reported"
+            );
+        }
+        let logged = store
+            .events(headwork_store::EventFilter {
+                task: None,
+                limit: 10,
+            })
+            .unwrap();
+        assert_eq!(
+            logged
+                .iter()
+                .filter(|event| event.kind == EVENT_OUT_OF_REACH)
+                .count(),
+            2,
+            "and logged"
+        );
+
+        let plain = Home::at(Some(dir.path().join("home"))).unwrap();
+        let env = Env {
+            home: &plain,
+            ..env
+        };
+        let (kept, spared) = within_reach(
+            &store,
+            &env,
+            std::slice::from_ref(&process),
+            chosen(Reason::Orphan),
+        )
+        .unwrap();
+        assert_eq!((kept.len(), spared.len()), (1, 0), "an ordinary home may");
+    }
 }

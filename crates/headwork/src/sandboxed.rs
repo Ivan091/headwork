@@ -43,10 +43,10 @@ pub(crate) fn refuse_over_sandbox(command: &Command) -> Result<()> {
 }
 
 /// Refuses `command` over the eval home it runs over: the one `--home` names, else `located`. A command started over an eval
-/// home whose `--home` leads to another is refused as well.
+/// home whose `--home` leads to a home of another class is refused as well. Another eval home is fine: a pane inherits its
+/// `HEADWORK_HOME` from the terminal session, which two checkouts with an eval home of one name share.
 fn refuse_over_eval(command: &Command, located: &Home, flagged: Option<&Home>) -> Result<()> {
-    if let Some(other) = flagged.filter(|other| located.is_eval() && other.root() != located.root())
-    {
+    if let Some(other) = flagged.filter(|other| located.is_eval() && !other.is_eval()) {
         bail!(
             "`--home {}` leads out of the eval home {}",
             other.root().display(),
@@ -78,6 +78,8 @@ fn refuse_over_eval(command: &Command, located: &Home, flagged: Option<&Home>) -
 
 /// Whether an eval home runs `command` although it acts outside the store: the lifecycle of its own tasks, with the
 /// commands headwork starts by itself on the way (`finish`, `self-exit`, `exited`). Pure.
+///
+/// The MCP tools an eval home runs are [`headwork::ops::sandbox::EVAL_TOOLS`]; a test holds the two to each other.
 #[must_use]
 const fn runs_over_eval(command: &Command) -> bool {
     matches!(
@@ -409,6 +411,47 @@ mod tests {
                     .unwrap();
             let allowed = outside(&cli.command).is_none() || runs_over_eval(&cli.command);
             assert_eq!(allowed, runs, "headwork {args}");
+        }
+    }
+
+    #[test]
+    fn a_command_and_its_tool_run_over_an_eval_home_alike() {
+        let pairs = [
+            ("board", "board"),
+            ("log", "log"),
+            ("digest", "digest"),
+            ("snapshot", "snapshot"),
+            ("backlog add demo text", "backlog_add"),
+            ("backlog start 1", "backlog_start"),
+            ("backlog analyze 1", "backlog_analyze"),
+            ("backlog unblock 1", "backlog_unblock"),
+            ("backlog unblock 1", "item_unblock"),
+            ("backlog retry 1", "backlog_retry"),
+            ("backlog cancel 1", "backlog_cancel"),
+            ("spawn demo x brief.md", "part_spawn"),
+            ("close demo-x", "task_close"),
+            ("answer 1 1", "answer"),
+            ("reap", "reap"),
+            ("clean", "clean"),
+            ("queue", "queue"),
+            ("job forget 1 --reason r", "job_forget"),
+            ("migrate list", "migrate_list"),
+            ("update", "update"),
+            ("release", "release"),
+            ("desk", "desk_open"),
+            ("console", "console_open"),
+            ("control restart", "control_restart"),
+        ];
+        for (args, tool) in pairs {
+            let cli =
+                Cli::try_parse_from(std::iter::once("headwork").chain(args.split_whitespace()))
+                    .unwrap();
+            let runs = outside(&cli.command).is_none() || runs_over_eval(&cli.command);
+            assert_eq!(
+                headwork::ops::sandbox::EVAL_TOOLS.contains(&tool),
+                runs,
+                "`headwork {args}` and the tool `{tool}`"
+            );
         }
     }
 

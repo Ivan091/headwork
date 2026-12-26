@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::common;
-use crate::support::{Recorder, host, json_pane, listing, live, plugin, ready, ws};
+use crate::support::{Recorder, host, json_pane, listing, live, plugin, ready, tabs, ws};
 use headwork_adapters::host::zellij::{OnlySession, Zellij};
 use headwork_adapters::host::{SurfaceId, Target, TerminalHost, WorkspaceId};
 
@@ -423,8 +423,7 @@ fn a_host_kept_to_one_session_sees_and_reaches_no_other() {
     let own = "hw-eval-demo";
     let recorder = Recorder::answering(&[
         &live(&["headwork-all", own]).text(),
-        "[]",
-        "",
+        &tabs(&[(4, 0, "app/thing"), (5, 1, "desk")]),
         &live(&["headwork-all", own]).text(),
     ]);
     let host = Zellij::new(
@@ -436,9 +435,17 @@ fn a_host_kept_to_one_session_sees_and_reaches_no_other() {
         .workspaces()
         .unwrap()
         .into_iter()
-        .map(|workspace| workspace.id.as_str().to_owned())
+        .map(|workspace| format!("{} {}", workspace.id.as_str(), workspace.title))
         .collect();
-    assert_eq!(seen, [own], "the user's session is not listed");
+    assert_eq!(
+        seen,
+        [
+            "hw-eval-demo hw-eval-demo",
+            "hw-eval-demo#4 thing",
+            "hw-eval-demo#5 desk"
+        ],
+        "the user's session is not listed, and a tab is titled without its project"
+    );
     let before = recorder.calls().len();
     let theirs = SurfaceId("headwork-all:3".to_owned());
     assert!(host.read_screen(&theirs, 5).is_err(), "not read");

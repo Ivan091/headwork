@@ -4,6 +4,8 @@
 //! The command line refuses every command that acts outside the store before it runs; these are the second line, for
 //! the operations that would start or end something outside the store if a path to them was missed.
 
+use std::path::Path;
+
 use anyhow::Result;
 
 use super::hook::{Git, GitProbe};
@@ -40,6 +42,107 @@ pub fn refuse_machine(home: &Home, what: &str) -> Result<()> {
     if home.is_eval() {
         return Err(Refusal::guard(format!(
             "{what} acts on this machine's own headwork, so it does not run over the eval home {}",
+            home.root().display()
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// The MCP tools an eval home runs, for the worker and the console alike; every other one is refused there, a new one too.
+///
+/// They read and change the home's store, or act for its own tasks. What the command line refuses over an eval home is not
+/// here either (`headwork backlog unblock` and `item_unblock`, `headwork clean` and `clean`).
+pub const EVAL_TOOLS: &[&str] = &[
+    "analysis_brief",
+    "analysis_finish",
+    "analysis_split",
+    "answer",
+    "await_input",
+    "backlog_add",
+    "backlog_block",
+    "backlog_cancel",
+    "backlog_depend",
+    "backlog_edit",
+    "backlog_later",
+    "backlog_list",
+    "backlog_order",
+    "backlog_read",
+    "backlog_reopen",
+    "backlog_start",
+    "backlog_undepend",
+    "board",
+    "config_show",
+    "digest",
+    "done",
+    "helper_tab",
+    "inbox",
+    "item_block",
+    "item_output_add",
+    "item_output_list",
+    "item_output_show",
+    "item_show",
+    "job_status",
+    "log",
+    "part_drop",
+    "part_spawn",
+    "plan_add",
+    "plan_cancel",
+    "plan_depend",
+    "plan_edit",
+    "plan_finish",
+    "plan_list",
+    "plan_undepend",
+    "pr_reply",
+    "proposals",
+    "reap",
+    "recap",
+    "recap_show",
+    "report",
+    "review_deliver",
+    "review_finish",
+    "review_next",
+    "review_node_done",
+    "review_resolve",
+    "review_show",
+    "review_start",
+    "review_verdict",
+    "snapshot",
+    "status",
+    "task_cancel",
+    "task_close",
+    "task_drop",
+    "task_keep",
+    "usage",
+    "worktree_add",
+];
+
+/// Refuses the MCP tool `name` over an eval home unless it is one of [`EVAL_TOOLS`].
+///
+/// # Errors
+///
+/// A [`Refusal`] over an eval home for any other tool; nothing otherwise.
+pub fn refuse_tool(home: &Home, name: &str) -> Result<()> {
+    if home.is_eval() && !EVAL_TOOLS.contains(&name) {
+        return Err(Refusal::guard(format!(
+            "the `{name}` tool is not part of the lifecycle an eval home runs, so it does not run over {}",
+            home.root().display()
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// Refuses `path`, given as `what`, over an eval home it lies outside of.
+///
+/// # Errors
+///
+/// A [`Refusal`] over an eval home for a path outside it; nothing otherwise.
+pub fn refuse_path(home: &Home, what: &str, path: &Path) -> Result<()> {
+    if home.is_eval() && !home.contains(path) {
+        return Err(Refusal::guard(format!(
+            "{what} at {} lies outside the eval home {}",
+            path.display(),
             home.root().display()
         ))
         .into());

@@ -141,6 +141,8 @@ pub enum Spare {
     RunsOthers,
     /// An orphaned shell that ran for less than [`IDLE_AFTER_S`] or used the CPU.
     Busy,
+    /// A leftover an eval home may not end: its store did not record the process, nor one that started it.
+    OutOfReach,
 }
 
 /// A process with what becomes of it.

@@ -817,7 +817,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 | `backlog` list, show, output list/add/backfill, add, depend, undepend, relate, done, later, cancel, block, reopen, edit, import, export | as usual; a cancel of an item a live task works on is refused (it closes the task) |
 | `tick`, `tick --json` | reconciles the sandbox store on fakes, with the stages that reach outside it left out (below); `--install` and `--uninstall` are refused |
 | `mcp --serve` | serves the MCP tools over the sandbox store, on the fake hosts; the caller's role comes from `HEADWORK_SESSION` (below) |
-| `dev` | as everywhere |
+| `dev`, `eval` | as everywhere |
 
 Refused, with an error naming the command and saying it acts outside the store: `spawn`, `queue`, `close`, `answer`,
 `tick --install` and `tick --uninstall` (each by its own name), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
@@ -873,21 +873,22 @@ repositories (`docs/decisions/2026-12-26-eval-homes.md`). Like a sandbox home it
 
 ```bash
 headwork eval init case-1            # an empty home, its store and projects/; prints the home and its terminal session
-headwork eval init case-1 --force    # replace it; refused while a process its store recorded still runs
+headwork eval init case-1 --force    # replace it, ending the processes its store recorded
 export HEADWORK_HOME=<checkout>/target/headwork-eval/case-1
 ```
 
 | What | Over an eval home |
 |---|---|
-| Commands | what a sandbox runs, and `spawn`, `launch`, `hook`, `mcp`, `mcp-missing`, `close`, `answer`, `reap`, `backlog start`, `finish`, `self-exit`, `exited`; the rest is refused (`sandboxed::runs_over_eval`) |
-| Path arguments, `--home` | only paths inside the home; `--home` may not name another one |
-| Projects | main checkout with a repository of its own, worktrees, remotes and `extra_writable` inside the home; built-in or `scripts/worktree.sh` worktree commands; no `done_check`. Checked each time the config loads (`confine.rs`) |
-| Recorded worktrees | inside the home, checked each time the store opens |
-| Terminal host | Zellij in the one session `hw-eval-<name>`, whatever `zellij_sessions` says; a command naming another session is refused (`OnlySession`). A home under `target/tmp` gets the fake host |
-| Ending processes | only a pid the store recorded with its start time; `reap` also what such a process started |
+| Commands | what a sandbox runs (`dev` and `eval` run anywhere), and `spawn`, `launch`, `hook`, `mcp`, `mcp-missing`, `close`, `answer`, `reap`, `backlog start`, `finish`, `self-exit`, `exited`; the rest is refused (`sandboxed::runs_over_eval`) |
+| Paths | arguments, and the paths of `spawn`, `item_output_add` and `helper_tab`, lie inside the home; `--home` may name only an eval home |
+| Projects | main checkout with a repository of its own, worktrees, remotes and `extra_writable` inside the home; built-in or `scripts/worktree.sh` worktree commands; no `done_check`. Checked each time the config loads (`confine.rs`); a refusal names the way out |
+| Recorded worktrees | inside the home, checked each time the store opens. One a worker makes outside is logged (`worktree-outside-home`) and never recorded |
+| Hooks | a tool call that cannot be judged, also because the home is refused, is blocked (exit 2) |
+| Terminal host | Zellij in the one session `hw-eval-<name>`, whatever `zellij_sessions` says; a command naming another session is refused (`OnlySession`). A home under `target/tmp` with no `host_bin` gets the fake host |
+| Ending processes | only a pid the store recorded with its start time; `reap` also what such a process started. The rest it lists as left running and logs (`reap-out-of-reach`) |
 | Git host | none yet (#901): no pull request is known and GitHub is never asked |
-| Tick | leaves out installed builds, migration notes, gate slots and desks, and starts no update |
-| MCP tools | `migrate_list`, `job_*` and `release` are refused, and the console's `queue`, `update` and desk and console tools |
+| Tick | leaves out `tick::MACHINE_STAGES`: gate slots, updates, desks, migration notes, installed builds (a sandbox too) |
+| MCP tools | only `ops::sandbox::EVAL_TOOLS`, for workers and the console alike; tests hold it to the commands |
 | Claude's files | `<home>/.claude.json` and `<home>/claude` |
 
 The caller's role is read from the home's store, as in an ordinary home. A worker session may not point `HEADWORK_HOME` at an

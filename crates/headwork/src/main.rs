@@ -780,7 +780,7 @@ enum EvalAction {
     Init {
         /// The home's name, kebab-case.
         name: String,
-        /// Replace a home of that name that holds anything; refused while a process of it runs.
+        /// Replace a home of that name that holds anything; the processes its store recorded are ended first.
         #[arg(long)]
         force: bool,
         /// Print JSON instead of text.
@@ -3869,13 +3869,17 @@ fn mcp_command() -> Result<ExitCode> {
     let git = git_host(&home);
     let identity = Identity::resolve_serving(&store)?;
     serve_lines(io::stdin().lock(), io::stdout().lock(), |message| {
-        if let Ok(fresh) = home.reload_config()
-            && fresh != config
-        {
-            store
-                .sync_projects(&fresh)
-                .context("recording the configured projects")?;
-            config = fresh;
+        match home.reload_config() {
+            Ok(fresh) if fresh != config => {
+                store
+                    .sync_projects(&fresh)
+                    .context("recording the configured projects")?;
+                config = fresh;
+            }
+            Err(error) if home.is_eval() => {
+                return Ok(headwork::ops::mcp::refused(message, &error));
+            }
+            Ok(_) | Err(_) => {}
         }
         let host = host_for(&home, &config)?;
         let env = Env {
@@ -4131,9 +4135,23 @@ fn hook_command(event: HookEvent, out: &mut impl Write) -> ExitCode {
                 "headwork hook {}: {error:#}",
                 event.claude_name()
             );
-            ExitCode::from(if written.is_ok() { 1 } else { 3 })
+            ExitCode::from(if event == HookEvent::PreToolUse && over_eval_home() {
+                2
+            } else if written.is_ok() {
+                1
+            } else {
+                3
+            })
         }
     }
+}
+
+/// Whether this process runs over an eval home, as `HEADWORK_HOME` is written or as it resolves: there a tool call no rule
+/// could judge is refused, since what failed may be the check that keeps the home to itself.
+fn over_eval_home() -> bool {
+    std::env::var(headwork::home::HOME_VAR)
+        .is_ok_and(|path| headwork_core::sandbox::is_eval_home(&path))
+        || Home::locate().is_ok_and(|home| home.is_eval())
 }
 
 fn answer_hook(
@@ -4161,7 +4179,7 @@ fn answer_hook(
         home: &home,
         config: &config,
         host: host.as_ref(),
-        git: if home.is_eval() { &EvalGit } else { &Git },
+        git: git_probe(&home),
         prs: prs.as_ref(),
         exe: &exe,
         temp: &temp,
@@ -4180,8 +4198,8 @@ struct RuleProbe<'a> {
     background: bool,
 }
 
-/// The git facts `rule test` decides with, by the home's class.
-const fn rule_test_git(home: &Home) -> &'static dyn GitProbe {
+/// The git facts the hooks and `rule test` decide with, by the home's class.
+const fn git_probe(home: &Home) -> &'static dyn GitProbe {
     if home.is_sandbox() {
         &OfflineGit
     } else if home.is_eval() {
@@ -4216,7 +4234,7 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
         home: &home,
         config: &config,
         host: host.as_ref(),
-        git: rule_test_git(&home),
+        git: git_probe(&home),
         prs: prs.as_ref(),
         exe: &exe,
         temp: &temp,

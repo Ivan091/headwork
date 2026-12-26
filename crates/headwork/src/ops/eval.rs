@@ -2,9 +2,10 @@
 //! over the home's own projects (`docs/operations.md`, "Eval homes").
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use headwork_adapters::proc;
+use headwork_adapters::proc::{self, ProcessIdentity, RecordedPid};
 use headwork_core::Slug;
 use headwork_core::process::START_SLACK_S;
 use headwork_core::sandbox::EVAL_DIR;
@@ -16,6 +17,10 @@ use crate::home::Home;
 /// What a new eval home's `config.toml` says: nothing but defaults; the runner adds the projects.
 const CONFIG: &str = "[machine]\n";
 
+/// How long a process of a replaced home may take to be gone after it was ended, and how often to look.
+const END_WAIT: Duration = Duration::from_secs(10);
+const END_POLL: Duration = Duration::from_millis(50);
+
 /// The folder of an eval home its projects are put in.
 pub const PROJECTS_DIR: &str = "projects";
 
@@ -26,14 +31,20 @@ pub struct Initialized {
     pub home: String,
     /// The one terminal session its panes live in.
     pub session: String,
+    /// Why the store of the home it replaced could not be read, so the processes that one started may still run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread_store: Option<String>,
 }
 
 impl Initialized {
     /// The report for people: the home, its session and the line to use it.
     #[must_use]
     pub fn text(&self) -> String {
+        let warning = self.unread_store.as_ref().map_or_else(String::new, |why| {
+            format!("the old store could not be read, so what it started may still run: {why}\n")
+        });
         format!(
-            "eval home {} (terminal session {})\nput its projects under {}/{PROJECTS_DIR} and use it with:\n  export \
+            "{warning}eval home {} (terminal session {})\nput its projects under {}/{PROJECTS_DIR} and use it with:\n  export \
              HEADWORK_HOME={}\n",
             self.home, self.session, self.home, self.home
         )
@@ -43,13 +54,13 @@ impl Initialized {
 /// Makes the eval home `<checkout>/target/headwork-eval/<name>`.
 ///
 /// It holds a config with no projects, a migrated empty store and an empty `projects` folder. `force` replaces a home of
-/// that name that holds anything.
+/// that name that holds anything, after ending the processes its store recorded.
 ///
 /// # Errors
 ///
 /// Fails when the name is not kebab-case, the folder is not an eval home (the checkout's `target` or `headwork-eval`
-/// resolves elsewhere), it holds anything and `force` is not given, a process its store recorded still runs, or the config
-/// or store cannot be written.
+/// resolves elsewhere), it holds anything and `force` is not given, a process its store recorded cannot be
+/// ended, or the config or store cannot be written.
 pub fn init(checkout: &Path, name: &str, force: bool) -> Result<Initialized> {
     let name = Slug::new(name)
         .with_context(|| format!("`{name}` is not an eval home name: give a kebab-case one"))?;
@@ -59,9 +70,7 @@ pub fn init(checkout: &Path, name: &str, force: bool) -> Result<Initialized> {
     let Some(session) = home.eval_session().filter(|_| home.is_eval()) else {
         bail!("{} is not an eval home path", path.display());
     };
-    if force {
-        refuse_running(&home)?;
-    }
+    let unread_store = if force { end_recorded(&home)? } else { None };
     clear(home.root(), force, "eval home")?;
     let projects = home.root().join(PROJECTS_DIR);
     std::fs::create_dir_all(&projects)
@@ -75,27 +84,42 @@ pub fn init(checkout: &Path, name: &str, force: bool) -> Result<Initialized> {
     Ok(Initialized {
         home: super::slashed(home.root()),
         session,
+        unread_store,
     })
 }
 
-/// Refuses to replace a home whose store recorded a process that still runs: with the store gone nothing could end it.
-fn refuse_running(home: &Home) -> Result<()> {
+/// Ends the processes the home's store recorded, since with the store gone nothing could. Returns why the store could not
+/// be read, when it could not: a home that broken is replaced all the same, and what it started may still run.
+fn end_recorded(home: &Home) -> Result<Option<String>> {
     let path = home.store_path();
     if !path.is_file() {
-        return Ok(());
+        return Ok(None);
     }
-    let store = Store::open_read_only(&path)
-        .with_context(|| format!("reading {} before it is replaced", path.display()))?;
-    let running = store.recorded_processes()?.into_iter().find(|own| {
-        proc::identify(own.pid)
-            .is_some_and(|now| now.started.abs_diff(own.started) <= START_SLACK_S)
-    });
-    if let Some(running) = running {
-        bail!(
-            "process {} of the eval home {} still runs: close its tasks before replacing the home",
-            running.pid,
-            home.root().display()
-        );
+    let recorded = match Store::recorded_processes_at(&path) {
+        Ok(recorded) => recorded,
+        Err(error) => return Ok(Some(error.to_string())),
+    };
+    for own in recorded {
+        let same = |now: &ProcessIdentity| now.started.abs_diff(own.started) <= START_SLACK_S;
+        let Some(identity) = proc::identify(own.pid).filter(same) else {
+            continue;
+        };
+        proc::end_recorded_tree(&RecordedPid {
+            pid: own.pid,
+            identity: Some(identity),
+            recorded_at: None,
+        })
+        .with_context(|| {
+            format!(
+                "ending process {} of the eval home {}",
+                own.pid,
+                home.root().display()
+            )
+        })?;
+        let deadline = Instant::now() + END_WAIT;
+        while proc::identify(own.pid).as_ref().is_some_and(same) && Instant::now() < deadline {
+            std::thread::sleep(END_POLL);
+        }
     }
-    Ok(())
+    Ok(None)
 }

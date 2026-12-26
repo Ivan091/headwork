@@ -1001,7 +1001,7 @@ Eval homes, where the evaluation suite runs the real lifecycle over projects of 
 Make the eval home `<checkout>/target/headwork-eval/<name>`: a config with no projects and an empty store; print the home and its terminal session
 
 - `<name>`: The home's name, kebab-case
-- `--force`: Replace a home of that name that holds anything; refused while a process of it runs
+- `--force`: Replace a home of that name that holds anything; the processes its store recorded are ended first
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 

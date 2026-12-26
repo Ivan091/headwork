@@ -23,6 +23,15 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A slug to fill `worktree_path` with; a real one has no separator either, so it lands beside this one.
 const ANY_SLUG: &str = "any-slug";
 
+/// `error` with what gets a refused eval home going again: put right what it names, or make the home anew, which also ends
+/// its processes, since no command closes a task over a home that is refused.
+pub(crate) fn with_way_out(home: &Home, error: &anyhow::Error) -> anyhow::Error {
+    let name = home.root().file_name().unwrap_or_default().display();
+    anyhow::anyhow!(
+        "{error:#}; put that right, or replace the home with `headwork eval init {name} --force`"
+    )
+}
+
 /// Refuses the project `name` of the eval home `home` when headwork could reach outside the home through it.
 ///
 /// # Errors

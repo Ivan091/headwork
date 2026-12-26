@@ -491,7 +491,21 @@ mod host_tests {
                 Some("hw-eval-demo"),
                 "{sessions}"
             );
+            let theirs = SurfaceId("headwork-all:3".to_owned());
+            let refused = host.read_screen(&theirs, 5).unwrap_err().to_string();
+            assert!(
+                refused.contains("kept to the session `hw-eval-demo`"),
+                "refused before Zellij is run: {refused}"
+            );
         }
+    }
+
+    #[test]
+    fn an_eval_home_knows_no_pull_request_and_asks_no_one() {
+        let dir = crate::test_tmp::tempdir();
+        let home = Home::at(Some(dir.path().join("target/headwork-eval/demo"))).unwrap();
+        let found = git_host(&home).pr_by_url("https://github.com/Ivan091/headwork/pull/1");
+        assert!(matches!(found, Ok(None)), "{found:?}");
     }
 
     #[test]

@@ -136,17 +136,6 @@ const SANDBOX_REFUSED_TOOLS: &[&str] = &[
     RELEASE_TOOL,
 ];
 
-/// The tools refused over an eval home ([`Home::is_eval`]) as well: they act on this machine's own headwork, or start a
-/// program that no session of the home owns.
-const EVAL_REFUSED_TOOLS: &[&str] = &[
-    "migrate_list",
-    "job_register",
-    "job_start",
-    "job_stop",
-    "job_forget",
-    RELEASE_TOOL,
-];
-
 /// The tools that open a pane through the terminal host, which over a sandbox home is a fake one that runs nothing.
 #[cfg(test)]
 const SANDBOX_HOST_TOOLS: &[&str] = &["helper_tab", "await_input"];
@@ -984,6 +973,15 @@ pub fn serve_lines(
     Ok(())
 }
 
+/// The answer to a request that could not be served because the home refused its config: the error, or nothing for a
+/// notification, which takes no answer.
+#[must_use]
+pub fn refused(message: &Value, error: &anyhow::Error) -> Option<Value> {
+    message
+        .get("id")
+        .map(|id| failure(id, -32000, &format!("{error:#}")))
+}
+
 impl<'a> Server<'a> {
     /// A server for one session. `env.actor` is replaced by the role's actor.
     #[must_use]
@@ -1220,9 +1218,7 @@ impl<'a> Server<'a> {
 
     /// Refuses a worker's call that would act outside a sandbox or an eval home.
     fn check_home(&self, name: &str) -> Result<()> {
-        if EVAL_REFUSED_TOOLS.contains(&name) {
-            super::sandbox::refuse_machine(self.env.home, &format!("the `{name}` tool"))?;
-        }
+        super::sandbox::refuse_tool(self.env.home, name)?;
         if SANDBOX_REFUSED_TOOLS.contains(&name) {
             super::sandbox::refuse_outside(self.env.home, &format!("the `{name}` tool"))?;
         }
@@ -1625,6 +1621,11 @@ impl<'a> Server<'a> {
         if registration.argv.is_empty() {
             bail!("`argv` is empty: name the program to run");
         }
+        let dir = match registration.cwd {
+            Some(cwd) => std::path::PathBuf::from(cwd),
+            None => self.env.task_dir(&task)?,
+        };
+        super::sandbox::refuse_path(self.env.home, "a helper tab's folder", &dir)?;
         let mut program = registration.argv;
         if headwork_core::usage::fresh_claude(&program) {
             let helper = uuid::Uuid::new_v4().to_string();
@@ -1648,10 +1649,6 @@ impl<'a> Server<'a> {
             &task,
             row.host_workspace.map(headwork_adapters::host::WorkspaceId),
         )?;
-        let dir = match registration.cwd {
-            Some(cwd) => std::path::PathBuf::from(cwd),
-            None => self.env.task_dir(&task)?,
-        };
         let surface = super::place::open_helper(&self.env, &workspace, &dir, &program)?;
         to_text(&json!({ "surface": surface.as_str(), "workspace": workspace.as_str() }))
     }
@@ -3061,6 +3058,48 @@ mod tests {
                     "{class} names `{name}`, which is no tool"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn every_tool_is_placed_for_an_eval_home() {
+        const REFUSED: &[&str] = &[
+            "backlog_analyze",
+            "backlog_retry",
+            "backlog_unblock",
+            "clean",
+            "config_edit",
+            "console_close",
+            "console_open",
+            "console_restart",
+            "control_restart",
+            "desk_close",
+            "desk_open",
+            "desk_restart",
+            "item_unblock",
+            "job_forget",
+            "job_register",
+            "job_start",
+            "job_stop",
+            "migrate_list",
+            "queue",
+            "release",
+            "update",
+        ];
+        let runs = crate::ops::sandbox::EVAL_TOOLS;
+        let all: std::collections::BTreeSet<&str> = TOOLS
+            .iter()
+            .map(|tool| tool.name)
+            .chain(crate::ops::mcp_console::CONSOLE_TOOL_NAMES.iter().copied())
+            .collect();
+        for tool in &all {
+            assert!(
+                runs.contains(tool) != REFUSED.contains(tool),
+                "`{tool}` is in exactly one: add a new tool to `EVAL_TOOLS` or to `REFUSED` here"
+            );
+        }
+        for tool in runs.iter().chain(REFUSED) {
+            assert!(all.contains(tool), "`{tool}` is no tool");
         }
     }
 

@@ -424,7 +424,8 @@ impl Home {
                 );
             }
             if self.is_eval() {
-                crate::confine::check_project(self, name.as_str(), project)?;
+                crate::confine::check_project(self, name.as_str(), project)
+                    .map_err(|error| crate::confine::with_way_out(self, &error))?;
             }
         }
         if self.is_eval() {
@@ -543,7 +544,8 @@ impl Home {
             opened => {
                 let store = opened.with_context(|| format!("opening {}", path.display()))?;
                 if self.is_eval() {
-                    crate::confine::check_worktrees(self, &store)?;
+                    crate::confine::check_worktrees(self, &store)
+                        .map_err(|error| crate::confine::with_way_out(self, &error))?;
                 }
                 Ok(store)
             }
@@ -683,7 +685,7 @@ struct Linked {
     path: PathBuf,
 }
 
-/// Refuses a sandbox or eval home that holds a symbolic link, or a file with a hard link outside it, anywhere inside it:
+/// Refuses a sandbox or eval home that holds any symbolic link, or a file with a hard link outside it, anywhere inside it:
 /// through either, the store, the backlog file or another file headwork writes there could be the user's real one (a
 /// `state.db` linked to `~/.headwork/state.db` would take backlog writes as the user's). Hard links that all lie inside the
 /// home, as `cargo` and a local `git clone` make them, lead nowhere else and are fine. A home not made yet holds nothing.

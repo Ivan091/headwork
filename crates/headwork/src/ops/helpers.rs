@@ -210,9 +210,23 @@ pub fn record_self_made(
     made
 }
 
+/// The event of a worktree a worker of an eval home made outside the home: headwork does not take it as its own, so no
+/// close removes it.
+pub const EVENT_OUTSIDE_WORKTREE: &str = "worktree-outside-home";
+
 fn record_one(store: &mut Store, env: &Env<'_>, task: &Task, added: &WorktreeAdd) -> Result<bool> {
     let dir = PathBuf::from(&added.dir);
     if !dir.join(".git").is_file() || taken(store, &dir)? {
+        return Ok(false);
+    }
+    if env.home.is_eval() && !env.home.contains(&dir) {
+        store.append_event(
+            env.actor,
+            Some(task.id),
+            None,
+            EVENT_OUTSIDE_WORKTREE,
+            &serde_json::json!({ "path": added.dir }),
+        )?;
         return Ok(false);
     }
     let current = env

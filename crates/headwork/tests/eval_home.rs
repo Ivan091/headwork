@@ -7,12 +7,13 @@
 
 mod common;
 
+use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
 use headwork::home::Home;
 use headwork::ops::session_procs;
-use headwork_adapters::proc::{self, RecordedPid};
+use headwork_adapters::proc::{self, ProcessIdentity, RecordedPid};
 use headwork_adapters::runtime::{ENV_ROLE, ENV_SESSION};
 use headwork_adapters::spawn::Logged;
 use headwork_core::backlog::TaskHolds;
@@ -29,20 +30,24 @@ struct Checkout {
 impl Checkout {
     fn new() -> Self {
         let dir = common::tempdir();
-        git(dir.path(), &["init", "-q"]);
+        common::new_repo(dir.path());
         Self { dir }
     }
 
     fn run(&self, home: Option<&Path>, args: &[&str]) -> Output {
+        self.command(home, args).output_logged().unwrap()
+    }
+
+    fn command(&self, home: Option<&Path>, args: &[&str]) -> Command {
         let unused = self.dir.path().join("unused-home");
-        Command::new(env!("CARGO_BIN_EXE_headwork"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_headwork"));
+        command
             .current_dir(self.dir.path())
             .args(args)
             .env_remove(ENV_SESSION)
             .env_remove(ENV_ROLE)
-            .env("HEADWORK_HOME", home.unwrap_or(&unused))
-            .output_logged()
-            .unwrap()
+            .env("HEADWORK_HOME", home.unwrap_or(&unused));
+        command
     }
 
     fn init(&self, name: &str) -> PathBuf {
@@ -68,15 +73,6 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let ran = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output_logged()
-        .unwrap();
-    assert!(ran.status.success(), "git {args:?}: {}", stderr(&ran));
-}
-
 fn slashed(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
@@ -85,14 +81,7 @@ fn slashed(path: &Path) -> String {
 fn with_project(home: &Path, extra: &str) -> PathBuf {
     let main = home.join("projects/app");
     let origin = home.join("origins/app.git");
-    for (dir, args) in [
-        (&origin, ["init", "-q", "--bare"].as_slice()),
-        (&main, ["init", "-q"].as_slice()),
-    ] {
-        std::fs::create_dir_all(dir).unwrap();
-        git(dir, args);
-    }
-    git(&main, &["remote", "add", "origin", &slashed(&origin)]);
+    common::new_repo_with_origin(&main, &origin);
     configure(home, &main, extra);
     main
 }
@@ -142,6 +131,29 @@ fn add_task(home: &Home, store: &mut Store) -> TaskId {
         .id
 }
 
+/// Records the session `s-1` of `role`, a worker's with a task of its own, launched by `process` when given.
+fn add_session(home: &Home, store: &mut Store, role: Role, process: Option<&Sleeper>) {
+    let task_id = (role == Role::Worker).then(|| add_task(home, store));
+    let session = NewSession {
+        id: "s-1".to_owned(),
+        task_id,
+        role,
+        rc_name: "thing".to_owned(),
+        host: "zellij".to_owned(),
+        host_workspace: None,
+        host_surface: None,
+    };
+    store.record_session(&session, Actor::User).unwrap();
+    if let Some(process) = process {
+        let record = process.record();
+        let launcher = Launched {
+            pid: record.pid,
+            identity: record.identity.as_ref(),
+        };
+        store.session_launcher_recorded("s-1", launcher).unwrap();
+    }
+}
+
 #[test]
 fn eval_init_makes_a_bare_home_and_keeps_one_that_holds_something() {
     let checkout = Checkout::new();
@@ -181,8 +193,7 @@ fn a_project_inside_the_home_runs_and_one_that_leads_outside_is_refused_at_load(
     assert!(tick.status.success(), "{}", stderr(&tick));
 
     let outside = checkout.dir.path().join("real");
-    std::fs::create_dir(&outside).unwrap();
-    git(&outside, &["init", "-q"]);
+    common::new_repo(&outside);
     let needle = "outside the eval home";
     configure(&home, &outside, "");
     for args in [["board"].as_slice(), &["tick"], &["backlog", "start", "1"]] {
@@ -194,7 +205,18 @@ fn a_project_inside_the_home_runs_and_one_that_leads_outside_is_refused_at_load(
         slashed(&outside)
     );
     let worktrees = format!("worktree_path = \"{}/{{slug}}\"\n", slashed(&outside));
+    let linked = home.join("projects/linked");
+    common::git(
+        &outside,
+        &["worktree", "add", "-q", "--detach", &slashed(&linked)],
+    );
+    configure(&home, &linked, "");
+    checkout.refused(&home, &["board"], "no repository of its own");
+
+    let done_check = "[project.app.done_check]\nkinds = [\"code\"]\ncommand = [\"true\"]\n";
     let cases = [
+        (done_check, "done_check"),
+        ("worktree_remove = \"rm -r ../../{slug}\"\n", "worktrees"),
         (worktrees.as_str(), needle),
         (writable.as_str(), needle),
         (
@@ -213,8 +235,28 @@ fn a_project_inside_the_home_runs_and_one_that_leads_outside_is_refused_at_load(
         "https://github.com/me/real.git".to_owned(),
         slashed(&outside),
     ] {
-        git(&main, &["remote", "set-url", "origin", &url]);
+        common::git(&main, &["remote", "set-url", "origin", &url]);
         checkout.refused(&home, &["board"], needle);
+    }
+
+    let origin = slashed(&home.join("origins/app.git"));
+    common::git(&main, &["remote", "set-url", "origin", &origin]);
+    let restored = checkout.run(Some(&home), &["board"]);
+    assert!(restored.status.success(), "{}", stderr(&restored));
+    let origins = slashed(&home.join("origins"));
+    for key in [
+        "remote.origin.pushurl".to_owned(),
+        "remote.second.url".to_owned(),
+    ] {
+        common::git(&main, &["config", &key, "https://github.com/me/real.git"]);
+        checkout.refused(&home, &["board"], needle);
+        common::git(&main, &["config", "--unset", &key]);
+    }
+    for rule in ["insteadOf", "pushInsteadOf"] {
+        let key = format!("url.https://github.com/me.{rule}");
+        common::git(&main, &["config", &key, &origins]);
+        checkout.refused(&home, &["board"], needle);
+        common::git(&main, &["config", "--unset", &key]);
     }
 
     let bare = home.join("projects/no-repository");
@@ -242,6 +284,7 @@ fn a_recorded_worktree_outside_the_home_is_refused() {
     record(&mut store, &checkout.dir.path().join("elsewhere"));
     drop(store);
     checkout.refused(&root, &["board"], "outside the home");
+    checkout.refused(&root, &["board"], "headwork eval init demo --force");
 }
 
 #[test]
@@ -278,6 +321,25 @@ fn commands_beyond_the_lifecycle_and_paths_outside_are_refused() {
         ],
         "leads out of the eval home",
     );
+    let twin = Checkout::new();
+    let theirs = twin.init("demo");
+    let launch = twin.run(
+        Some(&home),
+        &[
+            "launch",
+            "--task",
+            "1",
+            "--session",
+            "s",
+            "--home",
+            &slashed(&theirs),
+        ],
+    );
+    assert!(
+        !stderr(&launch).contains("leads out"),
+        "a pane of the session two checkouts share runs over its own home: {}",
+        stderr(&launch)
+    );
     assert!(!other.exists(), "the other home was not touched");
 }
 
@@ -309,7 +371,10 @@ fn a_link_that_leads_outside_is_refused_and_one_that_stays_inside_is_not() {
 }
 
 /// A process that sleeps until it is ended.
-struct Sleeper(Child);
+struct Sleeper {
+    child: Child,
+    started: Option<ProcessIdentity>,
+}
 
 impl Sleeper {
     fn start() -> Self {
@@ -322,13 +387,16 @@ impl Sleeper {
             sleep.arg("120");
             sleep
         };
-        Self(command.stdout(Stdio::null()).spawn().unwrap())
+        let child = command.stdout(Stdio::null()).spawn().unwrap();
+        let started = proc::identify(child.id());
+        Self { child, started }
     }
 
+    /// The process as it was when it started, whatever runs under its pid now.
     fn record(&self) -> RecordedPid {
         RecordedPid {
-            pid: self.0.id(),
-            identity: proc::identify(self.0.id()),
+            pid: self.child.id(),
+            identity: self.started.clone(),
             recorded_at: None,
         }
     }
@@ -336,8 +404,8 @@ impl Sleeper {
 
 impl Drop for Sleeper {
     fn drop(&mut self) {
-        drop(self.0.kill());
-        drop(self.0.wait());
+        drop(self.child.kill());
+        drop(self.child.wait());
     }
 }
 
@@ -350,23 +418,7 @@ fn only_a_process_the_home_recorded_is_ended() {
     let recorded = Sleeper::start();
     let stranger = Sleeper::start();
     let mut store = home.open_store().unwrap();
-    let task = add_task(&home, &mut store);
-    let session = NewSession {
-        id: "s-1".to_owned(),
-        task_id: Some(task),
-        role: Role::Worker,
-        rc_name: "thing".to_owned(),
-        host: "zellij".to_owned(),
-        host_workspace: None,
-        host_surface: None,
-    };
-    store.record_session(&session, Actor::User).unwrap();
-    let record = recorded.record();
-    let launcher = Launched {
-        pid: record.pid,
-        identity: record.identity.as_ref(),
-    };
-    store.session_launcher_recorded("s-1", launcher).unwrap();
+    add_session(&home, &mut store, Role::Worker, Some(&recorded));
     drop(store);
 
     let refused = session_procs::end(&home, &[stranger.record()]).unwrap_err();
@@ -379,13 +431,314 @@ fn only_a_process_the_home_recorded_is_ended() {
         "the stranger still runs"
     );
 
-    let forced = checkout.run(None, &["eval", "init", "demo", "--force"]);
-    assert!(
-        !forced.status.success() && stderr(&forced).contains("still runs"),
-        "a home with a running process is not replaced: {}",
-        stderr(&forced)
-    );
-
-    let ended = session_procs::end(&home, std::slice::from_ref(&record)).unwrap();
+    let ended = session_procs::end(&home, &[recorded.record()]).unwrap();
     assert!(ended.any, "the recorded one is ended");
+}
+
+#[test]
+fn a_forced_init_ends_what_the_old_home_recorded_and_replaces_one_it_cannot_open() {
+    let checkout = Checkout::new();
+    let root = checkout.init("demo");
+    let main = with_project(&root, "");
+    let home = Home::at(Some(root.clone())).unwrap();
+    let recorded = Sleeper::start();
+    let stranger = Sleeper::start();
+    let mut store = home.open_store().unwrap();
+    add_session(&home, &mut store, Role::Worker, Some(&recorded));
+    drop(store);
+    common::git(
+        &main,
+        &["remote", "add", "up", "https://github.com/me/x.git"],
+    );
+    checkout.refused(&root, &["close", "app-thing"], "--force");
+
+    let store = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    store
+        .pragma_update(None, "user_version", 1_000_000)
+        .unwrap();
+    drop(store);
+    let forced = checkout.run(None, &["eval", "init", "demo", "--force"]);
+    assert!(forced.status.success(), "{}", stderr(&forced));
+    assert!(
+        !session_procs::runs(&home, &recorded.record()),
+        "what the home recorded is ended"
+    );
+    assert!(
+        session_procs::runs(&home, &stranger.record()),
+        "nothing else is"
+    );
+    assert!(!main.exists(), "the projects are gone");
+
+    std::fs::write(root.join("state.db"), "no store at all").unwrap();
+    let broken = checkout.run(None, &["eval", "init", "demo", "--force"]);
+    assert!(broken.status.success(), "{}", stderr(&broken));
+    assert!(
+        String::from_utf8_lossy(&broken.stdout).contains("could not be read"),
+        "it says what it could not know"
+    );
+}
+
+/// Runs `hook <event>` of the session `s-1` for a Bash `command` in `cwd` and returns its exit code.
+fn bash_hook(checkout: &Checkout, home: &Path, event: &str, cwd: &Path, command: &str) -> i32 {
+    let input = serde_json::json!({
+        "session_id": "s-1",
+        "cwd": slashed(cwd),
+        "tool_name": "Bash",
+        "tool_input": { "command": command },
+        "tool_response": {},
+    });
+    let mut child = checkout
+        .command(Some(home), &["hook", event])
+        .env(ENV_SESSION, "s-1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{input}").unwrap();
+    child.wait().unwrap().code().unwrap()
+}
+
+#[test]
+fn a_hook_that_cannot_judge_a_call_over_an_eval_home_refuses_it() {
+    let checkout = Checkout::new();
+    let root = checkout.init("demo");
+    let main = with_project(&root, "");
+    let home = Home::at(Some(root.clone())).unwrap();
+    let mut store = home.open_store().unwrap();
+    add_session(&home, &mut store, Role::Worker, None);
+    drop(store);
+    let hook = |home: &Path, event: &str| bash_hook(&checkout, home, event, &main, "ls");
+    assert_eq!(hook(&root, "pre-tool-use"), 0, "a plain call runs");
+    common::git(
+        &main,
+        &["remote", "add", "up", "https://github.com/me/x.git"],
+    );
+    assert_eq!(hook(&root, "pre-tool-use"), 2, "blocked, not let through");
+    assert_eq!(hook(&root, "stop"), 1, "only a tool call is blocked");
+
+    let plain = checkout.dir.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    std::fs::write(plain.join("config.toml"), "not toml").unwrap();
+    assert_eq!(
+        hook(&plain, "pre-tool-use"),
+        1,
+        "an ordinary home keeps its way"
+    );
+}
+
+#[test]
+fn a_worktree_a_worker_makes_outside_the_home_is_not_taken_as_its_own() {
+    let checkout = Checkout::new();
+    let root = checkout.init("demo");
+    let main = with_project(&root, "");
+    let home = Home::at(Some(root.clone())).unwrap();
+    let mut store = home.open_store().unwrap();
+    add_session(&home, &mut store, Role::Worker, None);
+    drop(store);
+    let elsewhere = checkout.dir.path().join("elsewhere");
+    let inside = root.join("projects/app-more");
+    for folder in [&elsewhere, &inside] {
+        let line = format!("git worktree add --detach {}", slashed(folder));
+        bash_hook(&checkout, &root, "pre-tool-use", &main, &line);
+        common::git(
+            &main,
+            &["worktree", "add", "-q", "--detach", &slashed(folder)],
+        );
+        bash_hook(&checkout, &root, "post-tool-use", &main, &line);
+    }
+    let store = home.open_store().unwrap();
+    let recorded: Vec<PathBuf> = store
+        .recorded_worktrees()
+        .unwrap()
+        .into_iter()
+        .map(|(_, row, _)| PathBuf::from(row.path))
+        .collect();
+    assert_eq!(recorded.len(), 1, "one is taken: {recorded:?}");
+    assert!(home.contains(&recorded[0]), "the one inside: {recorded:?}");
+    let log = checkout.run(Some(&root), &["log", "--limit", "200"]);
+    assert!(
+        String::from_utf8_lossy(&log.stdout).contains("worktree-outside-home"),
+        "the other is logged"
+    );
+}
+
+/// A running `mcp --serve` of the session `s-1`.
+struct Served {
+    child: Child,
+    answers: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Served {
+    fn start(checkout: &Checkout, home: &Path) -> Self {
+        let mut child = checkout
+            .command(Some(home), &["mcp", "--serve"])
+            .env(ENV_SESSION, "s-1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let answers = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self { child, answers }
+    }
+
+    fn call(&mut self, tool: &str, arguments: &serde_json::Value) -> String {
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments },
+        });
+        writeln!(self.child.stdin.as_mut().unwrap(), "{request}").unwrap();
+        let mut answer = String::new();
+        self.answers.read_line(&mut answer).unwrap();
+        answer
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        drop(self.child.wait());
+    }
+}
+
+#[test]
+fn the_tools_of_a_worker_stay_with_the_lifecycle_and_inside_the_home() {
+    let checkout = Checkout::new();
+    let root = checkout.init("demo");
+    let main = with_project(&root, "");
+    let home = Home::at(Some(root.clone())).unwrap();
+    let mut store = home.open_store().unwrap();
+    add_session(&home, &mut store, Role::Worker, None);
+    drop(store);
+    let added = checkout.run(Some(&root), &["backlog", "add", "app", "a thing"]);
+    assert!(added.status.success(), "{}", stderr(&added));
+    let secret = checkout.dir.path().join("secret.png");
+    std::fs::write(&secret, "x").unwrap();
+    let mut served = Served::start(&checkout, &root);
+    let none = serde_json::json!({});
+    let job = serde_json::json!({ "label": "x", "argv": ["echo"] });
+    for (tool, arguments) in [
+        ("job_start", &job),
+        ("item_unblock", &none),
+        ("migrate_list", &none),
+    ] {
+        let answer = served.call(tool, arguments);
+        assert!(
+            answer.contains("not part of the lifecycle"),
+            "{tool}: {answer}"
+        );
+    }
+    let output = serde_json::json!({
+        "id": 1, "kind": "preview", "title": "t", "path": slashed(&secret),
+    });
+    let tab = serde_json::json!({ "argv": ["echo"], "cwd": slashed(checkout.dir.path()) });
+    let release = served.call("release", &none);
+    assert!(release.contains("eval home"), "release: {release}");
+    let helper = served.call("helper_tab", &tab);
+    assert!(
+        helper.contains("lies outside the eval home"),
+        "helper_tab: {helper}"
+    );
+    assert!(!served.call("board", &none).contains("error"), "board runs");
+
+    common::git(
+        &main,
+        &["remote", "add", "up", "https://github.com/me/x.git"],
+    );
+    let refused = served.call("board", &none);
+    assert!(
+        refused.contains("outside the eval home"),
+        "a config refused while the server runs refuses its calls: {refused}"
+    );
+    common::git(&main, &["remote", "remove", "up"]);
+    assert!(
+        !served
+            .call("board", &none)
+            .contains("outside the eval home"),
+        "and it goes on once that is put right"
+    );
+    drop(served);
+
+    let store = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    store
+        .execute("UPDATE sessions SET role = 'console', task_id = NULL", [])
+        .unwrap();
+    drop(store);
+    let mut console = Served::start(&checkout, &root);
+    for tool in [
+        "update",
+        "desk_restart",
+        "control_restart",
+        "backlog_unblock",
+        "clean",
+        "release",
+    ] {
+        let answer = console.call(tool, &serde_json::json!({ "id": 1 }));
+        assert!(
+            answer.contains("not part of the lifecycle"),
+            "{tool}: {answer}"
+        );
+    }
+    let answer = console.call("item_output_add", &output);
+    assert!(
+        answer.contains("lies outside the eval home"),
+        "item_output_add: {answer}"
+    );
+}
+
+#[test]
+fn a_tick_and_a_rule_over_an_eval_home_leave_the_machine_and_github_alone() {
+    let checkout = Checkout::new();
+    let root = checkout.init("demo");
+    with_project(&root, "");
+    let spawned = checkout.dir.path().join("spawned.log");
+    let stages = |home: &Path| -> Vec<String> {
+        let ran = checkout
+            .command(Some(home), &["tick", "--json"])
+            .env("HEADWORK_SPAWN_LOG", &spawned)
+            .output_logged()
+            .unwrap();
+        assert!(ran.status.success(), "{}", stderr(&ran));
+        let report: serde_json::Value = serde_json::from_slice(&ran.stdout).unwrap();
+        report["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|stage| stage["stage"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let eval = stages(&root);
+    let rule = checkout
+        .command(
+            Some(&root),
+            &["rule", "test", "gh pr merge 1 --merge", "--cwd"],
+        )
+        .arg(root.join("projects/app"))
+        .env("HEADWORK_SPAWN_LOG", &spawned)
+        .output_logged()
+        .unwrap();
+    assert!(rule.status.code().is_some(), "it decided");
+    let log = std::fs::read_to_string(&spawned).unwrap();
+    assert!(
+        log.lines().any(|line| line.starts_with("git")),
+        "the log is kept: {log}"
+    );
+    assert!(
+        !log.lines().any(|line| line.starts_with("gh")),
+        "GitHub was not asked: {log}"
+    );
+    let every = headwork_core::tick_cadence::STAGES
+        .iter()
+        .map(|(name, _)| *name);
+    let (left_out, expected): (Vec<&str>, Vec<&str>) =
+        every.partition(|name| headwork::ops::tick::MACHINE_STAGES.contains(name));
+    assert_eq!(
+        left_out.len(),
+        headwork::ops::tick::MACHINE_STAGES.len(),
+        "each names a stage"
+    );
+    assert_eq!(eval, expected, "a full pass but for the machine's stages");
 }

@@ -299,6 +299,16 @@ pub struct TickReport {
     pub stages: Vec<StageTime>,
 }
 
+/// The stages about this machine's own headwork: the gate slots, a newer release, desks on an old build, migration notes and
+/// installed builds. A sandbox or an eval home runs none of them.
+pub const MACHINE_STAGES: &[&str] = &[
+    "gates",
+    "update",
+    "desk_reload",
+    "migration_check",
+    "installs",
+];
+
 /// How long one stage of a pass took and how many child processes it started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StageTime {
@@ -717,9 +727,6 @@ impl<'b> Run<'_, 'b> {
     /// Tells the store which done dependencies of an `installed` edge the installed headwork now contains, so the items that
     /// wait for them start. A dependency that cannot be read stays not installed and is named in a `tick-error`.
     fn installs(&mut self) -> Result<()> {
-        if self.over_confined() {
-            return Ok(());
-        }
         let settled = super::installs::settle(self.store, self.env(), self.t.git)?;
         for (dep, error) in settled.errors {
             let key = format!("installs:{dep}");
@@ -1003,7 +1010,7 @@ impl<'b> Run<'_, 'b> {
     /// branch but never runs a step. Every other pass touches no repository for notes: a note surfaces here once a day and
     /// after an update ([`super::migrate::check_pending`]).
     fn migration_check(&mut self) -> Result<()> {
-        if self.over_confined() || !self.store.migrations_check_due()? {
+        if !self.store.migrations_check_due()? {
             return Ok(());
         }
         let env = self.env();
@@ -1058,7 +1065,9 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn stage(&mut self, name: &str, stage: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
-        if !self.pass.runs(name) {
+        if !self.pass.runs(name)
+            || (self.env().home.is_confined() && MACHINE_STAGES.contains(&name))
+        {
             return Ok(());
         }
         let spawns_before = headwork_adapters::spawns::started();
@@ -1100,12 +1109,6 @@ impl<'b> Run<'_, 'b> {
     /// machine's config and migration repositories, the gate slots, the transcripts, starting tasks) are left out.
     const fn over_sandbox(&self) -> bool {
         self.env().home.is_sandbox()
-    }
-
-    /// Whether the tick runs over a sandbox or an eval home, where the stages about the machine's own headwork (installed
-    /// builds, migration notes, gate slots, desks) are left out.
-    const fn over_confined(&self) -> bool {
-        self.env().home.is_confined()
     }
 
     fn end_processes(&self, task: Option<TaskId>, session: &SessionRow) -> Result<bool> {
@@ -2632,9 +2635,6 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn gates(&mut self) -> Result<()> {
-        if self.over_confined() {
-            return Ok(());
-        }
         let env = self.env();
         let gates = env.config.gates.clone();
         let dir = super::gate::gate_dir(env.home, &gates).filter(|dir| dir.is_dir());
@@ -2920,9 +2920,6 @@ impl<'b> Run<'_, 'b> {
 
     /// Restarts each quiet desk and console that runs an older build than the installed one (`docs/hot-reload.md`).
     fn desk_reload(&mut self) -> Result<()> {
-        if self.over_confined() {
-            return Ok(());
-        }
         let env = self.env();
         for outcome in
             super::desk_reload::restart_stale(self.store, env, self.t.updates, updates::now_ms())?

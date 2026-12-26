@@ -1,9 +1,11 @@
 //! Sessions as the launcher sees them, and task worktrees.
 
+use std::path::Path;
+
 use headwork_core::process::ProcessIdentity;
 use headwork_core::test_guard::Spawned;
 use headwork_core::{Actor, PermissionMode, PlaceKind, Role, SessionState};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 /// The event of a session whose recorded place a newer one took.
 pub const EVENT_PLACE_TAKEN: &str = "session-place-taken";
@@ -35,7 +37,7 @@ pub struct Place<'a> {
 use crate::park::{identity, identity_columns};
 use crate::queries::insert_event;
 use crate::records::{RemovalAttempts, SessionRow, TaskId, WorktreeRow};
-use crate::{NOW, Store, StoreError};
+use crate::{NOW, Store, StoreError, read_only};
 
 const MADE_BY_TOOL: &str = "tool";
 const MADE_BY_WORKER: &str = "worker";
@@ -108,6 +110,26 @@ fn seconds(value: Option<i64>) -> Result<Option<u64>, StoreError> {
     value
         .map(|n| u64::try_from(n).map_err(|_| StoreError::OutOfRange(n)))
         .transpose()
+}
+
+fn recorded_processes(conn: &Connection) -> Result<Vec<Spawned>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT launcher_pid, launcher_started FROM sessions
+         UNION SELECT claude_pid, claude_started FROM sessions
+         UNION SELECT pid, pid_started FROM jobs",
+    )?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut found = Vec::new();
+    for (id, started) in rows {
+        if let (Some(pid), Some(started)) = (pid(id)?, seconds(started)?) {
+            found.push(Spawned { pid, started });
+        }
+    }
+    Ok(found)
 }
 
 /// A session that ended, as `reap` reads it.
@@ -360,23 +382,17 @@ impl Store {
     ///
     /// Returns a read error.
     pub fn recorded_processes(&self) -> Result<Vec<Spawned>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT launcher_pid, launcher_started FROM sessions
-             UNION SELECT claude_pid, claude_started FROM sessions
-             UNION SELECT pid, pid_started FROM jobs",
-        )?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut found = Vec::new();
-        for (id, started) in rows {
-            if let (Some(pid), Some(started)) = (pid(id)?, seconds(started)?) {
-                found.push(Spawned { pid, started });
-            }
-        }
-        Ok(found)
+        recorded_processes(&self.conn)
+    }
+
+    /// [`Store::recorded_processes`] of the store file at `path`, whatever its schema: a store about to be thrown away may be
+    /// behind or ahead of this build.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error, also for a file that is no store.
+    pub fn recorded_processes_at(path: &Path) -> Result<Vec<Spawned>, StoreError> {
+        recorded_processes(&read_only(path)?)
     }
 
     /// Every session that ended or was found gone, oldest first, with its processes and times, for `reap`.

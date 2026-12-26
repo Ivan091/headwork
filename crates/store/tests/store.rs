@@ -1781,6 +1781,38 @@ fn dropping_a_lead_drops_its_live_parts_and_a_part_drops_alone() {
 }
 
 #[test]
+fn every_recorded_process_is_listed_with_its_start_and_one_without_is_not() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let store = Store::open(&path).unwrap();
+    drop(store);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO sessions (id, role, rc_name, runtime, host, state, started_at, launcher_pid, launcher_started, claude_pid,
+                               claude_started)
+         VALUES ('a', 'worker', 'a', 'pane', 'zellij', 'live', datetime('now'), 100, 1000, 101, 1001),
+                ('b', 'worker', 'b', 'pane', 'zellij', 'ended', datetime('now'), 102, NULL, NULL, NULL);
+         INSERT INTO jobs (project, label, park_policy, argv, cwd, restart, state, log_path, started_at, pid, pid_started)
+         VALUES ('p', 'j', 'finish', '[]', '.', 0, 'running', 'x.log', datetime('now'), 103, 1003);",
+    )
+    .unwrap();
+    let listed = |found: Vec<headwork_core::test_guard::Spawned>| -> Vec<(u32, u64)> {
+        found.iter().map(|own| (own.pid, own.started)).collect()
+    };
+    let expected = [(100, 1000), (101, 1001), (103, 1003)];
+    let store = Store::open(&path).unwrap();
+    assert_eq!(listed(store.recorded_processes().unwrap()), expected);
+    drop(store);
+    conn.pragma_update(None, "user_version", 1_000_000).unwrap();
+    assert_eq!(
+        listed(Store::recorded_processes_at(&path).unwrap()),
+        expected,
+        "also of a store this build does not know"
+    );
+}
+
+#[test]
 fn a_launched_session_records_both_identities_and_a_resume_clears_them() {
     let (mut store, _, id) = hook_world();
     let launcher = ProcessIdentity {

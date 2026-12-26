@@ -5,7 +5,7 @@
 //! session's only while [`headwork_core::process::RecordedPid::judge`] says it still names the recorded process, and
 //! a pid another program took over counts as gone and is never signalled.
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use headwork_adapters::proc::{self, Liveness, RecordedPid};
 use headwork_core::Actor;
 use headwork_store::{SessionRow, Store, TaskId};
@@ -71,12 +71,20 @@ impl ProcessTable for RecordedProcesses {
         if !before.is_alive() {
             return Ok(before);
         }
-        let store = Store::open_read_only(&self.home.store_path())?;
+        let path = self.home.store_path();
+        let known = Store::open_read_only(&path)
+            .and_then(|store| store.recorded_processes())
+            .with_context(|| {
+                format!(
+                    "process {} was not ended: reading what {} recorded",
+                    record.pid,
+                    path.display()
+                )
+            })?;
         let recorded = record.identity.as_ref().is_some_and(|identity| {
-            store.recorded_processes().is_ok_and(|all| {
-                all.iter()
-                    .any(|own| own.pid == record.pid && own.started == identity.started)
-            })
+            known
+                .iter()
+                .any(|own| own.pid == record.pid && own.started == identity.started)
         });
         if !recorded {
             bail!(

@@ -19,18 +19,26 @@ recommended shape of proposals 1 to 5; the live tier stays the user's to start.
 - **Commands.** Everything a sandbox runs, plus the lifecycle: `spawn`, `launch`, `hook`, `mcp`, `mcp-missing`, `close`,
   `answer`, `reap`, `backlog start`, and `finish`, `self-exit` and `exited`, which headwork starts by itself on the way. A
   new command is refused until it is let in. `park`, `resume`, `wait`, the job commands and `backlog analyze` stay out until
-  a case needs them. A path argument has to lie inside the home, and `--home` may not lead to another one.
+  a case needs them. The MCP tools are an allow list too
+  (`EVAL_TOOLS`), and a test holds the two to each other. A path has to lie inside the home, checked in the operation as well as
+  on the command line. `--home` may name another eval home, since a pane inherits `HEADWORK_HOME` from a shared session.
 - **Projects are checked at load, by asking git.** The main checkout, the worktree folder, `extra_writable` and every
   remote (fetch and push, after `insteadOf`) must lie inside. The checkout needs a repository of its own: without one, git
   answers for the headwork checkout around the home, whose origin is the real one. Custom worktree commands and
   `done_check` are refused, `shell` and `host_bin` ignored. This costs two git calls per project and command, over eval homes only.
-- **Recorded worktrees are checked when the store opens**, since a close removes the folder the store names.
+- **Recorded worktrees are checked when the store opens**, since a close removes the folder the store names. A worktree a
+  worker makes outside is logged and not recorded, so a worker cannot bring the home into that state.
+- **A refused home fails closed, and one command gets out.** Every command is refused, close included, the `PreToolUse` hook
+  blocks the call and the MCP server answers with the refusal. Letting recovery commands through would run them over the
+  project that was refused. `headwork eval init <name> --force` ends what the store recorded, whatever its schema, and
+  makes the home anew: the home is throwaway, so nothing is lost that the runner cannot make again.
 - **One terminal session, enforced below the host.** `OnlySession` wraps the Zellij runner and refuses every command that
   names another session, reading included, so a store that names a pane of the user's session reaches nothing. Two checkouts
   with an eval home of the same name share a session; both are throwaway, and the runner picks the names.
 - **The kill guard reads the store.** A session's process is ended only when the store recorded that pid with that start
   time. `reap` ends only a recorded process or one it started; a leftover known by its folder alone stays, and so do the
-  machine's idle orphans. This leaves a detached unix orphan running: the runner's hygiene check (#904) has to report it.
+  machine's idle orphans, each listed and logged. This leaves a detached unix orphan running: the runner's hygiene check
+  (#904) has to report it.
 - **No git host yet.** The local one is #901 and the process host #902. Until then an eval home knows no pull request, and
   never asks GitHub.
 - **Claude's files are inside the home**, as over a sandbox, so folder trust is not written to the user's `~/.claude.json`.
