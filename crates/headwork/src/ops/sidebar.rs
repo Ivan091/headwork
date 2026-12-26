@@ -124,7 +124,7 @@ fn fetch(releases: &dyn ReleaseSource, to: &Path, sha256: &str) -> Result<()> {
 /// surface.
 ///
 /// An ended session is idle; else a waiting ask makes it pending with the question, an open turn running, background work
-/// or a running job of its task waiting ([`waits_for`]), a finished turn done.
+/// or a running job of its task waiting, a finished turn done.
 ///
 /// # Errors
 ///
