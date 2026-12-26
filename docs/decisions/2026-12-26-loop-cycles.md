@@ -28,6 +28,8 @@
 - **Another goal drops the metric.** The old command measures the old goal, and kept it would stop the new work at once. The
   loop then has no plateau stop until #872 can set a metric.
 - **A stop comes before the open pull request and the day's cap**, so a loop with three failures asks at once. The git host is
-  asked only when nothing the store holds refuses already, so an outage never hides a stop. When it cannot be asked, the
-  start is refused. A used-up `loop_max_cycles` only refuses, with no ask, as the brief names two stops.
+  asked only when nothing the store holds refuses already, so an outage never hides a stop. In an outage the start is
+  refused. A used-up `loop_max_cycles` only refuses, with no ask, as the brief names two stops.
+- **A pull request the host cannot resolve is the user's call.** Its row would refuse every start for good. headwork does not
+  count it as closed by itself, since a login that lost access looks the same and the pull request may still be open.
 - **An open cycle refuses the next start.** Not in the brief, but without it a failure that is never ended never counts.

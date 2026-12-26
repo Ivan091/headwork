@@ -76,6 +76,33 @@ pub fn lookup(
     git: &dyn GitHost,
     task: &Task,
 ) -> Result<PrLookup> {
+    look_up(store, env, git, task, None)
+}
+
+/// [`lookup`] that goes on past a recorded pull request the host cannot resolve; returns the URLs of those, whose rows stay
+/// as they were.
+///
+/// # Errors
+///
+/// Fails when the store fails or the git host cannot answer for another reason.
+pub fn lookup_past_lost(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    task: &Task,
+) -> Result<Vec<String>> {
+    let mut lost = Vec::new();
+    look_up(store, env, git, task, Some(&mut lost))?;
+    Ok(lost)
+}
+
+fn look_up(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    task: &Task,
+    mut lost: Option<&mut Vec<String>>,
+) -> Result<PrLookup> {
     if task.in_main {
         return Ok(PrLookup { seen: Vec::new() });
     }
@@ -91,9 +118,16 @@ pub fn lookup(
                 created_at: None,
                 facts: headwork_core::PrFacts::default(),
             });
-        } else if let Some(pr) = git.pr_by_url(&recorded.url)? {
-            seen.push(pr.clone());
-            fresh.push(pr);
+            continue;
+        }
+        match (git.pr_by_url(&recorded.url), lost.as_deref_mut()) {
+            (Ok(Some(pr)), _) => {
+                seen.push(pr.clone());
+                fresh.push(pr);
+            }
+            (Ok(None), _) => {}
+            (Err(error), Some(lost)) if error.is_unresolvable() => lost.push(recorded.url),
+            (Err(error), _) => return Err(error.into()),
         }
     }
     if task.state != TaskState::Closed {

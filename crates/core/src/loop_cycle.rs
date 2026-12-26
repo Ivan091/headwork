@@ -48,6 +48,55 @@ pub const RELEASE: &str = "Release the loop";
 /// The options of the ask headed [`LOOP_HEADER`], in order.
 pub const LOOP_OPTIONS: [&str; 3] = [GO_ON, CHANGE_GOAL, RELEASE];
 
+/// The header of the ask about a pull request of the loop that the git host cannot resolve.
+pub const LOST_PR_HEADER: &str = "Loop PR";
+
+/// The option that counts that pull request as closed, so it no longer holds the loop.
+pub const COUNT_CLOSED: &str = "Count it as closed (Recommended)";
+
+/// The options of the ask headed [`LOST_PR_HEADER`], in order.
+pub const LOST_PR_OPTIONS: [&str; 2] = [COUNT_CLOSED, RELEASE];
+
+/// The question of the ask headed [`LOST_PR_HEADER`] about the pull request at `url` of the loop of item `item`.
+#[must_use]
+pub fn lost_pr_question(item: i64, url: &str) -> String {
+    format!(
+        "{url} holds the loop of #{item} as open, but the git host finds no such pull request or this login may not see it. \
+         Count it as closed and go on, or release the loop?"
+    )
+}
+
+/// The note of the block that pull request puts on the item.
+#[must_use]
+pub fn lost_pr_note(url: &str) -> String {
+    format!("the loop cannot go on: the git host cannot resolve {url}, recorded as open")
+        .replace('[', "(")
+        .replace(']', ")")
+}
+
+/// Whether `answer` picks `option`, in any case and with or without the recommended mark.
+#[must_use]
+pub fn picks(answer: &str, option: &str) -> bool {
+    plain_label(answer).to_lowercase() == plain_label(option).to_lowercase()
+}
+
+/// The first pull request of the loop that is still open, of its recorded ones as URL and state.
+///
+/// A row of the same pull request in another spelling that is over settles an open one: the git host answers under its own
+/// spelling, so the one a worker typed is never updated.
+#[must_use]
+pub fn open_pr_of(recorded: &[(String, PullState)]) -> Option<&str> {
+    recorded
+        .iter()
+        .filter(|(_, state)| *state == PullState::Open)
+        .map(|(url, _)| url.as_str())
+        .find(|url| {
+            !recorded.iter().any(|(other, state)| {
+                *state != PullState::Open && other != url && same_pr(other, url)
+            })
+        })
+}
+
 /// A cycle that already started.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PastCycle {
@@ -423,8 +472,7 @@ impl LoopAnswer {
     /// The option `answer` picks; `None` for the user's own words, which change nothing by themselves.
     #[must_use]
     pub fn of(answer: &str) -> Option<Self> {
-        let said = plain_label(answer).to_lowercase();
-        let is = |option: &str| said == plain_label(option).to_lowercase();
+        let is = |option: &str| picks(answer, option);
         if is(GO_ON) {
             Some(Self::GoOn)
         } else if is(CHANGE_GOAL) {
@@ -932,6 +980,29 @@ mod tests {
             assert!(same_pr(url, same), "{same}");
         }
         assert!(!same_pr(url, "https://github.com/acme/demo/pull/11"), "11");
+    }
+
+    #[test]
+    fn an_open_row_is_settled_by_the_same_pull_request_in_another_spelling() {
+        use PullState::{Closed, Merged, Open};
+        let url = "https://github.com/acme/demo/pull/1";
+        let slash = "https://github.com/acme/demo/pull/1/";
+        let other = "https://github.com/acme/demo/pull/2";
+        let cases = [
+            ("none", vec![], None),
+            ("open", vec![(url, Open)], Some(url)),
+            ("over", vec![(url, Merged), (other, Closed)], None),
+            ("settled", vec![(slash, Open), (url, Merged)], None),
+            ("both open", vec![(slash, Open), (url, Open)], Some(slash)),
+            ("another", vec![(url, Merged), (other, Open)], Some(other)),
+        ];
+        for (name, rows, expected) in cases {
+            let rows: Vec<(String, PullState)> = rows
+                .into_iter()
+                .map(|(url, state)| (url.to_owned(), state))
+                .collect();
+            assert_eq!(open_pr_of(&rows), expected, "{name}");
+        }
     }
 
     #[test]

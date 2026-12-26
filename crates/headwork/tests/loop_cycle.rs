@@ -21,7 +21,7 @@ use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogOwner, BlockReason, ItemStatus, LoopSpec, MoveVia, Target,
 };
-use headwork_core::loop_cycle::LOOP_OPTIONS;
+use headwork_core::loop_cycle::{LOOP_OPTIONS, LOST_PR_OPTIONS, lost_pr_question};
 use headwork_core::{Actor, Config, Role};
 use headwork_store::{BacklogMove, EVENT_LOOP_CYCLE_REFUSED, NewSession, PrSeen, Store, TaskId};
 use serde_json::{Value, json};
@@ -400,6 +400,80 @@ fn no_cycle_starts_while_the_host_cannot_be_asked_about_an_open_pull_request() {
         .iter()
         .filter(|event| event.kind == EVENT_LOOP_CYCLE_REFUSED);
     assert_eq!(logged.count(), 1, "the refusal is logged");
+}
+
+#[test]
+fn a_pull_request_the_host_cannot_resolve_is_the_users_to_count_as_closed() {
+    let mut w = world("", Some(spec()));
+    let part = w.part();
+    let url = w.open_pr(part, 4);
+    w.prs.lose(&url);
+    let question = lost_pr_question(w.item, &url);
+    let (refused, text) = w.start();
+    assert!(refused && text.contains(&question), "{text}");
+    assert_eq!(w.block_reason(), Some(BlockReason::Decision), "blocked");
+
+    let close = "Count it as closed (Recommended)";
+    w.answer_of("Loop PR", "Is it over?", &LOST_PR_OPTIONS, close);
+    w.answer_of("Loop PR", &question, &[close, "Wait"], close);
+    let told = w.answer_of("Loop PR", &question, &LOST_PR_OPTIONS, "let me log in");
+    assert!(told.contains("still counts as open"), "{told}");
+    assert!(w.start().0, "nothing changed");
+
+    let told = w.answer_of("Loop PR", &question, &LOST_PR_OPTIONS, close);
+    assert!(told.contains("as closed"), "{told}");
+    assert_eq!(w.block_reason(), None, "unblocked");
+    let (refused, text) = w.start();
+    assert!(
+        !refused,
+        "a closed one the host cannot resolve holds nothing: {text}"
+    );
+}
+
+#[test]
+fn a_lost_pull_request_is_cleared_by_the_users_unblock_a_release_or_the_host_itself() {
+    let lost = || {
+        let mut w = world("", Some(spec()));
+        let url = w.open_pr(w.task, 4);
+        w.prs.lose(&url);
+        assert!(w.start().0, "held");
+        assert!(w.block_reason().is_some(), "blocked");
+        (w, url)
+    };
+    let (mut w, _) = lost();
+    w.unblock_as(Actor::User);
+    let (refused, text) = w.start();
+    assert!(!refused, "{text}");
+
+    let (mut w, url) = lost();
+    let question = lost_pr_question(w.item, &url);
+    w.answer_of("Loop PR", &question, &LOST_PR_OPTIONS, "Release the loop");
+    assert!(!w.store.task(w.task).unwrap().keep, "released");
+    assert_eq!(w.block_reason(), None, "for `done` to finish");
+
+    let (mut w, _) = lost();
+    w.prs = FakeGit::new();
+    w.host_says(4, PrState::Merged);
+    let (refused, text) = w.start();
+    assert!(!refused, "{text}");
+    assert_eq!(w.block_reason(), None, "the start takes its block off");
+}
+
+#[test]
+fn a_reported_url_in_another_spelling_does_not_hold_the_loop_after_the_merge() {
+    let mut w = world("", Some(spec()));
+    let url = w.host_says(5, PrState::Merged);
+    for (spelling, state) in [(format!("{url}/"), "open"), (url, "merged")] {
+        let pr = PrSeen {
+            repo: "acme/demo",
+            number: 5,
+            url: &spelling,
+            state,
+        };
+        w.store.record_pr(w.task, &pr, Actor::Worker).unwrap();
+    }
+    let (refused, text) = w.start();
+    assert!(!refused, "{text}");
 }
 
 #[test]

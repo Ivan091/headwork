@@ -337,7 +337,11 @@ refuses (event `loop-cycle-refused`), in this order, when:
 | `[loop] max_cycles_per_day` (12) cycles started in the last 24 hours | the oldest is a day old |
 
 0 turns a `[loop]` limit off. When nothing the store holds refuses the start, or only an open pull request does,
-`ops/loop_cycle.rs` first asks the git host about the loop's pull requests; when it cannot, the start is refused.
+`ops/loop_cycle.rs` first asks the git host about the loop's pull requests; in an outage the start is refused. A pull request
+the host cannot resolve (its repository was deleted, or this login lost it) does not fail the lookup. When its row is what
+holds the loop, the start blocks the item as `decision` and gives an ask headed `Loop PR`: `Count it as closed` closes the row
+(event `loop-pr-closed`) and takes the block off, as the user's own unblock does; `Release the loop` releases it. A start that
+passes because the host found it again takes the block off too.
 
 `core::loop_cycle::check_end` decides an end, which works while the loop is released or paused too. It needs an open cycle, a
 finite metric and, when `pr` is given, a pull request that a task of the loop reported. `merged` also needs `pr`, the git
