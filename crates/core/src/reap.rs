@@ -142,7 +142,10 @@ pub enum Spare {
     /// An orphaned shell that ran for less than [`IDLE_AFTER_S`] or used the CPU.
     Busy,
     /// A leftover an eval home may not end: its store did not record the process, nor one that started it.
-    OutOfReach,
+    OutOfReach {
+        /// The session of this home it was left by; none for an orphaned shell of the machine.
+        session: Option<String>,
+    },
 }
 
 /// A process with what becomes of it.
@@ -341,6 +344,12 @@ pub fn window_end(session: &EndedSession, now: u64) -> u64 {
 /// Decides which processes `reap` ends and which leftovers it leaves, and why.
 #[must_use]
 pub fn plan(facts: &Facts<'_>) -> Plan {
+    plan_settled_after(facts, SETTLE_S)
+}
+
+/// [`plan`] with another settle window than [`SETTLE_S`], for a dry run that has to see a session that just ended.
+#[must_use]
+pub fn plan_settled_after(facts: &Facts<'_>, settle_s: u64) -> Plan {
     let tree = Tree::new(facts.procs);
     let protected = tree.protected(facts.jobs);
     let mut taken = BTreeSet::new();
@@ -348,7 +357,7 @@ pub fn plan(facts: &Facts<'_>) -> Plan {
     for session in facts.sessions {
         let settled = session
             .ended
-            .is_none_or(|ended| facts.now >= ended.saturating_add(SETTLE_S));
+            .is_none_or(|ended| facts.now >= ended.saturating_add(settle_s));
         for pid in tree.session_members(session, facts.now) {
             if !taken.insert(pid) || !settled {
                 continue;

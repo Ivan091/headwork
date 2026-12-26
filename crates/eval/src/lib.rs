@@ -25,6 +25,9 @@ pub use session::{Env, play};
 /// The folder of an eval home the scripts lie in.
 pub const SCRIPTS_DIR: &str = "scripts";
 
+/// The folder of an eval home an answer to an open `ask` is dropped in, one file per session name.
+pub const ANSWERS_DIR: &str = "answers";
+
 /// The script of a task the home names no script of its own for.
 pub const DEFAULT_SCRIPT: &str = "default";
 

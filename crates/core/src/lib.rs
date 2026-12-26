@@ -10,6 +10,7 @@ pub mod clean;
 pub mod config;
 pub mod config_lint;
 pub mod digest;
+pub mod eval;
 pub mod exit;
 pub mod exit_verdict;
 pub mod flags;

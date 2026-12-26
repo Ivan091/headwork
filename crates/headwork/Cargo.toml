@@ -41,3 +41,7 @@ harness = false
 [[test]]
 name = "fake_claude"
 harness = false
+
+[[test]]
+name = "eval_run"
+harness = false

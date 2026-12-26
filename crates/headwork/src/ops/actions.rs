@@ -1121,7 +1121,14 @@ pub fn act_action(
             Ok(acted)
         }
         Action::Reap { dry_run } => {
-            let report = reap::reap(store, env, ReapOptions { dry_run: *dry_run })?;
+            let report = reap::reap(
+                store,
+                env,
+                ReapOptions {
+                    dry_run: *dry_run,
+                    ..ReapOptions::default()
+                },
+            )?;
             let mut acted = Acted::of(&report)?;
             if report.failed() {
                 acted.failure(*dry_run, "a process could not be ended: see the report");

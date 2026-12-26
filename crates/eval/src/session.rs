@@ -13,10 +13,10 @@ use headwork_core::hook_event::HookEvent;
 use headwork_core::sandbox::is_eval_home;
 use serde_json::{Map, Value, json};
 
-use crate::input::{Line, Typed};
+use crate::input::{Line, Typed, take_file};
 use crate::mcp::Client;
 use crate::transcript::Transcript;
-use crate::{Args, DEFAULT_SCRIPT, Error, SCRIPTS_DIR, Script, Step};
+use crate::{ANSWERS_DIR, Args, DEFAULT_SCRIPT, Error, SCRIPTS_DIR, Script, Step};
 
 /// The exit code a hook refuses with.
 const REFUSED: i32 = 2;
@@ -401,13 +401,21 @@ impl Session<'_> {
         let call = json!({
             "questions": [{ "question": question, "header": header, "options": options, "multiSelect": false }]
         });
+        let filed = self.env.home.join(ANSWERS_DIR).join(&self.args.name);
+        if answer.is_none() {
+            take_file(&filed).map_err(Error::io("dropping a stale answer"))?;
+        }
         let push = json!({ "message": question, "status": "proactive" });
         self.permitted("PushNotification", &push, false)?;
         self.done_with("PushNotification", &push, &json!({ "sent": true }))?;
         self.permitted("AskUserQuestion", &call, false)?;
         let answer = match answer {
             Some(answer) => answer.to_owned(),
-            None => match self.typed.line(None) {
+            None => match self
+                .typed
+                .line_or_file(&filed)
+                .map_err(Error::io("reading the answer"))?
+            {
                 None => return Err(self.failed("the pane's input ended")),
                 Some(Line::Exit) => return self.end(0).map(Some),
                 Some(Line::Text(text)) => text,

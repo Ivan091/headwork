@@ -639,6 +639,9 @@ enum Command {
         /// Print what would be ended and end nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Also judge the sessions that ended within the settle window; the eval runner's hygiene check.
+        #[arg(long, hide = true, requires = "dry_run")]
+        just_ended: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -772,9 +775,48 @@ enum DevAction {
     },
 }
 
+/// The tier of an eval run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum EvalTier {
+    Fake,
+    Live,
+}
+
+/// The arguments of `eval run`.
+#[derive(Debug, clap::Args)]
+struct EvalRunArgs {
+    /// Only these cases of `evals/cases/`, comma-separated; all of them when absent.
+    #[arg(long, value_delimiter = ',')]
+    cases: Vec<String>,
+    /// The headwork under test; this program when absent.
+    #[arg(long)]
+    binary: Option<PathBuf>,
+    /// The fake claude; `fake-claude` beside this program when absent.
+    #[arg(long)]
+    fake_claude: Option<PathBuf>,
+    /// Which claude plays the sessions; `live` is not built.
+    #[arg(long, value_enum, default_value_t = EvalTier::Fake)]
+    tier: EvalTier,
+    /// Runs of each case.
+    #[arg(short = 'k', default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+    runs: u32,
+    /// Compare with the baseline in this file.
+    #[arg(long)]
+    baseline: Option<PathBuf>,
+    /// Write these runs as a baseline to this file.
+    #[arg(long)]
+    save_baseline: Option<PathBuf>,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    json: bool,
+}
+
 /// What `eval` does.
 #[derive(Debug, Subcommand)]
 enum EvalAction {
+    /// Play the checkout's cases through the real lifecycle in fresh eval homes and score them; exit 1 on a failed run or
+    /// a regression against `--baseline` (`docs/operations.md`, "Eval runner").
+    Run(EvalRunArgs),
     /// Make the eval home `<checkout>/target/headwork-eval/<name>`: a config with no projects and an empty store; print the
     /// home and its terminal session.
     Init {
@@ -2353,8 +2395,16 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         Command::Clean { dry_run, gc, json } => {
             clean_command(&mut store, &ctx, CleanOptions { dry_run, gc }, json, out)
         }
-        Command::Reap { dry_run, json } => {
-            reap_command(&mut store, &ctx, ReapOptions { dry_run }, json, out)
+        Command::Reap {
+            dry_run,
+            just_ended,
+            json,
+        } => {
+            let options = ReapOptions {
+                dry_run,
+                just_ended,
+            };
+            reap_command(&mut store, &ctx, options, json, out)
         }
         Command::Launch { .. }
         | Command::Park { .. }
@@ -2416,7 +2466,10 @@ fn dev_command(action: DevAction, out: &mut impl Write) -> Result<ExitCode> {
 }
 
 fn eval_command(action: EvalAction, out: &mut impl Write) -> Result<ExitCode> {
-    let EvalAction::Init { name, force, json } = action;
+    let (name, force, json) = match action {
+        EvalAction::Run(args) => return eval_run_command(args, out),
+        EvalAction::Init { name, force, json } => (name, force, json),
+    };
     let here = std::env::current_dir().context("reading the current directory")?;
     let made = headwork::ops::eval::init(
         &headwork::ops::dev::checkout_root(&here)?,
@@ -2430,6 +2483,35 @@ fn eval_command(action: EvalAction, out: &mut impl Write) -> Result<ExitCode> {
         out.write_all(made.text().as_bytes())?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn eval_run_command(args: EvalRunArgs, out: &mut impl Write) -> Result<ExitCode> {
+    if args.tier == EvalTier::Live {
+        bail!("the live tier is #906 and is not built");
+    }
+    let here = std::env::current_dir().context("reading the current directory")?;
+    let report = headwork::ops::eval::suite(
+        &headwork::ops::dev::checkout_root(&here)?,
+        &headwork::ops::eval::Options {
+            cases: args.cases,
+            binary: args.binary,
+            fake_claude: args.fake_claude,
+            runs: args.runs,
+            baseline: args.baseline,
+            save_baseline: args.save_baseline,
+        },
+    )?;
+    if args.json {
+        json_out(out, &report)?;
+    } else {
+        out.write_all(report.markdown().as_bytes())?;
+        writeln!(out, "\nresults in {}", report.folder)?;
+    }
+    Ok(if report.ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn standalone<T>(

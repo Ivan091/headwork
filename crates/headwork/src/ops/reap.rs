@@ -8,7 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use headwork_adapters::proc::{self, ProcessIdentity};
-use headwork_core::reap::{EndedSession, Facts, Proc, Reason, Root, Spare, Verdict, plan};
+use headwork_core::reap::{
+    EndedSession, Facts, Proc, Reason, Root, SETTLE_S, Spare, Verdict, plan, plan_settled_after,
+};
 use headwork_core::test_guard::{Process, descends_from};
 use headwork_store::{Store, TaskId};
 use serde::Serialize;
@@ -20,6 +22,8 @@ use super::Env;
 pub struct ReapOptions {
     /// Report what would be ended and end nothing.
     pub dry_run: bool,
+    /// In a dry run, judge the sessions that ended within the settle window too; ignored otherwise.
+    pub just_ended: bool,
 }
 
 /// What became of a process `reap` chose to end.
@@ -85,14 +89,20 @@ pub fn reap(store: &mut Store, env: &Env<'_>, options: ReapOptions) -> Result<Re
     let now = now();
     let sessions = ended_sessions(store, |_| true)?;
     let jobs = live_jobs(store)?;
-    let decided = plan(&Facts {
+    let settle = if options.dry_run && options.just_ended {
+        0
+    } else {
+        SETTLE_S
+    };
+    let facts = Facts {
         now,
         procs: &procs,
         sessions: &sessions,
         jobs: &jobs,
         shells_known,
         parents_kept: cfg!(windows),
-    });
+    };
+    let decided = plan_settled_after(&facts, settle);
     let (ended, out_of_reach) = end(store, env, None, &procs, decided.end, options.dry_run)?;
     let mut spared = decided.spare;
     spared.extend(out_of_reach);
@@ -176,7 +186,12 @@ fn within_reach(
             pid: verdict.pid,
             image: verdict.image,
             started: verdict.started,
-            why: Spare::OutOfReach,
+            why: Spare::OutOfReach {
+                session: match verdict.why {
+                    Reason::Session { name } => Some(name),
+                    Reason::Orphan => None,
+                },
+            },
         })
         .collect();
     Ok((within, beyond))
@@ -352,7 +367,7 @@ mod tests {
         let named = Reason::Session {
             name: "thing".to_owned(),
         };
-        for why in [Reason::Orphan, named] {
+        for (why, session) in [(Reason::Orphan, None), (named, Some("thing".to_owned()))] {
             let (ended, spared) = end(
                 &store,
                 &env,
@@ -365,7 +380,7 @@ mod tests {
             assert!(ended.is_empty(), "nothing is even tried: {ended:?}");
             assert_eq!(
                 spared.first().map(|left| (left.pid, &left.why)),
-                Some((process.pid, &Spare::OutOfReach)),
+                Some((process.pid, &Spare::OutOfReach { session })),
                 "it is reported"
             );
         }

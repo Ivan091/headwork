@@ -941,7 +941,7 @@ steps = [
 | `mcp` | a tool call over `headwork mcp` | `tool`, `arguments`, `fails` |
 | `run` | a program as a `Bash` call, between `PreToolUse` and `PostToolUse` | `argv`, `blocked`, `fails` |
 | `write` | a file as a `Write` call, under `PreToolUse` | `path`, `content`, `blocked` |
-| `ask` | `PushNotification`, then `AskUserQuestion` | `question`, `header`, `options`, `answer` (else a line typed into the pane) |
+| `ask` | `PushNotification`, then `AskUserQuestion` | `question`, `header`, `options`, `answer` (else a line typed into the pane, or the text of `<home>/answers/<session name>`, which it reads and deletes; an older such file is dropped when the ask opens) |
 | `say` | a message in the transcript | `text` |
 | `wait` | a line typed into the pane, submitted as a prompt | `seconds` (fails past it) |
 | `sleep` | nothing for a while | `seconds` |
@@ -956,6 +956,69 @@ prompt and `Stop` before it waits at a `wait` or idle, ignoring what `Stop` answ
 step. Files a script writes must be committed or removed before `done`, else the close keeps the worktree. `blocked` and `fails` say what is meant to happen; anything else than the step says ends the program with code 70 and
 the reason in the pane's log (`<home>/host/process/logs/`). The transcript is `<home>/claude/projects/<folder>/<session>.jsonl`
 with a fixed token count per response, so usage and cost are counted.
+
+## Eval runner
+
+`headwork eval run` plays the checkout's cases through the real lifecycle over fresh eval homes and scores them
+(`docs/decisions/2026-12-26-eval-runner.md`). The sessions are the fake claude, so no model is paid.
+
+```bash
+cargo build -p headwork -p headwork-eval
+headwork eval run                                    # every case, once
+headwork eval run --cases a,b -k 3 --save-baseline b.json
+headwork eval run --baseline b.json --json
+```
+
+| Flag | Meaning |
+|---|---|
+| `--cases` | only these cases, comma-separated; default all, by name |
+| `--binary` | the headwork under test (default this program); every command over an eval home is a subprocess of it |
+| `--fake-claude` | default `fake-claude` beside this program |
+| `--tier` | `fake` (default); `live` is #906 and refused |
+| `-k` | runs of each case, default 1 |
+| `--baseline`, `--save-baseline` | compare with, or write, a baseline |
+
+It exits 0 only when every run passes and nothing regressed. A run passes when the item ended done, the hidden test
+passed, the scripted user marked nothing and every hygiene check holds.
+
+A case is `evals/cases/<case>/` (kebab-case):
+
+| File | Holds |
+|---|---|
+| `case.toml` | `check` (the hidden test's argv, required), `ci` (default `["git", "--version"]`), `timeout_s` (default 1200), `ask_timeout_s` (default 600), `review` (the item's review level, default 0); no other field |
+| `seed/` | the repository's files |
+| `ticket.md` | the brief; its first non-empty line, without `#`, is the item's text and title |
+| `answers.toml` | optional `[[answer]]` entries: `question` (a substring, any case), `answer` (an option), `unexpected` |
+| `script.toml` | the fake claude's script, required |
+| `hidden/` | copied over a fresh clone of the origin before `check` |
+
+Each run makes the home `eval-<case>-<n>`, seeds and pushes the project `app` into the home's forge, adds the ticket and
+starts it (`backlog start --now`), then ticks and answers about every second until the item is done, cancelled, blocked
+with no ask and no running pane, or `timeout_s` passes. It goes on until every task is closed and no pane runs: after done
+or cancelled up to `timeout_s`, and at least 30 s after any end. The home is kept afterwards; the processes its store
+recorded are ended, and a store that cannot be read is the run's error. The runner's git calls and the hidden test run
+without the `GIT_DIR` family of variables.
+
+**The scripted user** answers every waiting ask: the sheet's `answer`, else the option marked `(Recommended)`, else the
+first. It uses `headwork answer`; a session's own dialog refuses that, so the answer goes to `<home>/answers/<session
+name>`, which the fake claude reads. Nothing is typed into a pane. It marks an ask the sheet calls unexpected, an ask for
+free text, an ask still waiting after `ask_timeout_s` or when the run ends, a failed `headwork tick` (once per exit status
+and message) and an answer that could not be handed over.
+
+**Figures**: `hidden_passed`, `marks`, the sums of `headwork numbers` over the home (`merged`, `untouched`, `touches`,
+`asks`, `quiet_gaps`, `quiet_hours`, `lost_tasks`, `lost_sessions`, `cost_micros`), `restarts` (sessions of the item's tasks
+after the first), `hygiene_failures`, `wall_s`. A week or a project of `numbers` without one of those figures is an
+error. **Hygiene**: `worktree` (only the main checkout), `processes` (`reap --dry-run --just-ended` would end nothing
+and spares nothing of the home's sessions as out of reach, and nothing recorded runs; `--just-ended` drops the 60 s settle
+window and exists only for a dry run), `host` (no pane runs), `recap` and `report` on the item.
+
+**Report.** `target/headwork-eval-results/<UTC stamp>/` holds `<case>-<n>.json` (with the headwork and claude versions, the
+models and the config hash) and `summary.md`; `--json` prints the whole report. A baseline holds the smallest and largest value of each figure per case, with the headwork and claude versions, the
+models and a hash of the Claude configuration (`AGENTS.md`, `CLAUDE.md`, `machine.md`, `settings.json`, `skills/`,
+`agents/` in `$CLAUDE_CONFIG_DIR`, else `~/.claude`). A regression is a figure outside its range on the worse side: more
+marks, touches, asks, quiet gaps, lost tasks or sessions, restarts or hygiene failures, or less passed, hidden passed,
+merged or untouched. Wall time, quiet hours and cost are only reported. A case the baseline lacks, and other versions,
+models or configuration, are noted.
 
 ## PR comments with no live session
 

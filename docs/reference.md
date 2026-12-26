@@ -1001,6 +1001,20 @@ Eval homes, where the evaluation suite runs the real lifecycle over projects of 
 
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
+### `headwork eval run`
+
+Play the checkout's cases through the real lifecycle in fresh eval homes and score them; exit 1 on a failed run or a regression against `--baseline` (`docs/operations.md`, "Eval runner")
+
+- `--cases`: Only these cases of `evals/cases/`, comma-separated; all of them when absent
+- `--binary`: The headwork under test; this program when absent
+- `--fake-claude`: The fake claude; `fake-claude` beside this program when absent
+- `--tier` (fake|live): Which claude plays the sessions; `live` is not built
+- `-k`: Runs of each case
+- `--baseline`: Compare with the baseline in this file
+- `--save-baseline`: Write these runs as a baseline to this file
+- `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
 ### `headwork eval init`
 
 Make the eval home `<checkout>/target/headwork-eval/<name>`: a config with no projects and an empty store; print the home and its terminal session
