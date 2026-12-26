@@ -1061,6 +1061,33 @@ impl Store {
         error: &str,
         actor: Actor,
     ) -> Result<(), StoreError> {
+        self.record_refusal(task, error, None, actor)
+    }
+
+    /// [`Self::record_removal_failure`] for an attempt that started at `started`, in seconds since 1970: the time stored
+    /// is that one, so whatever changed while the attempt ran counts as changed since it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn record_removal_failure_since(
+        &mut self,
+        task: TaskId,
+        error: &str,
+        started: u64,
+        actor: Actor,
+    ) -> Result<(), StoreError> {
+        let started = i64::try_from(started).unwrap_or(i64::MAX);
+        self.record_refusal(task, error, Some(started), actor)
+    }
+
+    fn record_refusal(
+        &mut self,
+        task: TaskId,
+        error: &str,
+        at: Option<i64>,
+        actor: Actor,
+    ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         insert_event(
             &tx,
@@ -1073,10 +1100,10 @@ impl Store {
         tx.execute(
             &format!(
                 "UPDATE worktrees SET removal_failures = removal_failures + 1,
-                   removal_last_at = CAST(strftime('%s', 'now') AS INTEGER), removal_last_error = ?2
+                   removal_last_at = COALESCE(?3, CAST(strftime('%s', 'now') AS INTEGER)), removal_last_error = ?2
                  WHERE id = {NEWEST_WORKTREE}"
             ),
-            params![task.0, error],
+            params![task.0, error, at],
         )?;
         tx.commit()?;
         Ok(())

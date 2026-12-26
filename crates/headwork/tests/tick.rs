@@ -2261,6 +2261,16 @@ fn a_forgotten_folder_with_files_is_kept_and_the_task_closes() {
     assert_eq!(count(&w, "worktree-kept"), 1, "one finding");
 }
 
+#[test]
+fn an_old_refusal_does_not_hold_back_a_dead_link() {
+    let mut w = world();
+    let (task, dir) = forgotten_folder(&mut w, &[(".git", "gitdir: ../nowhere\n")]);
+    seed_lasting_failures(&mut w, &task);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Closed, "closed");
+    assert!(!dir.exists(), "deleted");
+}
+
 #[cfg(windows)]
 mod half_removed {
     use std::os::windows::fs::OpenOptionsExt;
@@ -2277,8 +2287,10 @@ mod half_removed {
             (".gitignore", "o.bin\n"),
             ("a.txt", "a"),
             ("m.txt", "m"),
+            ("src/lib.rs", "lib"),
             ("z.txt", "z"),
         ] {
+            std::fs::create_dir_all(main.join(name).parent().unwrap()).unwrap();
             std::fs::write(main.join(name), text).unwrap();
         }
         git(&main, &["add", "."]);
@@ -2286,15 +2298,30 @@ mod half_removed {
         let task = closing_with(&mut w, "sand", FAKE_PID_BASE);
         let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
         std::fs::write(dir.join("o.bin"), "built").unwrap();
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            std::fs::File::options()
-                .write(true)
-                .open(entry.unwrap().path())
-                .unwrap()
-                .set_modified(SystemTime::now() - Duration::from_secs(3600))
-                .unwrap();
+        for name in [
+            ".git",
+            ".gitignore",
+            "a.txt",
+            "m.txt",
+            "src/lib.rs",
+            "z.txt",
+            "o.bin",
+        ] {
+            set_modified(
+                &dir.join(name),
+                SystemTime::now() - Duration::from_secs(3600),
+            );
         }
         (w, task, dir)
+    }
+
+    fn set_modified(file: &Path, at: SystemTime) {
+        std::fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
     }
 
     fn tick_while_holding(w: &mut World, task: &Task, held: &Path) {
@@ -2351,21 +2378,60 @@ mod half_removed {
         a_held_file_only_delays_the_close("o.bin");
     }
 
+    fn assert_saved_work_is_kept(w: &mut World, task: &Task, saved: &Path) {
+        run_tick(w);
+        assert_eq!(state(w, task), TaskState::Closed, "closed");
+        assert_eq!(
+            std::fs::read_to_string(saved).unwrap(),
+            "saved since",
+            "not deleted"
+        );
+        assert_eq!(worktree_state(w, task), "kept", "kept");
+    }
+
     #[test]
-    fn a_file_changed_after_the_failed_try_is_not_deleted() {
+    fn a_file_changed_in_a_subfolder_after_the_failed_try_is_not_deleted() {
+        let (mut w, task, dir) = closing_with_files();
+        tick_while_holding(&mut w, &task, &dir.join("m.txt"));
+        end_the_backoff(&w);
+        let saved = dir.join("src/lib.rs");
+        std::fs::write(&saved, "saved since").unwrap();
+        assert_saved_work_is_kept(&mut w, &task, &saved);
+    }
+
+    #[test]
+    fn a_file_saved_while_the_failed_try_ran_is_not_deleted() {
         let (mut w, task, dir) = closing_with_files();
         let held = dir.join("m.txt");
         tick_while_holding(&mut w, &task, &held);
         end_the_backoff(&w);
+        let last_try = w.store.removal_attempts(task.id).unwrap().last_at.unwrap();
         std::fs::write(&held, "saved since").unwrap();
+        set_modified(
+            &held,
+            SystemTime::UNIX_EPOCH + Duration::from_millis(last_try * 1000 + 500),
+        );
+        assert_saved_work_is_kept(&mut w, &task, &held);
+    }
+
+    #[test]
+    fn a_held_dead_link_backs_off() {
+        let mut w = world();
+        let (task, dir) = forgotten_folder(&mut w, &[(".git", "gitdir: ../nowhere\n")]);
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ)
+            .open(dir.join(".git"))
+            .unwrap();
+        run_tick(&mut w);
+        run_tick(&mut w);
+        drop(handle);
+        assert_eq!(count(&w, "worktree-refused"), 1, "no second try at once");
+        assert_eq!(state(&w, &task), TaskState::Closing, "still closing");
+        end_the_backoff(&w);
         run_tick(&mut w);
         assert_eq!(state(&w, &task), TaskState::Closed, "closed");
-        assert_eq!(
-            std::fs::read_to_string(&held).unwrap(),
-            "saved since",
-            "not deleted"
-        );
-        assert_eq!(worktree_state(&w, &task), "kept", "kept");
+        assert!(!dir.exists(), "deleted");
     }
 }
 

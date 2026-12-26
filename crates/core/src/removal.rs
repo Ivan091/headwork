@@ -103,10 +103,10 @@ pub fn classify(error: &str) -> RemovalFailure {
 }
 
 /// Decides whether a removal that failed `failures` times, the last `since_last_s` seconds ago, is tried now. A
-/// failure that is not `transient`, one that does not back off, asks at once.
+/// failure that does not back off (`backs_off`) asks at once.
 #[must_use]
-pub const fn decide(failures: u32, since_last_s: u64, transient: bool) -> RemovalDecision {
-    if failures >= ASK_AFTER_FAILURES || (failures > 0 && !transient) {
+pub const fn decide(failures: u32, since_last_s: u64, backs_off: bool) -> RemovalDecision {
+    if failures >= ASK_AFTER_FAILURES || (failures > 0 && !backs_off) {
         return RemovalDecision::Ask;
     }
     let wait = backoff_s(failures);

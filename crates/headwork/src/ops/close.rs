@@ -1404,6 +1404,7 @@ pub(super) fn remove_worktree(
         }
         return Ok(end);
     }
+    let started = seconds_since_1970();
     let result = if mode == RemovalMode::Delete || task.kind == REVIEW_KIND {
         worktrees.remove_forced(command, &vars)
     } else {
@@ -1422,7 +1423,7 @@ pub(super) fn remove_worktree(
     let not_a_worktree = classify(&error) == RemovalFailure::NotAWorktree;
     if not_a_worktree || !worktrees.is_registered(Path::new(&worktree.path))? {
         let end = if !not_a_worktree && matches!(command, WorktreeCommand::Builtin) {
-            finish_removal(store, env, id, &worktree.path)?
+            finish_removal(store, env, id, &worktree.path, started)?
         } else {
             remove_stray_folder(store, env, id, &worktree.path)?
         };
@@ -1493,16 +1494,16 @@ pub(super) fn removal_status(store: &Store, id: TaskId) -> Result<Option<Removal
     let attempts = store.removal_attempts(id)?;
     let decision = if worktree.state != "present"
         || !Path::new(&worktree.path).exists()
-        || counts_as_empty(Path::new(&worktree.path))
+        || is_empty_folder(Path::new(&worktree.path))
+        || (holds_only_a_dead_link(Path::new(&worktree.path)) && !backs_off(&attempts))
         || attempts.failures == 0
     {
         RemovalDecision::Try
     } else {
-        let error = attempts.last_error.as_deref().unwrap_or_default();
         decide(
             attempts.failures,
             attempts.since_last_s.unwrap_or(u64::MAX),
-            classify(error).backs_off(),
+            backs_off(&attempts),
         )
     };
     Ok(Some(RemovalStatus {
@@ -1510,6 +1511,16 @@ pub(super) fn removal_status(store: &Store, id: TaskId) -> Result<Option<Removal
         attempts,
         decision,
     }))
+}
+
+fn backs_off(attempts: &RemovalAttempts) -> bool {
+    classify(attempts.last_error.as_deref().unwrap_or_default()).backs_off()
+}
+
+fn seconds_since_1970() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 /// Ends a task's folder that git no longer counts as a worktree: an empty one is deleted and recorded `removed`, one
@@ -1559,21 +1570,29 @@ fn leave_to_the_user(
     Ok(WorktreeEnd::Present)
 }
 
-/// Deletes what `git worktree remove` left when it stopped halfway: git had already found nothing to lose.
-fn finish_removal(store: &mut Store, env: &Env<'_>, id: TaskId, path: &str) -> Result<WorktreeEnd> {
+/// Deletes what `git worktree remove` left when it stopped halfway: git had approved the removal, after its own check
+/// or because it was forced. A failure is recorded at `started`, when this attempt began.
+fn finish_removal(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: TaskId,
+    path: &str,
+    started: u64,
+) -> Result<WorktreeEnd> {
     match retried(|| std::fs::remove_dir_all(path)) {
         Ok(()) => {
             store.set_worktree_state(id, "removed", env.actor)?;
             Ok(WorktreeEnd::Removed)
         }
         Err(error) => {
-            refuse_removal(store, env, id, &format!("{HALF_REMOVED}: {path}: {error}"))?;
+            let error = format!("{HALF_REMOVED}: {path}: {error}");
+            store.record_removal_failure_since(id, &error, started, env.actor)?;
             Ok(WorktreeEnd::Present)
         }
     }
 }
 
-/// [`finish_removal`] on a later try, only while no file left has changed since the last one, at `last_at`.
+/// [`finish_removal`] on a later try, only while no file left has changed since the last one began, at `last_at`.
 fn resume_removal(
     store: &mut Store,
     env: &Env<'_>,
@@ -1581,13 +1600,14 @@ fn resume_removal(
     path: &str,
     last_at: Option<u64>,
 ) -> Result<WorktreeEnd> {
+    let started = seconds_since_1970();
     let untouched = last_at.is_some_and(|at| {
-        let end_of_that_second = SystemTime::UNIX_EPOCH + Duration::from_secs(at.saturating_add(1));
+        let last_try = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
         newest_file(Path::new(path))
-            .is_ok_and(|newest| newest.is_none_or(|changed| changed <= end_of_that_second))
+            .is_ok_and(|newest| newest.is_none_or(|changed| changed <= last_try))
     });
     if untouched {
-        finish_removal(store, env, id, path)
+        finish_removal(store, env, id, path, started)
     } else {
         leave_to_the_user(store, env, id, path)
     }

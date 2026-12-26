@@ -87,7 +87,8 @@ a finding; an ask an older build left is still carried out when answered;
 its transition (`docs/decisions/2026-11-25-worktree-removal-backoff.md`).
 When the built-in `git worktree remove` stops halfway (a held file) and git no longer lists the worktree, headwork deletes
 the rest of the folder, never following links; what it cannot delete yet backs off like a transient failure, and a later try
-deletes only while no file left has changed since the last one. A project's own remove script is left as it is. A folder
+deletes only while no file left has changed since the last one began. What a project's own remove script leaves is never
+deleted this way (helper worktrees and the fallback after a failed script have no such step either). A folder
 git does not list that holds files is never deleted otherwise: it is kept and the close finishes. One holding only a `.git`
 file whose `gitdir:` target is gone counts as empty (`docs/decisions/2026-12-26-half-removed-worktrees.md`).
 The `ask-push` rule counts a `PushNotification` recorded at `PreToolUse` (event `tool-pre`) only for a short grace
