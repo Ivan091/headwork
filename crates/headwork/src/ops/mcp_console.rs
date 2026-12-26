@@ -72,6 +72,15 @@ pub const CONSOLE_TOOL_NAMES: &[&str] = &[
 const KEEP_ARG: &str = "Start the task as a standing session: it stays open until the user releases it. Only on the user's own \
     words (\"long\", \"standing\", \"keep it open\"); refused with `close` silent.";
 
+const LOOP_ARG: &str = "Start the task as an improvement loop towards this goal (implies `keep`). Only on the user's own words.";
+
+const LOOP_EDIT_ARG: &str = "The goal of an improvement loop (implies `keep`; replaces the cycle limit and metric too); `off` ends \
+    the loop and its `keep`. It reaches the item's next task, not a running one. Only on the user's own words.";
+
+const LOOP_MAX_ARG: &str = "With `loop`: the most cycles it runs; no limit when absent.";
+
+const LOOP_METRIC_ARG: &str = "With `loop`: a command that prints one number, lower is better.";
+
 fn id_schema(what: &str) -> Value {
     json!({ "type": "integer", "description": what })
 }
@@ -188,6 +197,9 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
                     "migration": { "type": "boolean" },
                     "scene": { "type": "string" },
                     "keep": { "type": "boolean", "description": KEEP_ARG },
+                    "loop": { "type": "string", "description": LOOP_ARG },
+                    "loop_max_cycles": { "type": "integer", "minimum": 1, "description": LOOP_MAX_ARG },
+                    "loop_metric": { "type": "string", "description": LOOP_METRIC_ARG },
                 }),
                 &["project", "text"],
             )
@@ -220,6 +232,9 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
                     "migration": { "type": "boolean" },
                     "scene": { "type": "string" },
                     "keep": { "type": "boolean", "description": KEEP_ARG },
+                    "loop": { "type": "string", "description": LOOP_EDIT_ARG },
+                    "loop_max_cycles": { "type": "integer", "minimum": 1, "description": LOOP_MAX_ARG },
+                    "loop_metric": { "type": "string", "description": LOOP_METRIC_ARG },
                 }),
                 &["id"],
             )

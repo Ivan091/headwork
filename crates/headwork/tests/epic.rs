@@ -4902,3 +4902,56 @@ fn a_report_file_holding_this_items_plan_is_not_stored_as_its_report() {
     assert!(!stored_a_report(&mut w, &name));
     assert_eq!(reports(&w, item), 0);
 }
+
+#[test]
+fn an_explorer_and_an_analyzer_cannot_set_or_end_a_loop() {
+    let mut w = world();
+    let (_, explorer) = w.spin_up("Loopless plan");
+    w.worker_ok(
+        &explorer,
+        "plan_add",
+        &json!({ "text": "Child", "brief": "Goal: child" }),
+    );
+    let child = w.last_item();
+    let (plain, analyzer) = w.analyze_plain("Loopless item");
+    let refused = "only the user or the console sets or ends an improvement loop";
+    for (task, tool, args) in [
+        (
+            &explorer,
+            "backlog_add",
+            json!({ "project": "demo", "text": "Sneaky", "loop": "forever" }),
+        ),
+        (
+            &explorer,
+            "plan_add",
+            json!({ "text": "Loop", "brief": "Goal: loop", "loop": "forever" }),
+        ),
+        (
+            &explorer,
+            "plan_edit",
+            json!({ "id": child, "loop": "forever" }),
+        ),
+        (
+            &explorer,
+            "plan_edit",
+            json!({ "id": child, "loop": "off" }),
+        ),
+        (
+            &analyzer,
+            "analysis_brief",
+            json!({ "brief": "Goal: loop", "loop": "forever" }),
+        ),
+        (
+            &analyzer,
+            "analysis_brief",
+            json!({ "brief": "Goal: loop", "loop": "off" }),
+        ),
+    ] {
+        let (is_error, text) = w.worker(task, tool, &args);
+        assert!(is_error && text.contains(refused), "{tool} {args}: {text}");
+    }
+    assert_eq!(w.last_item(), plain, "no child added");
+    for id in [child, plain] {
+        assert!(w.store.backlog_plan(id).unwrap().loop_spec.is_none());
+    }
+}

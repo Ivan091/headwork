@@ -115,6 +115,23 @@ pub fn check_may_keep(actor: Actor) -> Result<()> {
     Ok(())
 }
 
+/// The refusal of an improvement loop set or ended by an actor that is not the user.
+pub const LOOP_NOT_USER: &str = "keep-not-user: only the user or the console sets or ends an improvement loop (`--loop` on \
+     `headwork backlog add|edit` in the user's terminal, or `loop` through the console or the desk after the user's go); \
+     a worker, lead, part, explorer or analyzer never does, so a loop never starts another loop";
+
+/// As [`check_may_keep`], for setting or ending an improvement loop.
+///
+/// # Errors
+///
+/// A guard refusal naming the rule `keep-not-user`.
+pub fn check_may_loop(actor: Actor) -> Result<()> {
+    if KeepVia::of_actor(actor).is_none() {
+        return Err(Refusal::guard(LOOP_NOT_USER).into());
+    }
+    Ok(())
+}
+
 /// Why `task` cannot become a standing session: it is over, it closes `silent`, or it is a part or a review task;
 /// `None` when it can, a standing session included.
 #[must_use]

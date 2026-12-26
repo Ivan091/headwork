@@ -13,7 +13,8 @@
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_core::backlog::{
     BacklogActor, BacklogItem, BacklogOwner, BacklogStatus, DepNeeds, ItemKind, ItemStatus,
-    LinkedTask, MoveVia, Target, TaskHolds, child_refusal, holds_writes_line, plan_file_name,
+    LinkedTask, LoopChange, LoopSpecError, MoveVia, Target, TaskHolds, child_refusal,
+    holds_writes_line, plan_file_name,
 };
 use headwork_core::user_go::{self, GoFacts, GoRefusal};
 use headwork_core::{Model, PermissionMode, ProjectName, Slug, TaskRequest};
@@ -24,6 +25,7 @@ use super::backlog::{
     AddRequest, Change, LinkedSpawn, add_item_for, changed, edit_for, spawn_linked,
 };
 use super::explore::is_explorer;
+use super::refusal::Refusal;
 use super::spawn::{Explored, SpawnRequest};
 use super::{Env, slashed};
 
@@ -443,6 +445,8 @@ pub struct PlanFields {
     pub migration: Option<bool>,
     /// The me-sim scene the task works on.
     pub scene: Option<String>,
+    /// The improvement loop, which only the user and the console set: an explorer's or analyzer's is refused.
+    pub loop_change: LoopChange,
 }
 
 impl PlanFields {
@@ -504,7 +508,7 @@ impl PlanFields {
             .map(|scene| headwork_core::backlog::check_scene(scene).map(str::to_owned))
             .transpose()?;
         Ok(ItemPlan {
-            loop_spec: None,
+            loop_spec: self.loop_change.spec().cloned().map(Box::new),
             brief,
             task_kind,
             model,
@@ -594,6 +598,9 @@ pub fn add(
         .project
         .clone()
         .unwrap_or_else(|| epic.draft.project.clone());
+    if request.plan.loop_change == LoopChange::Off {
+        return Err(Refusal::bad_input(LoopSpecError::OffOnAdd.to_string()).into());
+    }
     let mut plan = request.plan.checked()?;
     plan.task_kind = plan
         .task_kind
@@ -687,6 +694,7 @@ pub fn edit(
     let edit = BacklogEdit {
         text,
         plan,
+        loop_off: fields.loop_change == LoopChange::Off,
         ..BacklogEdit::default()
     };
     edit_for(store, env, id, &edit, Some(explorer.task.id))

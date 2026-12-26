@@ -538,6 +538,9 @@ Add an item, last
 - `--epic`: Add an epic, which groups items one level deep, instead of an item
 - `--parent`: Add the item as a child of this epic (its id)
 - `--keep`: Plan the item's task as a standing session: it stays open until you release it (`close`, or `release` typed in its tab). Only the user's own flag
+- `--loop`: Make the item's task an improvement loop towards this goal, a standing session (`keep`); on an edit `off` ends the loop and its `keep`. Only the user's own flag
+- `--loop-max-cycles`: The most cycles the loop runs; no limit when absent
+- `--loop-metric`: The command that prints the number the loop lowers
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
@@ -683,6 +686,9 @@ Change an item
 - `--migration` (on|off): Whether the task adds a store migration (`on`), so a second such task of the project waits; `off` clears it
 - `--scene`: The me-sim scene the task works on, so a second task on the same scene waits; an empty value clears it
 - `--keep` (on|off): Whether the item's task starts as a standing session (`on`); `off` clears it. Only the user's own flag
+- `--loop`: Make the item's task an improvement loop towards this goal, a standing session (`keep`); on an edit `off` ends the loop and its `keep`. Only the user's own flag
+- `--loop-max-cycles`: The most cycles the loop runs; no limit when absent
+- `--loop-metric`: The command that prints the number the loop lowers
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 

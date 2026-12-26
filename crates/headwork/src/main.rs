@@ -7,6 +7,7 @@ mod render;
 mod sandboxed;
 
 use headwork_adapters::spawn::Logged;
+use headwork_core::backlog::LoopChange;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -971,6 +972,31 @@ struct BacklogArgs {
     list: BacklogListArgs,
 }
 
+/// The improvement loop `backlog add` and `backlog edit` name.
+#[derive(Debug, Clone, clap::Args)]
+struct LoopArgs {
+    /// Make the item's task an improvement loop towards this goal, a standing session (`keep`); on an edit `off` ends the
+    /// loop and its `keep`. Only the user's own flag.
+    #[arg(long = "loop", value_name = "GOAL")]
+    goal: Option<String>,
+    /// The most cycles the loop runs; no limit when absent.
+    #[arg(long = "loop-max-cycles", value_name = "N", requires = "goal")]
+    max_cycles: Option<u32>,
+    /// The command that prints the number the loop lowers.
+    #[arg(long = "loop-metric", value_name = "COMMAND", requires = "goal")]
+    metric: Option<String>,
+}
+
+impl LoopArgs {
+    fn change(&self) -> Result<LoopChange> {
+        Ok(LoopChange::from_fields(
+            self.goal.as_deref(),
+            self.max_cycles,
+            self.metric.as_deref(),
+        )?)
+    }
+}
+
 /// What `backlog list` shows.
 #[derive(Debug, Clone, clap::Args)]
 struct BacklogListArgs {
@@ -1111,6 +1137,8 @@ enum BacklogAction {
         /// tab). Only the user's own flag.
         #[arg(long)]
         keep: bool,
+        #[command(flatten)]
+        loop_args: LoopArgs,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -1346,6 +1374,8 @@ enum BacklogAction {
         /// Whether the item's task starts as a standing session (`on`); `off` clears it. Only the user's own flag.
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
         keep: Option<String>,
+        #[command(flatten)]
+        loop_args: LoopArgs,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -3297,8 +3327,10 @@ fn backlog_change_command(
             epic,
             parent,
             keep,
+            loop_args,
             json,
         } => {
+            let loop_spec = loop_args.change()?.for_new_item()?.map(Box::new);
             let brief = match brief_file {
                 Some(path) => Some(
                     std::fs::read_to_string(&path)
@@ -3323,6 +3355,7 @@ fn backlog_change_command(
                     plan: headwork_store::ItemPlan {
                         brief,
                         keep: keep.then_some(true),
+                        loop_spec,
                         ..headwork_store::ItemPlan::default()
                     },
                 },
@@ -3394,9 +3427,12 @@ fn backlog_change_command(
             migration,
             scene,
             keep,
+            loop_args,
             json,
         } => {
+            let loop_change = loop_args.change()?;
             let plan = headwork_store::ItemPlan {
+                loop_spec: loop_change.spec().cloned().map(Box::new),
                 migration: migration.map(|word| word == "on"),
                 scene,
                 keep: keep.map(|word| word == "on"),
@@ -3418,6 +3454,7 @@ fn backlog_change_command(
                 append,
                 added: None,
                 plan,
+                loop_off: loop_change == LoopChange::Off,
                 go: go.map(|word| word == "on"),
                 parent: if no_parent {
                     Some(None)

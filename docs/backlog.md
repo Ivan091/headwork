@@ -45,7 +45,7 @@ is the shareable view. Section numbers below are unchanged.
 
 ```bash
 headwork backlog [list] [--project P] [--owner user|agent] [--status open|backlog|in_progress|blocked|done|cancelled|all] [--epic ID] [--go] [--json]
-headwork backlog add <project> <text> [--title T] [--section S] [--owner user|agent] [--not-before D] [--due D] [--note N]... [--keep]
+headwork backlog add <project> <text> [--title T] [--section S] [--owner user|agent] [--not-before D] [--due D] [--note N]... [--keep] [--loop GOAL [--loop-max-cycles N] [--loop-metric CMD]]
 headwork backlog analyze <id>... [--note N]   # spawn an analyzer per item (section 15)
 headwork backlog later <id>          # an item in Review back to the backlog (section 15)
 headwork backlog start <id> [--keep] # an analyzed item: spawn its task from the plan, or run an epic (section 15)
@@ -56,7 +56,7 @@ headwork backlog done <id> [--note N]
 headwork backlog reopen <id>
 headwork backlog retry <id>          # respawn an item that is blocked task_lost or partial, or stranded (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
-headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--migration on|off] [--scene ID] [--keep on|off]   # the --model to --effort plan fields: the flag table fills those never set
+headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--migration on|off] [--scene ID] [--keep on|off] [--loop GOAL|off [--loop-max-cycles N] [--loop-metric CMD]]   # the --model to --effort plan fields: the flag table fills those never set
 ```
 
 A list line is `#<id> [<project>/<section>] <text> (owner, status, dates, task <name>, <state>)`; the status is left out
