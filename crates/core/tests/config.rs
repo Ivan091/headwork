@@ -5,8 +5,9 @@
 use std::path::Path;
 
 use headwork_core::config::{
-    ConfigError, Delivery, ParkPolicy, PlannedStart, PushMode, TaskVars, TemplateProblem,
-    TitleFacts, WorktreeCommand, ZellijSessions, check_template, expand_home, own_surface,
+    ConfigError, Delivery, HostChoice, ParkPolicy, PlannedStart, PushMode, TaskVars,
+    TemplateProblem, TitleFacts, WorktreeCommand, ZellijSessions, check_template, expand_home,
+    own_surface,
 };
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::MergePolicy;
@@ -58,7 +59,11 @@ fn zellij_tells_the_surface_a_program_runs_in_through_its_variables() {
 }
 
 #[test]
-fn the_host_key_is_retired_whatever_it_names() {
+fn the_host_key_reads_only_process() {
+    let text = "[machine]\nhost = \"process\"\n";
+    let config = Config::parse(text, "process").unwrap();
+    assert_eq!(config.machine.host, Some(HostChoice::Process), "kept");
+    assert!(Config::retired_keys(text).is_empty(), "no warning");
     for host in ["wmux", "cmux", "zellij"] {
         let text = format!("[machine]\nhost = \"{host}\"\n");
         Config::parse(&text, "retired").unwrap();

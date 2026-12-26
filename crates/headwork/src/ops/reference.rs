@@ -120,6 +120,7 @@ const ABSENT_DEFAULTS: &[(&str, &str)] = &[
         "machine.host_bin",
         "none (detected: the host's program on `PATH` or in its install folder)",
     ),
+    ("machine.host", "none (Zellij)"),
     ("machine.push_outbox", "none (no outbox is read)"),
     ("machine.backup_dir", "none (detected: `<home>/backups`)"),
     ("machine.name", "none (`migrate apply --machine` gives it)"),

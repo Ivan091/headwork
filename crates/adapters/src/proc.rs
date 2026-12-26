@@ -244,7 +244,21 @@ pub fn spawn_detached_to(
     stdout: std::process::Stdio,
     stderr: std::process::Stdio,
 ) -> Result<(u32, Option<String>), ProcError> {
-    let started = imp::spawn_detached(command, stdout, stderr)?;
+    spawn_detached_with(command, std::process::Stdio::null(), stdout, stderr)
+}
+
+/// Like [`spawn_detached_to`], with the program reading `stdin`, such as a file.
+///
+/// # Errors
+///
+/// Returns [`ProcError::Spawn`] when the program does not start.
+pub fn spawn_detached_with(
+    command: &mut Command,
+    stdin: std::process::Stdio,
+    stdout: std::process::Stdio,
+    stderr: std::process::Stdio,
+) -> Result<(u32, Option<String>), ProcError> {
+    let started = imp::spawn_detached(command, stdin, stdout, stderr)?;
     crate::test_guard::record_spawn(started.0);
     Ok(started)
 }
@@ -648,15 +662,13 @@ mod imp {
 
     pub(super) fn spawn_detached(
         command: &mut Command,
+        stdin: std::process::Stdio,
         stdout: std::process::Stdio,
         stderr: std::process::Stdio,
     ) -> Result<(u32, Option<String>), ProcError> {
         use std::os::windows::process::CommandExt;
         let program = command.get_program().to_string_lossy().into_owned();
-        command
-            .stdin(std::process::Stdio::null())
-            .stdout(stdout)
-            .stderr(stderr);
+        command.stdin(stdin).stdout(stdout).stderr(stderr);
         command.creation_flags(
             CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
         );
@@ -807,12 +819,13 @@ mod imp {
 
     pub(super) fn spawn_detached(
         command: &mut Command,
+        stdin: std::process::Stdio,
         stdout: std::process::Stdio,
         stderr: std::process::Stdio,
     ) -> Result<(u32, Option<String>), ProcError> {
         let program = command.get_program().to_string_lossy().into_owned();
         command
-            .stdin(std::process::Stdio::null())
+            .stdin(stdin)
             .stdout(stdout)
             .stderr(stderr)
             .process_group(0);

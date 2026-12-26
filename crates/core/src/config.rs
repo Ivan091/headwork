@@ -372,6 +372,14 @@ pub struct Config {
     pub projects: BTreeMap<ProjectName, ProjectConfig>,
 }
 
+/// A terminal host named in `[machine] host`: only the test double can be named, Zellij is what an absent key means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HostChoice {
+    /// Every pane is a child process of its own, for test scratch and eval homes.
+    Process,
+}
+
 /// `[machine]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -386,6 +394,10 @@ pub struct MachineConfig {
     /// The terminal host's command line program; found on `PATH` or in its default install folder when absent.
     #[serde(default)]
     pub host_bin: Option<String>,
+    /// `process` runs every pane as a child process instead of in Zellij, a test double that only a test scratch or eval
+    /// home may name. Any other value is retired and ignored.
+    #[serde(default)]
+    pub host: Option<HostChoice>,
     /// With the Zellij host: `task` gives each workspace a session of its own; `project` puts a project's tasks in one
     /// session, one tab each; `one` puts every project's tasks, the desk and the consoles in one session.
     #[serde(default)]
@@ -413,6 +425,7 @@ impl Default for MachineConfig {
             push: default_push(),
             shell: None,
             host_bin: None,
+            host: None,
             zellij_sessions: ZellijSessions::default(),
             zellij_sidebar: false,
             push_outbox: None,
@@ -1120,7 +1133,20 @@ pub fn strip_entries(table: &mut toml::Table, entries: &[RetiredKey]) -> Vec<Ret
         .collect()
 }
 
+/// Whether `entry` retires `machine.host` and the table names the one value of it that is read.
+fn names_process_host(table: &toml::Table, entry: &RetiredKey) -> bool {
+    entry.path == "machine.host"
+        && table
+            .get("machine")
+            .and_then(|machine| machine.get("host"))
+            .and_then(toml::Value::as_str)
+            == Some("process")
+}
+
 fn strip_entry(table: &mut toml::Table, entry: &RetiredKey) -> Vec<RetiredHit> {
+    if names_process_host(table, entry) {
+        return Vec::new();
+    }
     let segments: Vec<&str> = entry.path.split('.').collect();
     let mut hits = Vec::new();
     strip_at(table, &segments, &mut Vec::new(), entry, &mut hits);

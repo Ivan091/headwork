@@ -1,8 +1,10 @@
 //! The terminal host (design section 4.1): workspaces, panes, screens, keys, blocked states and notifications.
 //!
-//! [`TerminalHost`] is all the rest of headwork sees. [`zellij::Zellij`] drives Zellij; [`fake::FakeHost`] records calls for tests.
+//! [`TerminalHost`] is all the rest of headwork sees. [`zellij::Zellij`] drives Zellij; for tests, [`fake::FakeHost`] records
+//! calls and [`process::ProcessHost`] runs each pane as a child process.
 
 pub mod fake;
+pub mod process;
 pub mod zellij;
 
 use std::fmt;
