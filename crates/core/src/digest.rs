@@ -22,6 +22,9 @@ pub const DECIDED_HEADER: &str = "Decided for you";
 /// The start of the line that counts what headwork put right by itself.
 pub const SOLVED_HEADER: &str = "Solved by headwork in the last day";
 
+/// The heading over the improvement loops' day.
+pub const LOOPS_HEADER: &str = "Loops in the last day";
+
 /// The most decisions the digest lists; the rest are counted.
 pub const MAX_DECIDED: usize = 4;
 
@@ -235,6 +238,35 @@ pub struct UnreadFact {
     pub age_s: u64,
 }
 
+/// What one improvement loop did in the last day.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopFact {
+    /// The item of the loop.
+    pub item: i64,
+    /// Its project.
+    pub project: String,
+    /// The item's title.
+    pub title: String,
+    /// The cycles that started or ended in the day.
+    pub cycles: u64,
+    /// Those whose change merged.
+    pub merged: u64,
+    /// Those that failed or were given up.
+    pub failed: u64,
+}
+
+fn loop_line(fact: &LoopFact) -> String {
+    format!(
+        "loop #{} {}: {}: cycles {}, merged {}, failed {}",
+        fact.item,
+        fact.project,
+        shorten(&fact.title, TEXT_LIMIT),
+        fact.cycles,
+        fact.merged,
+        fact.failed
+    )
+}
+
 /// A dispatch pause and what it holds back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchFact {
@@ -279,6 +311,8 @@ pub struct Facts {
     pub dispatch: Option<DispatchFact>,
     /// What headwork put right by itself in the last day, as counts with their words, such as `(3, "lost session reopened")`.
     pub solved: Vec<SolvedFact>,
+    /// What each improvement loop did in the last day.
+    pub loops: Vec<LoopFact>,
 }
 
 /// One kind of thing headwork put right by itself.
@@ -314,16 +348,19 @@ pub struct Digest {
     pub more: usize,
     /// The decisions made for the user, listed under their own heading.
     pub decided: Vec<String>,
+    /// One line per improvement loop that had a cycle in the last day, under their own heading.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub loops: Vec<String>,
     /// What headwork put right by itself, as one line; it never makes a digest by itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub solved: Option<String>,
 }
 
 impl Digest {
-    /// Whether nothing waits on the user.
+    /// Whether there is nothing to tell the user.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.lines.is_empty() && self.decided.is_empty()
+        self.lines.is_empty() && self.decided.is_empty() && self.loops.is_empty()
     }
 
     /// The digest as text: the header and a bullet per line; empty when there is nothing.
@@ -345,6 +382,12 @@ impl Digest {
         if !self.decided.is_empty() {
             let _ = writeln!(text, "{DECIDED_HEADER}");
             for line in &self.decided {
+                let _ = writeln!(text, "- {line}");
+            }
+        }
+        if !self.loops.is_empty() {
+            let _ = writeln!(text, "{LOOPS_HEADER}");
+            for line in &self.loops {
                 let _ = writeln!(text, "- {line}");
             }
         }
@@ -646,6 +689,7 @@ pub fn build(facts: &Facts) -> Digest {
     let mut digest = trim(lines, 0);
     let decided = decided_lines(&facts.decided);
     digest.solved = solved_line(&facts.solved);
+    digest.loops = facts.loops.iter().map(loop_line).collect();
     let rest = decided.len().saturating_sub(MAX_DECIDED);
     digest.decided = decided.into_iter().take(MAX_DECIDED).collect();
     if rest > 0 {
@@ -874,7 +918,28 @@ mod tests {
             finding_hours: 3,
             dispatch: None,
             solved: Vec::new(),
+            loops: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_loop_has_one_line_under_its_own_heading_and_none_under_needs_you() {
+        let digest = build(&Facts {
+            loops: vec![LoopFact {
+                item: 871,
+                project: "headwork".to_owned(),
+                title: "Fewer spawns".to_owned(),
+                cycles: 3,
+                merged: 2,
+                failed: 1,
+            }],
+            ..facts()
+        });
+        assert!(digest.lines.is_empty(), "nothing waits on the user");
+        assert_eq!(
+            digest.render(),
+            "Loops in the last day\n- loop #871 headwork: Fewer spawns: cycles 3, merged 2, failed 1\n"
+        );
     }
 
     #[test]

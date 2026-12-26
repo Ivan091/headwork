@@ -52,6 +52,25 @@ impl MergedItem {
     }
 }
 
+/// An ended cycle of an improvement loop, with the project of its item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedCycle {
+    /// The item's project.
+    pub project: String,
+    /// The item of the loop.
+    pub item: i64,
+    /// The Monday of the ISO week it ended in.
+    pub week: String,
+    /// When it ended, seconds since the Unix epoch.
+    pub ended: i64,
+    /// The outcome's word.
+    pub outcome: String,
+    /// Its pull request.
+    pub pr_url: Option<String>,
+    /// Whether the user typed to its session or moved its task by hand while it ran.
+    pub touched: bool,
+}
+
 /// A lost task or a lost session: when, where, and which.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Loss {
@@ -178,6 +197,47 @@ impl Store {
                     typed_prompts: count(row.get(4)?),
                     manual: count(row.get(5)?),
                     asks: count(row.get(6)?),
+                })
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Every ended cycle of every improvement loop, oldest first. A touch is a typed prompt or a manual move, as in
+    /// [`Store::merged_items`], of the cycle's task between its start and its end.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn ended_loop_cycles(&self) -> Result<Vec<EndedCycle>, StoreError> {
+        let week = week_of("c.ended_at");
+        let sql = format!(
+            "SELECT i.project, c.item_id, {week}, CAST(strftime('%s', c.ended_at) AS INTEGER), c.outcome, c.pr_url,
+                 EXISTS (SELECT 1 FROM events e
+                         WHERE e.task_id = c.task_id AND e.at >= c.started_at AND e.at <= c.ended_at
+                           AND ((e.type = 'prompt'
+                                 AND COALESCE(json_extract(e.data, '$.cross_session'), 0) = 0
+                                 AND COALESCE(json_extract(e.data, '$.notification'), 0) = 0
+                                 AND COALESCE(json_extract(e.data, '$.neutral'), 0) = 0
+                                 AND COALESCE(json_extract(e.data, '$.pr_comment'), 0) = 0
+                                 AND e.id > (SELECT MIN(f.id) FROM events f
+                                             WHERE f.type = 'prompt' AND f.session_id = e.session_id))
+                                OR (e.type = 'transition' AND e.actor IN ({USER_ACTORS})
+                                    AND json_extract(e.data, '$.trigger') IN ({MANUAL_TRIGGERS}))))
+             FROM loop_cycles c JOIN backlog_items i ON i.id = c.item_id
+             WHERE c.ended_at IS NOT NULL ORDER BY c.ended_at, c.id"
+        );
+        Ok(self
+            .conn
+            .prepare(&sql)?
+            .query_map([], |row| {
+                Ok(EndedCycle {
+                    project: row.get(0)?,
+                    item: row.get(1)?,
+                    week: row.get(2)?,
+                    ended: row.get(3)?,
+                    outcome: row.get(4)?,
+                    pr_url: row.get(5)?,
+                    touched: row.get(6)?,
                 })
             })?
             .collect::<Result<_, _>>()?)

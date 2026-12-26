@@ -245,6 +245,7 @@ mod tests {
             waits: true,
             keep: true,
             age_s: 60,
+            loop_row: None,
         };
         let card = card(line);
         assert!(card.waits, "waits");

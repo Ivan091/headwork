@@ -1584,6 +1584,7 @@ impl Store {
                 review: self.review_summary(task.id)?,
                 asks: task_asks,
                 age_s: ages.get(&task.id.0).copied().unwrap_or(0),
+                loop_row: crate::loop_cycles::row_of(&self.conn, &task)?,
                 dead_dependency: if task.state == TaskState::Queued {
                     self.gone_dependency(&task)?
                         .map(|gone| format!("{} ({})", gone.name, gone.state.as_str()))

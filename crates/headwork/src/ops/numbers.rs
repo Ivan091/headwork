@@ -7,13 +7,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result, bail};
+use headwork_adapters::git::number_of_url;
+use headwork_adapters::notes::NoteRepo;
 use headwork_core::UsageGroup;
 use headwork_core::numbers::{
-    Day, ItemFact, ItemFigures, LARGE_SHOW_CHARS, PassFact, TickFigures, mondays,
+    CommitFact, CycleFact, Day, ItemFact, ItemFigures, LARGE_SHOW_CHARS, LoopFigures, PassFact,
+    TickFigures, loop_figures, mondays, reverted_pull_requests,
 };
 use headwork_core::stalls::stalls_of;
 use headwork_core::usage::{Estimate, OPUS_PREFIX, UsageConfig, percent};
-use headwork_store::{ByModel, Loss, RoleDelegation, Store, TaskId, ToolCounts, UsageQuery};
+use headwork_store::{
+    ByModel, LongWait, Loss, RoleDelegation, Store, TaskId, ToolCounts, UsageQuery,
+};
 use serde::Serialize;
 
 /// Where the baseline starts: the first day the numbers are read from when `--since` is not given.
@@ -67,6 +72,9 @@ pub struct ProjectWeek {
     pub long_waits: u64,
     /// Those with an ask of the task raised while they lasted.
     pub long_waits_asked: u64,
+    /// What the project's improvement loops did.
+    #[serde(flatten)]
+    pub loops: LoopFigures,
 }
 
 /// What agents did with the item and board tools in one window.
@@ -159,6 +167,63 @@ struct Cell {
     lost_sessions: u64,
     long_waits: u64,
     long_waits_asked: u64,
+    loops: LoopFigures,
+}
+
+/// The pull requests the default branch of the checkout at `main` took back since `since`; none when git cannot say.
+fn reverts_in(main: &str, since: &str) -> Option<Vec<(i64, i64)>> {
+    let checkout = NoteRepo::new(main);
+    let reference = checkout.default_ref().ok()?;
+    let commits: Vec<CommitFact> = checkout
+        .merges_and_reverts(&reference, since)
+        .ok()?
+        .into_iter()
+        .map(|(sha, at, message)| CommitFact { sha, at, message })
+        .collect();
+    Some(reverted_pull_requests(&commits))
+}
+
+/// Fills the loop figures of `cells`, reading the commits of each project that has a loop's change since `since`.
+fn count_loops(
+    store: &Store,
+    cells: &mut BTreeMap<(String, String), Cell>,
+    since: &str,
+) -> Result<()> {
+    let first_week = Day::parse(since)
+        .context("cannot read the start of the window")?
+        .text();
+    let mut by_project: BTreeMap<String, Vec<CycleFact>> = BTreeMap::new();
+    for cycle in store.ended_loop_cycles()? {
+        by_project
+            .entry(cycle.project)
+            .or_default()
+            .push(CycleFact {
+                item: cycle.item,
+                week: cycle.week,
+                ended: cycle.ended,
+                outcome: cycle.outcome.parse()?,
+                pr_number: cycle.pr_url.as_deref().and_then(number_of_url),
+                pr_url: cycle.pr_url,
+                touched: cycle.touched,
+            });
+    }
+    let mains = store.projects()?;
+    for (project, cycles) in by_project {
+        let reverts = if cycles.iter().any(|cycle| cycle.pr_number.is_some()) {
+            mains
+                .iter()
+                .find(|row| row.name.to_string() == project)
+                .and_then(|row| reverts_in(&row.main_path, since))
+        } else {
+            Some(Vec::new())
+        };
+        for (week, figures) in loop_figures(&cycles, reverts.as_deref()) {
+            if week.as_str() >= first_week.as_str() {
+                cells.entry((week, project.clone())).or_default().loops = figures;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn micros_of(prices: &UsageConfig, models: &ByModel, keep: impl Fn(&str) -> bool) -> u64 {
@@ -278,6 +343,14 @@ fn count_losses(cells: &mut BTreeMap<(String, String), Cell>, losses: &[Loss], s
     }
 }
 
+fn count_waits(cells: &mut BTreeMap<(String, String), Cell>, waits: Vec<LongWait>) {
+    for wait in waits {
+        let cell = cells.entry((wait.week, wait.project)).or_default();
+        cell.long_waits += 1;
+        cell.long_waits_asked += u64::from(wait.asked);
+    }
+}
+
 /// Counts the figures from `since` (default [`BASELINE_SINCE`]), snapped back to the Monday of its week.
 ///
 /// # Errors
@@ -327,11 +400,9 @@ pub fn report(store: &Store, prices: &UsageConfig, since: Option<&str>) -> Resul
     }
     count_losses(&mut cells, &store.lost_tasks(&from)?, false);
     count_losses(&mut cells, &store.lost_sessions(&from)?, true);
-    for wait in store.long_waits(&from, &now)? {
-        let cell = cells.entry((wait.week, wait.project)).or_default();
-        cell.long_waits += 1;
-        cell.long_waits_asked += u64::from(wait.asked);
-    }
+    count_waits(&mut cells, store.long_waits(&from, &now)?);
+
+    count_loops(store, &mut cells, &from)?;
 
     let mut passes: BTreeMap<String, Vec<PassFact>> = BTreeMap::new();
     for pass in store.tick_passes(&from)? {
@@ -358,6 +429,7 @@ pub fn report(store: &Store, prices: &UsageConfig, since: Option<&str>) -> Resul
                 lost_sessions: cell.lost_sessions,
                 long_waits: cell.long_waits,
                 long_waits_asked: cell.long_waits_asked,
+                loops: cell.loops,
             })
             .collect();
         weeks.push(Week {
@@ -437,6 +509,36 @@ fn tick_line(tick: &TickFigures) -> String {
     )
 }
 
+/// The loop figures of the projects that had a cycle or a merged change; nothing when none did.
+fn loop_table(text: &mut String, projects: &[ProjectWeek]) {
+    let mut rows = projects
+        .iter()
+        .filter(|project| project.loops.loop_cycles > 0)
+        .peekable();
+    if rows.peek().is_none() {
+        return;
+    }
+    text.push_str(
+        "| loops of | cycles | merged | untouched | failed | reverted in 30d |\n|---|---|---|---|---|---|\n",
+    );
+    for project in rows {
+        let loops = project.loops;
+        let _ = writeln!(
+            text,
+            "| {} | {} | {} | {} | {} | {} |",
+            project.project,
+            loops.loop_cycles,
+            loops.loop_merged,
+            loops.loop_untouched,
+            loops.loop_failed,
+            loops
+                .loop_reverted_30d
+                .map_or_else(|| "-".to_owned(), |count| count.to_string()),
+        );
+    }
+    text.push('\n');
+}
+
 /// One week as a Markdown section, for the terminal and for the ticket output.
 #[must_use]
 pub fn week_markdown(week: &Week) -> String {
@@ -476,6 +578,7 @@ pub fn week_markdown(week: &Week) -> String {
             );
         }
         text.push('\n');
+        loop_table(&mut text, &week.projects);
     }
     let _ = writeln!(text, "Spend: {}.\n", spend_line(&week.spend));
     let _ = writeln!(text, "Tick: {}.\n", tick_line(&week.tick));

@@ -162,6 +162,11 @@ and the timeout decisions of older builds as before (`docs/review-flows.md`, sec
 The last line, `Solved by headwork in the last day: ...`, counts the lost sessions reopened, starts tried again, merged tasks closed and
 lost jobs restarted; it never makes a digest by itself.
 
+A `Loops in the last day` heading lists one line per improvement loop with a cycle that started or ended in the last 24
+hours: `loop #N <project>: <title>: cycles C, merged M, failed F` (`digest --json` under `loops`). These lines make a
+digest by themselves. Under `Needs you` a loop appears only for what really waits on the user (the block and ask of a
+stop, its other asks and failures): its open pull requests are not listed, since it merges them itself.
+
 A pull request waits for the user when it is open in the `prs` rows, its task is `in_review`, and the task's newest
 session has ended or is marked as waiting on the user (`sessions.waiting_since`), or there is no session. The user is
 the one who can review or merge it; a session that still works on it is not waiting for anyone.

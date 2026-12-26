@@ -254,6 +254,9 @@ pub struct BoardTask {
     pub review: Option<crate::reviews::ReviewSummary>,
     /// Seconds since it was queued.
     pub age_s: u64,
+    /// Where its improvement loop stands, when it is a loop that still runs.
+    #[serde(rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub loop_row: Option<crate::loop_cycles::LoopRow>,
 }
 
 /// The whole board.

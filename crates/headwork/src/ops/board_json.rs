@@ -28,13 +28,27 @@ pub fn board_value(
         .iter()
         .filter(|entry| is_standing(entry.task.keep, entry.task.state))
         .map(|entry| {
-            json!({
+            let open = entry
+                .pr
+                .as_ref()
+                .filter(|pr| pr.state == "open")
+                .map(|pr| &pr.url);
+            let pr = entry
+                .loop_row
+                .as_ref()
+                .map_or(open, |row| row.open_pr.as_ref());
+            let mut value = json!({
                 "name": entry.task.name.to_string(),
                 "project": entry.task.name.project().to_string(),
                 "state": entry.task.state,
-                "pr": entry.pr.as_ref().filter(|pr| pr.state == "open").map(|pr| &pr.url),
+                "pr": pr,
                 "age_s": entry.age_s,
-            })
+            });
+            if let (Some(row), Some(object)) = (&entry.loop_row, value.as_object_mut()) {
+                object.insert("cycle".to_owned(), json!(row.cycle));
+                object.insert("pick".to_owned(), json!(row.pick));
+            }
+            value
         })
         .collect();
     let mut value = serde_json::to_value(&board)?;

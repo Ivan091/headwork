@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use headwork_core::FindingId;
 use headwork_core::digest::{
-    AskFact, ClosedFact, DecidedFact, FindingFact, LostFact, MergedFact, NoteFact, PrFact,
-    listed_for_standing,
+    AskFact, ClosedFact, DecidedFact, FindingFact, LoopFact, LostFact, MergedFact, NoteFact,
+    PrFact, listed_for_standing,
 };
 use headwork_core::stuck::StuckVerdict;
 use rusqlite::params;
@@ -240,6 +240,8 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT t.id, t.project || '-' || t.slug, p.url FROM prs p JOIN tasks t ON t.id = p.task_id
              WHERE p.state = 'open' AND t.state = 'in_review'
+               AND NOT EXISTS (SELECT 1 FROM tasks l WHERE l.id IN (t.id, t.parent_id) AND l.keep = 1
+                               AND l.loop_goal IS NOT NULL)
                AND COALESCE((SELECT s.state IN ('ended', 'gone') OR s.waiting_since IS NOT NULL FROM sessions s
                              WHERE s.task_id = t.id ORDER BY s.started_at DESC, s.rowid DESC LIMIT 1), 1)
              ORDER BY t.id, p.id",
@@ -264,6 +266,33 @@ impl Store {
                 .push(url);
         }
         Ok(grouped.into_values().collect())
+    }
+
+    /// What each improvement loop with a cycle that started or ended in the last day did, by item.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn digest_loops(&self) -> Result<Vec<LoopFact>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT c.item_id, i.project, COALESCE(i.title, i.text), COUNT(*),
+                 COALESCE(SUM(c.outcome IN ('merged', 'reverted')), 0),
+                 COALESCE(SUM(c.outcome IN ('failed', 'abandoned')), 0)
+             FROM loop_cycles c JOIN backlog_items i ON i.id = c.item_id
+             WHERE COALESCE(c.ended_at, c.started_at) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')
+             GROUP BY c.item_id ORDER BY c.item_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(LoopFact {
+                item: row.get(0)?,
+                project: row.get(1)?,
+                title: row.get(2)?,
+                cycles: seconds(row.get(3)?),
+                merged: seconds(row.get(4)?),
+                failed: seconds(row.get(5)?),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The disputed findings the tick settled (`review-unsettled` events) within the last `hours`, oldest first. An event

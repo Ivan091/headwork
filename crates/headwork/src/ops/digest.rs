@@ -48,6 +48,7 @@ pub fn digest(store: &Store, config: &Config) -> Result<Digest> {
         finding_hours: config.digest.finding_hours,
         dispatch: dispatch_fact(store)?,
         solved: solved_facts(store)?,
+        loops: store.digest_loops()?,
     }))
 }
 

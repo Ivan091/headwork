@@ -10,6 +10,7 @@ mod common;
 
 use std::path::Path;
 
+use headwork_core::backlog::LoopSpec;
 use headwork_core::lifecycle::SessionFacts;
 use headwork_core::review::ReviewTrigger;
 use headwork_core::stuck::StuckCause;
@@ -17,7 +18,9 @@ use headwork_core::{
     Actor, AskKind, Config, FindingId, PermissionMode, ProjectName, Role, Slug, TaskRequest,
     Trigger,
 };
-use headwork_store::{EVENT_DIGEST_PUSHED, NewAsk, NewSession, NewTask, PrSeen, Store, Task};
+use headwork_store::{
+    EVENT_DIGEST_PUSHED, NewAsk, NewSession, NewTask, PrSeen, Store, Task, TaskId,
+};
 
 fn store() -> (Store, Config) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
@@ -32,11 +35,29 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
 }
 
 fn task_keeping(store: &mut Store, config: &Config, slug: &str, keep: bool) -> Task {
+    new_task(
+        store,
+        config,
+        slug,
+        keep,
+        None,
+        headwork_core::TaskShape::Plain,
+    )
+}
+
+fn new_task(
+    store: &mut Store,
+    config: &Config,
+    slug: &str,
+    keep: bool,
+    loop_spec: Option<LoopSpec>,
+    shape: headwork_core::TaskShape<TaskId>,
+) -> Task {
     store
         .create_task(
             config,
             &NewTask {
-                loop_spec: None,
+                loop_spec,
                 request: TaskRequest {
                     project: ProjectName::new("me-sim").unwrap(),
                     slug: Slug::new(slug).unwrap(),
@@ -53,7 +74,7 @@ fn task_keeping(store: &mut Store, config: &Config, slug: &str, keep: bool) -> T
                 brief_path: format!("briefs/me-sim-{slug}.md"),
                 depends_on: None,
                 permission_mode: PermissionMode::Auto,
-                shape: headwork_core::TaskShape::Plain,
+                shape,
                 holds: headwork_core::backlog::TaskHolds::default(),
             },
             Actor::User,
@@ -63,6 +84,10 @@ fn task_keeping(store: &mut Store, config: &Config, slug: &str, keep: bool) -> T
 
 fn in_review(store: &mut Store, config: &Config, slug: &str) -> Task {
     let task = task(store, config, slug);
+    to_review(store, &task)
+}
+
+fn to_review(store: &mut Store, task: &Task) -> Task {
     store.start_task(task.id, Actor::Tick).unwrap();
     for trigger in [
         Trigger::SessionStarted(SessionFacts {
@@ -686,4 +711,31 @@ fn only_a_merge_choice_the_user_made_counts_as_the_users() {
         store.merge_chosen_by_user(chosen.id).unwrap(),
         "a user-logged event is"
     );
+}
+
+#[test]
+fn a_kept_loop_and_its_parts_merge_their_own_pull_requests_so_none_waits() {
+    let (mut store, config) = store();
+    let spec = LoopSpec::new("fewer spawns", None, None).unwrap();
+    let lead = headwork_core::TaskShape::Lead;
+    let kept = new_task(&mut store, &config, "loop", false, Some(spec.clone()), lead);
+    let part = headwork_core::TaskShape::Part { parent: kept.id };
+    let part = new_task(&mut store, &config, "loop-part", false, None, part);
+    let released = new_task(&mut store, &config, "released", false, Some(spec), lead);
+    store
+        .clear_task_keep(released.id, "tab", Actor::User)
+        .unwrap();
+    for (number, task) in [(1, &kept), (2, &part), (3, &released)] {
+        let task = to_review(&mut store, task);
+        open_pr(&mut store, &task, number);
+    }
+    let plain = in_review(&mut store, &config, "plain");
+    open_pr(&mut store, &plain, 4);
+    let listed: Vec<String> = store
+        .digest_prs()
+        .unwrap()
+        .into_iter()
+        .map(|pr| pr.task)
+        .collect();
+    assert_eq!(listed, ["me-sim-released", "me-sim-plain"]);
 }

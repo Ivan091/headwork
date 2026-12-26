@@ -100,8 +100,8 @@ pub use hooks::{
 pub use items::{EVENT_ITEM_RUNNER_ERROR, EVENT_ITEM_RUNNER_OK, ITEM_CLAIM_REASON, ItemClaim};
 pub use loop_cycles::{
     Continued, CycleEnd, CycleStart, EVENT_LOOP_CONTINUED, EVENT_LOOP_CYCLE,
-    EVENT_LOOP_CYCLE_REFUSED, EVENT_LOOP_GOAL_WANTED, EVENT_LOOP_PR_CLOSED, LoopCycle, LostHold,
-    StandingStop, StartOutcome, StopBlock,
+    EVENT_LOOP_CYCLE_REFUSED, EVENT_LOOP_GOAL_WANTED, EVENT_LOOP_PR_CLOSED, LoopCycle, LoopRow,
+    LostHold, StandingStop, StartOutcome, StopBlock,
 };
 pub use migrate::{MIGRATIONS, Migration, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
@@ -109,7 +109,8 @@ pub use needs_you::{
     EVENT_ASK_RESTORED, EVENT_DESK_TOLD, LastingError, NeedsYouAsk, Solved, TopicState,
 };
 pub use numbers::{
-    EVENT_ITEM_TOOL_CALL, EVENT_TICKET_DB_READ, LongWait, Loss, MergedItem, TickPass, ToolCounts,
+    EVENT_ITEM_TOOL_CALL, EVENT_TICKET_DB_READ, EndedCycle, LongWait, Loss, MergedItem, TickPass,
+    ToolCounts,
 };
 pub use outputs::{EVENT_OUTPUT_ADDED, ItemOutput, ItemOutputs, NewOutput, Replaces, TaskItems};
 pub use park::{JobRow, LOST_NOTE_PREFIX, NewJob, NewRecap, ParkRow, RecapRow};

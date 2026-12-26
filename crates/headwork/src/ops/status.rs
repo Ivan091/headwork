@@ -65,6 +65,9 @@ pub struct StatusLine {
     pub waits: bool,
     /// Whether the task is a standing session.
     pub keep: bool,
+    /// Where its improvement loop stands, when it is a loop that still runs.
+    #[serde(rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub loop_row: Option<headwork_store::LoopRow>,
     /// Seconds since the task was queued.
     pub age_s: u64,
 }
@@ -243,6 +246,7 @@ pub fn lines_waiting(
             waits: waiting_tasks.contains(&top.task.id.0),
             keep: top.task.keep,
             age_s: top.age_s,
+            loop_row: top.loop_row.clone(),
         });
     }
     out.sort_by_key(|line| line.keep);
