@@ -12,6 +12,7 @@ use headwork_core::loop_cycle::{
     StartRefusal, check_end, check_start, cycle_line, cycle_title, lost_pr_note, lost_pr_question,
     open_pr_of, same_pr,
 };
+use headwork_core::quiet::LoopTurn;
 use headwork_core::{Actor, PullState, TaskState};
 use rusqlite::{Connection, Row, Transaction, params};
 use serde::Serialize;
@@ -595,6 +596,35 @@ impl Store {
     ) -> Result<Option<StartRefusal>, StoreError> {
         let loaded = load_loop(&self.conn, task)?;
         Ok(decide(&self.conn, &loaded, limits)?.err())
+    }
+
+    /// Where the loop of `task` stands for a session that went quiet; `None` for a task with no loop or a released one. A stop
+    /// that no refused start recorded yet counts as [`LoopTurn::Next`], so the session calls `start` and gets its ask.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn loop_turn(
+        &self,
+        task: TaskId,
+        limits: LoopConfig,
+    ) -> Result<Option<LoopTurn>, StoreError> {
+        let loaded = match load_loop(&self.conn, task) {
+            Ok(loaded) if loaded.task.keep => loaded,
+            Ok(_) | Err(StoreError::NotALoop(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let turn = match decide(&self.conn, &loaded, limits)? {
+            Ok(_) => LoopTurn::Next,
+            Err(StartRefusal::Stopped(_)) if standing(&loaded.cycles).is_none() => LoopTurn::Next,
+            Err(StartRefusal::CycleOpen(n)) => LoopTurn::Open(n),
+            Err(_) => LoopTurn::Held,
+        };
+        Ok(Some(if blocked_now(&self.conn, loaded.item)?.is_some() {
+            LoopTurn::Held
+        } else {
+            turn
+        }))
     }
 
     /// The recorded stop of the loop of `task` that the user did not answer yet.

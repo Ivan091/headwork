@@ -247,8 +247,11 @@ impl Run<'_, '_> {
             host_merged: &[],
         };
         let slots = self.t.slots;
-        let facts =
+        let mut facts =
             cause::stuck_facts(self.store, &task, &session.id, seen, &|| slots.processes())?;
+        if task.loop_spec.is_some() {
+            facts.loop_turn = self.store.loop_turn(id, self.env().config.loop_limits)?;
+        }
         Ok(Some(Look {
             task,
             session: session.id.clone(),

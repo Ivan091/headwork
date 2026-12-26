@@ -316,6 +316,13 @@ under `.github/workflows/`).
 
 ## Improvement loops
 
+A keep task with a loop gets the worker rules' `## Improvement loop` (`LOOP_HEADING`) beside `## Standing session`, with its
+goal and metric filled in. A quiet one is told to go on (`Store::loop_turn`, `docs/quiet-workers.md`): `next-cycle` when
+`start` would not be refused and its item is not blocked, or when a stop is due that no refused start recorded yet;
+`cycle-open` when a cycle never ended. A pause, a parking machine, an open pull request, a limit, a recorded stop or a block
+leaves it to stand, and its merged pull requests are no cause of their own
+(`docs/decisions/2026-12-26-loop-next-cycle-nudge.md`).
+
 A task with a loop (`tasks.loop_goal`) works in cycles, one change and at most one pull request each. Its session calls the
 MCP tool `loop_cycle` (listed only for such a task): `start` with `pick`, `why` and the `skipped` alternatives, `end` with
 `outcome` (`merged`, `failed`, `reverted`, `abandoned`), `pr` and `metric_value`. Each cycle is a row of `loop_cycles`,

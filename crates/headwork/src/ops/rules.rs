@@ -67,6 +67,9 @@ pub const CLOSING_HEADING: &str = "## Closing yourself";
 /// The heading of the section only a keep task's rules keep.
 pub const STANDING_HEADING: &str = "## Standing session";
 
+/// The heading of the section only the rules of a keep task with a loop keep.
+pub const LOOP_HEADING: &str = "## Improvement loop";
+
 /// The heading of `worker.md`'s section for a plain worker that leads by convention; a lead and a part leave it out.
 pub const PLAIN_LEAD_HEADING: &str = "## When your brief makes you a lead";
 
@@ -398,6 +401,9 @@ impl RuleFiles {
                 if !keep {
                     worker = without_section(&worker, STANDING_HEADING);
                 }
+                if !keep || card.is_none_or(|card| card.task.loop_spec.is_none()) {
+                    worker = without_section(&worker, LOOP_HEADING);
+                }
                 let explores = card.is_some_and(|card| card.task.kind == EXPLORE_KIND);
                 if explores || !matches!(shape, TaskShape::Plain) {
                     worker = without_section(&worker, PLAIN_LEAD_HEADING);
@@ -589,6 +595,15 @@ fn fill(text: &str, config: &Config, exe: &Path, card: Option<&Card<'_>>) -> Str
             .replace(&slot("dir"), &slashed(card.dir))
             .replace(&slot("deliver"), &deliver)
             .replace(&slot("close"), &format!("\"{exe_text}\" close {name}"));
+        if let Some(spec) = &task.loop_spec {
+            let metric = spec.metric().map_or_else(String::new, |command| {
+                format!(
+                    "
+Metric, lower is better: `{command}`"
+                )
+            });
+            out = out.replace(&slot("loop"), &format!("Goal: {}{metric}", spec.goal()));
+        }
     }
     out
 }

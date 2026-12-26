@@ -83,5 +83,6 @@ pub(super) fn stuck_facts(
             .dependency_merged_while_quiet(id, session)?
             .map(|dependency| store.task(dependency).map(|task| task.name.to_string()))
             .transpose()?,
+        loop_turn: None,
     })
 }
