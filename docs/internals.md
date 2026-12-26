@@ -85,6 +85,11 @@ main checkout or its upstream contains, with nothing uncommitted, is deleted; an
 a finding; an ask an older build left is still carried out when answered;
 `close --force` and a user's `headwork clean` try at once (`RemovalMode::Now`), and a close still backing off skips
 its transition (`docs/decisions/2026-11-25-worktree-removal-backoff.md`).
+When the built-in `git worktree remove` stops halfway (a held file) and git no longer lists the worktree, headwork deletes
+the rest of the folder, never following links; what it cannot delete yet backs off like a transient failure, and a later try
+deletes only while no file left has changed since the last one. A project's own remove script is left as it is. A folder
+git does not list that holds files is never deleted otherwise: it is kept and the close finishes. One holding only a `.git`
+file whose `gitdir:` target is gone counts as empty (`docs/decisions/2026-12-26-half-removed-worktrees.md`).
 The `ask-push` rule counts a `PushNotification` recorded at `PreToolUse` (event `tool-pre`) only for a short grace
 (`PRE_ONLY_GRACE_SECS`, 5 s: the same batch of tool calls), a completed one (`tool-used`) when it came since the turn's
 prompt and no more than 600 s ago, and an identical re-ask within 120 s of its deny is not logged again. An ask that

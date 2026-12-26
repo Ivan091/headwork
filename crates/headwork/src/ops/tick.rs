@@ -2545,8 +2545,9 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// Decides the keep-or-delete question of a worktree whose removal needs a decision, without asking anyone: a branch
-    /// the main checkout (or its upstream) contains, with nothing uncommitted, is deleted; any other worktree is tagged
-    /// `backup/<slug>`, kept, and raised as a finding. Returns whether the worktree's fate is now settled.
+    /// the main checkout (or its upstream) contains, with nothing uncommitted, is deleted; any other worktree, and a
+    /// folder git no longer lists, is tagged `backup/<slug>`, kept, and raised as a finding. Returns whether the
+    /// worktree's fate is now settled.
     fn settle_worktree(&mut self, id: TaskId) -> Result<bool> {
         if self.over_sandbox() {
             return Ok(false);
@@ -2565,9 +2566,10 @@ impl<'b> Run<'_, 'b> {
         let error = status.attempts.last_error.clone().unwrap_or_default();
         let worktrees = self.env().worktrees(&task)?;
         let exists = path.is_dir();
-        let dirty = exists && worktrees.is_dirty(&path)?;
+        let forgotten = exists && !worktrees.is_registered(&path)?;
+        let dirty = exists && !forgotten && worktrees.is_dirty(&path)?;
         let merged = worktrees.is_merged(&branch)?;
-        if merged && !dirty {
+        if merged && !dirty && !forgotten {
             let end = remove_worktree(self.store, self.env(), id, RemovalMode::Delete)?;
             if matches!(end, WorktreeEnd::Removed | WorktreeEnd::NoWorktree) {
                 self.applied(
@@ -2584,7 +2586,9 @@ impl<'b> Run<'_, 'b> {
         } else {
             None
         };
-        let why = if dirty {
+        let why = if forgotten {
+            "git no longer counts it as a worktree and it still holds files"
+        } else if dirty {
             "it holds uncommitted changes"
         } else if merged {
             "it could not be deleted"

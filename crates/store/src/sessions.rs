@@ -1024,7 +1024,7 @@ impl Store {
             .query_row(
                 &format!(
                     "SELECT removal_failures, removal_last_error,
-                        CAST(strftime('%s', 'now') AS INTEGER) - removal_last_at
+                        CAST(strftime('%s', 'now') AS INTEGER) - removal_last_at, removal_last_at
                  FROM worktrees WHERE id = {NEWEST_WORKTREE}"
                 ),
                 params![task.0],
@@ -1033,17 +1033,19 @@ impl Store {
                         row.get::<_, i64>(0)?,
                         row.get::<_, Option<String>>(1)?,
                         row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((failures, last_error, since)) = row else {
+        let Some((failures, last_error, since, last_at)) = row else {
             return Ok(RemovalAttempts::default());
         };
         Ok(RemovalAttempts {
             failures: u32::try_from(failures).map_err(|_| StoreError::OutOfRange(failures))?,
             since_last_s: since.map(|n| u64::try_from(n).unwrap_or(0)),
             last_error,
+            last_at: last_at.and_then(|at| u64::try_from(at).ok()),
         })
     }
 

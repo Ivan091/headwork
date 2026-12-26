@@ -1,9 +1,9 @@
 //! When a failed worktree removal may be tried again: pure backoff over the failure count and the time since the last
 //! attempt.
 //!
-//! Only a transient failure (a file held open, a lock) backs off, 1, 2, 4, 8 and 16 minutes, and asks the user after
-//! the sixth failure; any other refusal, such as a tree that still holds work, asks at once, since trying again
-//! cannot change it.
+//! Only a transient failure (a file held open, a lock) or a half-done removal backs off, 1, 2, 4, 8 and 16 minutes,
+//! and asks the user after the sixth failure; any other refusal, such as a tree that still holds work, asks at once,
+//! since trying again cannot change it.
 
 /// Failures after which headwork stops retrying and asks the user to keep or delete the worktree.
 pub const ASK_AFTER_FAILURES: u32 = 6;
@@ -27,11 +27,25 @@ pub enum RemovalDecision {
 pub enum RemovalFailure {
     /// It may pass on its own: a file held open, a lock.
     Transient,
+    /// Git stopped halfway through a removal it had approved, and the rest of the folder could not be deleted yet.
+    HalfRemoved,
     /// Git does not know the folder as a worktree.
     NotAWorktree,
     /// Trying again cannot change it, such as a tree that still holds work.
     Lasting,
 }
+
+impl RemovalFailure {
+    /// Whether a later try may succeed, so the removal backs off instead of asking at once.
+    #[must_use]
+    pub const fn backs_off(self) -> bool {
+        matches!(self, Self::Transient | Self::HalfRemoved)
+    }
+}
+
+/// The text a half-done removal's error starts with, followed by the folder and the OS error.
+pub const HALF_REMOVED: &str =
+    "git stopped halfway through removing the worktree and the rest could not be deleted";
 
 /// The wait after `failures` failed attempts: 1, 2, 4, 8, 16 minutes. No failure, no wait.
 #[must_use]
@@ -64,14 +78,16 @@ const TRANSIENT_MARKERS: [&str; 15] = [
 
 const NOT_A_WORKTREE_MARKERS: [&str; 2] = ["is not a worktree", "is not a working tree"];
 
-/// Sorts a removal's error: a not-a-worktree text, then a transient marker, else lasting.
+/// Sorts a removal's error: a half-done removal, a not-a-worktree text, then a transient marker, else lasting.
 ///
 /// The markers are English and Polish texts and the OS error codes of Rust's own I/O errors; the Polish ones carry no
 /// diacritics because a command's output in a Windows code page reaches us lossily decoded.
 #[must_use]
 pub fn classify(error: &str) -> RemovalFailure {
     let error = error.to_lowercase();
-    if NOT_A_WORKTREE_MARKERS
+    if error.starts_with(HALF_REMOVED) {
+        RemovalFailure::HalfRemoved
+    } else if NOT_A_WORKTREE_MARKERS
         .iter()
         .any(|marker| error.contains(marker))
     {
@@ -87,7 +103,7 @@ pub fn classify(error: &str) -> RemovalFailure {
 }
 
 /// Decides whether a removal that failed `failures` times, the last `since_last_s` seconds ago, is tried now. A
-/// failure that is not `transient` asks at once.
+/// failure that is not `transient`, one that does not back off, asks at once.
 #[must_use]
 pub const fn decide(failures: u32, since_last_s: u64, transient: bool) -> RemovalDecision {
     if failures >= ASK_AFTER_FAILURES || (failures > 0 && !transient) {
@@ -187,6 +203,42 @@ mod tests {
         ] {
             assert_eq!(classify(error), RemovalFailure::Lasting, "{error}");
         }
+    }
+
+    #[test]
+    fn a_half_done_removal_is_its_own_kind_whatever_its_os_error_says() {
+        for os_error in [
+            "Access is denied. (os error 5)",
+            "something else (os error 1)",
+            "x is not a working tree",
+        ] {
+            let error = format!("{HALF_REMOVED}: S:/r-x: {os_error}");
+            assert_eq!(classify(&error), RemovalFailure::HalfRemoved, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_half_done_removal_backs_off_like_a_transient_one() {
+        let table = [
+            (RemovalFailure::Transient, true),
+            (RemovalFailure::HalfRemoved, true),
+            (RemovalFailure::NotAWorktree, false),
+            (RemovalFailure::Lasting, false),
+        ];
+        for (failure, backs_off) in table {
+            assert_eq!(failure.backs_off(), backs_off, "{failure:?}");
+        }
+        let kind = classify(HALF_REMOVED);
+        assert_eq!(
+            decide(1, 59, kind.backs_off()),
+            RemovalDecision::Wait { remaining_s: 1 },
+            "it waits its minute"
+        );
+        assert_eq!(
+            decide(1, 60, kind.backs_off()),
+            RemovalDecision::Try,
+            "then tries again"
+        );
     }
 
     #[test]
