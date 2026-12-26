@@ -41,6 +41,18 @@ pub enum GitHostError {
 }
 
 impl GitHostError {
+    /// The repository an unresolvable answer names, as `owner/name`; none when it names only a pull request.
+    #[must_use]
+    pub fn lost_repository(&self) -> Option<&str> {
+        match self {
+            Self::Failed { message, .. } => message
+                .split_once("Could not resolve to a Repository with the name '")
+                .and_then(|(_, rest)| rest.split_once('\''))
+                .map(|(name, _)| name),
+            Self::Run(_) | Self::Parse { .. } => None,
+        }
+    }
+
     /// Whether the host answered that it knows no such repository or pull request, or that this login may not see it; an
     /// outage, a failed login or a time limit is not that.
     #[must_use]
@@ -1893,7 +1905,7 @@ pub struct FakeGit {
     texts_down: std::cell::Cell<bool>,
     lookups_down: std::cell::Cell<bool>,
     lost: RefCell<Vec<String>>,
-    repository_lost: std::cell::Cell<bool>,
+    repository_lost: RefCell<Option<String>>,
     any_spelling: std::cell::Cell<bool>,
     checks: RefCell<HashMap<i64, Vec<CheckInfo>>>,
     workflows: std::cell::Cell<bool>,
@@ -1990,8 +2002,8 @@ impl FakeGit {
     }
 
     /// Makes the host unable to resolve the repository, as after it was deleted: every lookup by branch or URL fails with that.
-    pub fn lose_repository(&self) {
-        self.repository_lost.set(true);
+    pub fn lose_repository(&self, name: &str) {
+        *self.repository_lost.borrow_mut() = Some(name.to_owned());
     }
 
     /// Makes a lookup by URL find a pull request whose URL differs in case or a slash at the end, as the real host does.
@@ -1999,12 +2011,12 @@ impl FakeGit {
         self.any_spelling.set(true);
     }
 
-    fn unresolvable() -> GitHostError {
+    fn unresolvable(name: &str) -> GitHostError {
         GitHostError::Failed {
             command: "pr view".to_owned(),
-            message:
-                "GraphQL: Could not resolve to a Repository with the name 'acme/demo'. (repository)"
-                    .to_owned(),
+            message: format!(
+                "GraphQL: Could not resolve to a Repository with the name '{name}'. (repository)"
+            ),
         }
     }
 
@@ -2119,8 +2131,8 @@ impl GitHost for FakeGit {
                 message: "host unreachable".to_owned(),
             });
         }
-        if self.repository_lost.get() {
-            return Err(Self::unresolvable());
+        if let Some(name) = self.repository_lost.borrow().as_deref() {
+            return Err(Self::unresolvable(name));
         }
         Ok(self.prs.borrow().get(branch).cloned())
     }
@@ -2133,8 +2145,11 @@ impl GitHost for FakeGit {
                 message: "host unreachable".to_owned(),
             });
         }
-        if self.repository_lost.get() || self.lost.borrow().iter().any(|lost| lost == url) {
-            return Err(Self::unresolvable());
+        if let Some(name) = self.repository_lost.borrow().as_deref() {
+            return Err(Self::unresolvable(name));
+        }
+        if self.lost.borrow().iter().any(|lost| lost == url) {
+            return Err(Self::unresolvable("acme/demo"));
         }
         let named = |pr: &&PrInfo| {
             pr.url == url
@@ -3023,6 +3038,12 @@ M #2"
         for (message, expected) in cases {
             assert_eq!(failed(message).is_unresolvable(), expected, "{message}");
         }
+        assert_eq!(
+            failed(cases[0].0).lost_repository(),
+            Some("o/r"),
+            "it names the repository"
+        );
+        assert_eq!(failed(cases[1].0).lost_repository(), None, "no name");
         let run = GitHostError::Run(std::io::Error::other("no gh"));
         assert!(!run.is_unresolvable(), "gh did not run");
     }

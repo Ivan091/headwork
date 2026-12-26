@@ -330,7 +330,8 @@ fn blocked_now(conn: &Connection, item: i64) -> Result<Option<BlockReason>, Stor
     Ok(status.block().map(|block| block.reason))
 }
 
-/// Takes a block of its own loop off the item of `task`, which the user just released; a task without a loop is left alone.
+/// Takes a block of its own loop off the item of `task`, which the user released or which ends; a task without a loop is left
+/// alone.
 pub(crate) fn lift_block_of_released(
     tx: &Transaction<'_>,
     task: TaskId,
@@ -555,8 +556,8 @@ impl Store {
         load_loop(&self.conn, task).map(|loaded| loaded.item)
     }
 
-    /// The other tasks of the loop `task` runs whose recorded pull request is open or whose session may still open one:
-    /// what to ask the git host about before a start.
+    /// The other tasks of the loop `task` runs whose recorded pull request is open or written off, or whose session may still
+    /// open one: what to ask the git host about before a start.
     ///
     /// # Errors
     ///
@@ -565,7 +566,8 @@ impl Store {
         let item = self.loop_item(task)?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT id FROM tasks t WHERE id != ?1 AND id IN ({LOOP_TASKS})
-               AND (state NOT IN (?3, ?4) OR EXISTS (SELECT 1 FROM prs WHERE task_id = t.id AND state = 'open'))
+               AND (state NOT IN (?3, ?4) OR EXISTS (SELECT 1 FROM prs WHERE task_id = t.id 
+                                                         AND (state = 'open' OR written_off_at IS NOT NULL)))
              ORDER BY id"
         ))?;
         let rows = statement.query_map(

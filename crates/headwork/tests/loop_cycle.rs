@@ -527,7 +527,7 @@ fn a_lost_repository_neither_wedges_the_loop_nor_the_close_after_a_release() {
         let mut w = world("", Some(spec()));
         w.work();
         let urls = [w.open_pr(w.task, 4), w.open_pr(w.task, 5)];
-        w.prs.lose_repository();
+        w.prs.lose_repository("acme/demo");
         let question = lost_pr_question(w.item, &urls);
         let (refused, text) = w.start();
         assert!(refused && text.contains(&question), "{text}");
@@ -546,7 +546,7 @@ fn a_release_at_a_stop_still_finds_a_way_out_of_a_lost_repository() {
     w.work();
     w.fail(1);
     let url = w.open_pr(w.task, 4);
-    w.prs.lose_repository();
+    w.prs.lose_repository("acme/demo");
     let stop = w.stop();
     w.answer("Loop", &stop, "Release the loop");
     let question = lost_pr_question(w.item, std::slice::from_ref(&url));
@@ -556,6 +556,24 @@ fn a_release_at_a_stop_still_finds_a_way_out_of_a_lost_repository() {
     assert!(told.contains("call `done` again"), "{told}");
     let (refused, text) = w.done();
     assert!(!refused, "{text}");
+}
+
+#[test]
+fn a_released_loop_with_only_its_repository_lost_is_told_the_way_out() {
+    let mut w = world("", Some(spec()));
+    w.work();
+    w.store.clear_task_keep(w.task, "tab", Actor::User).unwrap();
+    w.prs.lose_repository("acme/demo");
+    let (refused, text) = w.done();
+    assert!(
+        refused && text.contains("headwork close demo-loop"),
+        "{text}"
+    );
+    assert_eq!(
+        w.block_reason(),
+        None,
+        "there is nothing to count as closed"
+    );
 }
 
 #[test]
@@ -573,7 +591,7 @@ fn every_release_takes_the_loops_own_block_off() {
 #[test]
 fn a_lost_repository_with_no_recorded_pull_request_warns_and_holds_nothing() {
     let mut w = world("", Some(spec()));
-    w.prs.lose_repository();
+    w.prs.lose_repository("acme/demo");
     let (refused, text) = w.start();
     assert!(!refused && text.contains("nobody reported"), "{text}");
     assert_eq!(w.events_of("loop-repository-lost"), 1, "logged");
@@ -590,11 +608,11 @@ fn a_plain_lookup_fails_on_what_the_host_cannot_resolve_unless_the_user_wrote_it
     closed.open_pr(closed.task, 4);
     closed.host_says(4, PrState::Closed);
     closed.plain_lookup().unwrap();
-    closed.prs.lose_repository();
+    closed.prs.lose_repository("acme/demo");
     assert!(closed.plain_lookup().is_err(), "closed by the host");
 
     let mut bare = world("", Some(spec()));
-    bare.prs.lose_repository();
+    bare.prs.lose_repository("acme/demo");
     assert!(bare.plain_lookup().is_err(), "the branch alone");
 
     let mut elsewhere = world("", Some(spec()));
@@ -610,16 +628,32 @@ fn a_plain_lookup_fails_on_what_the_host_cannot_resolve_unless_the_user_wrote_it
         .record_pr(elsewhere.task, &pr, Actor::Worker)
         .unwrap();
     elsewhere.write_off(&[url]);
-    elsewhere.prs.lose_repository();
+    elsewhere.prs.lose_repository("acme/demo");
     assert!(
         elsewhere.plain_lookup().is_err(),
         "written off in another repository"
     );
 
+    let mut fork = world("", Some(spec()));
+    let url = "https://github.com/upstream/demo/pull/4".to_owned();
+    let pr = PrSeen {
+        repo: "upstream/demo",
+        number: 4,
+        url: &url,
+        state: "open",
+    };
+    fork.store.record_pr(fork.task, &pr, Actor::Worker).unwrap();
+    fork.write_off(&[url]);
+    fork.prs.lose_repository("upstream/demo");
+    assert!(
+        fork.plain_lookup().is_ok(),
+        "the host names the repository, whatever `origin` is"
+    );
+
     let mut off = world("", Some(spec()));
     let url = off.open_pr(off.task, 4);
     off.write_off(&[url]);
-    off.prs.lose_repository();
+    off.prs.lose_repository("acme/demo");
     for _ in 0..2 {
         let found = off.plain_lookup().unwrap();
         assert_eq!(found.end(), headwork_core::lifecycle::PrEnd::Closed);

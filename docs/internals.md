@@ -348,7 +348,8 @@ a lost pull request of a loop gives the same ask, since a released loop starts n
 lost and nothing recorded, the cycle starts with a `warning` (event `loop-repository-lost`). What the plain lookup of every
 close and the tick makes of a row the user wrote off is in `docs/decisions/2026-12-26-lost-pull-requests-written-off.md`.
 
-A start first takes off a block of the loop's own whose cause is settled, whatever it comes to.
+A start first takes off a block of the loop's own whose cause is settled, whatever it comes to. When the task begins to close, a
+block of the loop's own goes too (`task_ended`), so the item finishes with the task.
 
 `core::loop_cycle::check_end` decides an end, which works while the loop is released or paused too. It needs an open cycle, a
 finite metric and, when `pr` is given, a pull request that a task of the loop reported. `merged` also needs `pr`, the git

@@ -171,7 +171,7 @@ fn look_up(
             }
             Err(error)
                 if is_unresolvable(&error)
-                    && (past_lost || in_a_written_off_repository(env, task, &written_off)?) =>
+                    && (past_lost || in_a_written_off_repository(&error, &written_off)) =>
             {
                 lost.branches = true;
                 note_past_lost(store, env, task, &written_off, past_lost)?;
@@ -214,18 +214,18 @@ fn as_recorded(recorded: RecordedPr, state: PrState) -> PrInfo {
     }
 }
 
-/// Whether the repository of the task's folder is one of those the user wrote a pull request off in, by its `origin`.
-fn in_a_written_off_repository(env: &Env<'_>, task: &Task, written_off: &[String]) -> Result<bool> {
-    let dir = branch_dir(env, task)?;
-    Ok(Git
-        .remotes(&slashed(&dir))
-        .iter()
-        .filter(|(name, _)| name == "origin")
-        .any(|(_, repo)| {
+/// Whether the repository the host says it cannot resolve is one the user wrote a pull request off in. The host names it, so a
+/// folder whose `origin` is a fork is judged by the repository its pull requests are in.
+fn in_a_written_off_repository(error: &anyhow::Error, written_off: &[String]) -> bool {
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<GitHostError>())
+        .filter_map(GitHostError::lost_repository)
+        .any(|name| {
             written_off
                 .iter()
-                .any(|lost| lost.eq_ignore_ascii_case(repo))
-        }))
+                .any(|lost| lost.eq_ignore_ascii_case(name))
+        })
 }
 
 /// Logs once per task that a plain lookup went on past the lost repositories `written_off`; the loop's own lookup tells its

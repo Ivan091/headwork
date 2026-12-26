@@ -697,7 +697,9 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
         let was_set = clear_keep_in(&tx, task, via, actor)?;
-        crate::loop_cycles::lift_block_of_released(&tx, task, actor)?;
+        if was_set {
+            crate::loop_cycles::lift_block_of_released(&tx, task, actor)?;
+        }
         tx.commit()?;
         Ok(was_set)
     }

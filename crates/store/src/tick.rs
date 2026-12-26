@@ -862,7 +862,7 @@ impl Store {
             &format!(
                 "INSERT INTO prs (task_id, repo, number, url, state, checked_at) VALUES (?1, ?2, ?3, ?4, ?5, {NOW})
                  ON CONFLICT(task_id, url) DO UPDATE SET state = excluded.state, repo = excluded.repo,
-                     number = excluded.number, checked_at = {NOW}"
+                     number = excluded.number, checked_at = {NOW}, lost_at = NULL, written_off_at = NULL"
             ),
             params![task.0, pr.repo, pr.number, pr.url, pr.state],
         )?;

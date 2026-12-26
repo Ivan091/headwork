@@ -8,8 +8,10 @@
 mod common;
 
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogOwner, BlockReason, LoopSpec, MoveVia, Target, TaskHolds,
+    BacklogActor, BacklogDraft, BacklogOwner, BlockReason, ItemStatus, LoopSpec, MoveVia, Target,
+    TaskHolds,
 };
+use headwork_core::lifecycle::{CleanupFacts, Trigger, WorktreeEnd};
 use headwork_core::loop_cycle::{CycleOutcome, EndRefusal, LoopStop, StartRefusal};
 use headwork_core::{
     Actor, CloseMode, Config, LoopConfig, MachineMode, MergeMode, PermissionMode, ProjectName,
@@ -18,7 +20,7 @@ use headwork_core::{
 use headwork_store::{
     BacklogMove, Continued, CycleEnd, CycleStart, EVENT_LOOP_CONTINUED, EVENT_LOOP_CYCLE,
     EVENT_LOOP_CYCLE_REFUSED, EVENT_LOOP_PR_CLOSED, EventFilter, ItemPlan, ItemShape, LoopCycle,
-    NewTask, PrSeen, StandingStop, StartOutcome, StopBlock, Store, StoreError, TaskId,
+    NewTask, PrSeen, Settled, StandingStop, StartOutcome, StopBlock, Store, StoreError, TaskId,
 };
 
 const LIMITS: LoopConfig = LoopConfig {
@@ -187,6 +189,11 @@ impl World {
         };
         self.store.record_pr(task, &pr, Actor::Tick).unwrap();
         url
+    }
+
+    fn pr_id(&self, url: &str) -> i64 {
+        let polled = self.store.prs_to_poll(30).unwrap();
+        polled.iter().find(|pr| pr.url == url).unwrap().pr_id
     }
 
     fn block(&self) -> Option<(BlockReason, String)> {
@@ -536,6 +543,83 @@ fn lost_pull_requests_are_known_by_their_rows_and_closed_together() {
     let [event] = w.events(EVENT_LOOP_PR_CLOSED).try_into().unwrap();
     assert_eq!(event["urls"], serde_json::json!(urls));
     assert_eq!(w.start().n, 1, "goes on");
+}
+
+#[test]
+fn a_block_of_the_loop_goes_when_its_task_closes_so_the_item_finishes() {
+    for partial in [false, true] {
+        let mut w = world(None, None);
+        w.store.start_task(w.task, Actor::User).unwrap();
+        w.store.clear_task_keep(w.task, "tab", Actor::User).unwrap();
+        let url = w.see(w.task, 7, "open");
+        w.store
+            .hold_loop_on_lost_prs(w.task, &[url], Actor::Worker)
+            .unwrap();
+        assert!(w.block().is_some(), "a failed `done` asked");
+        w.see(w.task, 7, "merged");
+        w.store
+            .record_report(w.task, "s", "done", "finished", &[], None)
+            .unwrap();
+        w.store
+            .transition(w.task, &Trigger::ForceClose, Actor::User)
+            .unwrap();
+        assert_eq!(w.block(), None, "lifted as the close begins");
+        if partial {
+            let task = w.store.task(w.task).unwrap();
+            w.store
+                .record_partial_outcome(&task, "s", Some("half"), Actor::Worker)
+                .unwrap();
+        }
+        let cleaned = Trigger::Cleaned(CleanupFacts {
+            pane_gone: true,
+            processes_gone: true,
+            worktree: WorktreeEnd::Removed,
+        });
+        w.store.transition(w.task, &cleaned, Actor::Tick).unwrap();
+        let status = w.store.backlog_item(w.item).unwrap().draft.status.kind();
+        let reason = w.block().map(|(reason, _)| reason);
+        if partial {
+            assert_eq!(reason, Some(BlockReason::Partial), "as the worker said");
+        } else {
+            assert_eq!((status, reason), (ItemStatus::Done, None), "finished");
+        }
+    }
+}
+
+#[test]
+fn what_the_host_says_ends_a_write_off() {
+    let mut w = world(None, None);
+    let url = w.see(w.task, 7, "open");
+    let held = w
+        .store
+        .hold_loop_on_lost_prs(w.task, std::slice::from_ref(&url), Actor::Worker)
+        .unwrap();
+    w.store
+        .answer_lost_prs(w.task, &held.question, None, Actor::User)
+        .unwrap();
+    let first = w.respawn();
+    assert_eq!(
+        w.store.loop_tasks_with_prs(w.task).unwrap(),
+        [first],
+        "a written-off one is still asked about"
+    );
+    let settle = |w: &mut World, state: &str| {
+        let host = Settled {
+            state,
+            merged_at: None,
+            closed_at: None,
+        };
+        let id = w.pr_id(&url);
+        w.store.settle_pr(id, first, &host, Actor::Tick).unwrap()
+    };
+    assert!(settle(&mut w, "closed"), "the same state, now the host's");
+    let rows = w.store.recorded_prs(first).unwrap();
+    assert!(
+        rows.iter().all(|row| !row.written_off && !row.lost),
+        "{rows:?}"
+    );
+    assert!(settle(&mut w, "open"), "open again");
+    assert!(matches!(w.refusal(), StartRefusal::OpenPr(_)), "it holds");
 }
 
 #[test]

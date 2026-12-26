@@ -1975,10 +1975,14 @@ impl<'a> Server<'a> {
             return Ok(error);
         }
         let ask = loop_cycle::lost_at_close(self.store, &self.env, self.git, task)?;
-        Ok(match ask {
-            Some(ask) => anyhow!("{error:#}. {ask}"),
-            None => error,
-        })
+        let next = ask.unwrap_or_else(|| {
+            format!(
+                "No pull request of this task is recorded there, so nothing can be counted as closed. Tell the user: either \
+                 this login has to see the repository again, or they close the released loop themselves with `headwork close {}`",
+                task.name
+            )
+        });
+        Ok(anyhow!("{error:#}. {next}"))
     }
 
     fn loop_cycle(&mut self, session: &str, task: &Task, args: &Value) -> Result<String> {
