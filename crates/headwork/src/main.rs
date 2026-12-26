@@ -3901,9 +3901,7 @@ fn mcp_command() -> Result<ExitCode> {
             actor: Actor::User,
         };
         let mut server = Server::new(&mut store, env, git.as_ref(), identity.clone());
-        let response = server.handle(message);
-        server.finish_pending()?;
-        Ok(response)
+        server.respond(message)
     })?;
     Ok(ExitCode::SUCCESS)
 }

@@ -31,7 +31,8 @@ Choices taken:
   finishers never run one close, and a closer holding the claim would only make that finisher give up. When the closer
   does not start, the command ends `claude` at once, as before. A pinned session still gets its backup finisher.
 - The MCP `done` keeps running in-process after its answer is out, now with the `Own` ladder: a model that keeps
-  writing past the first grace gets Escape, then Ctrl+C twice, before the kill.
+  writing past the first grace gets Escape, then Ctrl+C twice, before the kill. The answer is in fact written after the
+  ladder: see `2026-12-26-done-exits-before-its-answer.md`.
 - Park's orchestrator close (PR #98) had its own copy of the ask; it now uses the `Own` ladder, which adds Ctrl+C twice.
 - The tick asks only a session whose recorded `claude` still runs in a known pane, and acts only
   under `enforce` as before. A spawn timeout waits up to 10 s for the launcher after `claude` left; merged grace and a

@@ -1033,17 +1033,26 @@ impl<'a> Server<'a> {
     }
 
     /// Reads requests line by line from `input` and writes each response as one line to `output`, until `input` ends.
-    /// A `done` call closes the session only after its response is written.
+    /// Each request goes through [`Server::respond`], so a `done` call closes the session before its answer is written.
     ///
     /// # Errors
     ///
     /// Fails when reading or writing fails.
     pub fn serve(&mut self, input: impl BufRead, output: impl Write) -> Result<()> {
-        serve_lines(input, output, |message| {
-            let response = self.handle(message);
-            self.finish_pending()?;
-            Ok(response)
-        })
+        serve_lines(input, output, |message| self.respond(message))
+    }
+
+    /// Answers one message and then closes the task a `done` in it finished, so a `done` closes the session before its
+    /// answer is returned. The order is deliberate: Claude acts on `/exit` during an MCP call at once, while an answer
+    /// written first would start a new model turn for `/exit` to land in.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the close fails.
+    pub fn respond(&mut self, message: &Value) -> Result<Option<Value>> {
+        let response = self.handle(message);
+        self.finish_pending()?;
+        Ok(response)
     }
 
     /// Answers one JSON-RPC message; notifications get no answer.
@@ -1060,7 +1069,7 @@ impl<'a> Server<'a> {
         })
     }
 
-    /// Closes the task a `done` call finished, now that its response is out. A no-op otherwise.
+    /// Closes the task a `done` call finished, before its answer is returned (see [`Server::respond`]). A no-op otherwise.
     ///
     /// # Errors
     ///

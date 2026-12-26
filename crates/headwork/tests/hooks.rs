@@ -7348,6 +7348,76 @@ fn done_climbs_the_own_ladder_in_process_and_ends_a_claude_that_stays() {
     launcher.wait().unwrap();
 }
 
+/// An MCP output that keeps what was written and the host calls made before the first write.
+struct CallsAtAnswer<'a> {
+    host: &'a FakeHost,
+    before: Option<Vec<String>>,
+    written: Vec<u8>,
+}
+
+impl Write for CallsAtAnswer<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.before.get_or_insert_with(|| self.host.calls());
+        self.written.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn done_types_exit_before_its_answer_is_written() {
+    let mut w = world("", false);
+    w.config.watch.exit_grace_s = 1;
+    w.start();
+    let (mut launcher, mut claude) = (hooks_sleeper(), hooks_sleeper());
+    w.store
+        .session_launched(&w.session, launcher.id(), claude.id(), "job")
+        .unwrap();
+    w.reported();
+    let surface = w
+        .store
+        .session_of(w.task.id)
+        .unwrap()
+        .unwrap()
+        .host_surface
+        .unwrap();
+    let identity = worker_identity(&w);
+    let message = json!({
+        "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+        "params": { "name": "done", "arguments": { "summary": "built it" } },
+    });
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let mut output = CallsAtAnswer {
+        host: &w.host,
+        before: None,
+        written: Vec::new(),
+    };
+    Server::new(&mut w.store, env, &w.prs, identity)
+        .serve(format!("{message}\n").as_bytes(), &mut output)
+        .unwrap();
+
+    let before = output.before.unwrap();
+    assert!(
+        before.contains(&format!("send {surface} /exit")),
+        "{before:?}"
+    );
+    let reply: Value = serde_json::from_slice(&output.written).unwrap();
+    assert_eq!(reply["id"], 9, "{reply}");
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    claude.wait().unwrap();
+    launcher.kill().unwrap_or(());
+    launcher.wait().unwrap();
+}
+
 const EXPLORE: &str = "brief_writable = [\"@DIR@/notes\"]\n[leads]\nenabled = true\n";
 
 fn explore_world() -> World {
