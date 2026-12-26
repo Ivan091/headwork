@@ -319,7 +319,9 @@ fn ask_for_recap(env: &Env<'_>, surface: &SurfaceId) -> Result<()> {
 fn stop_fast_jobs(store: &mut Store, env: &Env<'_>) -> Result<Vec<ParkedJob>> {
     let mut out = Vec::new();
     for job in jobs::refresh(store, env.actor)? {
-        if job.state == JobState::Running && job.park_policy == ParkPolicy::Rerun {
+        if let Some(cause) = jobs::left_by(&job) {
+            out.push(stop_again(store, env, &job, cause)?);
+        } else if job.state == JobState::Running && job.park_policy == ParkPolicy::Rerun {
             let done = if job.restart {
                 "stopped, will rerun"
             } else {
@@ -346,6 +348,22 @@ fn stop_for_park(
         label: job.label.clone(),
         left_running: left.is_some(),
         outcome: left.unwrap_or_else(|| done.to_owned()),
+    })
+}
+
+/// Tries once more to stop a job an earlier stop gave up on, keeping why it was stopped.
+fn stop_again(
+    store: &mut Store,
+    env: &Env<'_>,
+    job: &JobRow,
+    cause: ParkCause,
+) -> Result<ParkedJob> {
+    let left = jobs::stop(store, job, cause, "stopped for the park", env.actor)?;
+    Ok(ParkedJob {
+        id: job.id,
+        label: job.label.clone(),
+        left_running: left.is_some(),
+        outcome: left.unwrap_or_else(|| "stopped".to_owned()),
     })
 }
 

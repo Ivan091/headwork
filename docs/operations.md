@@ -425,8 +425,8 @@ fix and is not built (`docs/decisions/2026-12-20-host-loss-restarts-jobs.md`).
 
 A job counts as stopped only when every process it started is gone. A park stops each job through its holder
 (`headwork job hold` in the process list, the job's recorded pid) and waits for it. When something will not go, the park
-is not "safe to restart": its notification and report name the job and the processes. End those processes, then park
-again or `headwork resume`. While a job's process lives, neither a resume, the tick nor `job_start` starts a second copy
+is not "safe to restart": its notification and report name the job and the processes. End those processes: headwork then records the job as the stop asked, and a job a park stopped starts again by itself, at the
+next resume or tick. While a job's process lives, neither a resume, the tick nor `job_start` starts a second copy
 of it; they say so once and leave it `parked` (`docs/internals.md`).
 
 The orchestrator is gone, so park and resume handle workers and jobs only. See `docs/history/decisions.md` (2026-11-14, the root

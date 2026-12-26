@@ -20,8 +20,27 @@ use crate::home::Home;
 /// What the lists, the resume summary and the recap say about a job its session stopped on purpose.
 pub const STOPPED_ON_PURPOSE: &str = "stopped on purpose, waiting for a start by hand";
 
-/// How the note of a job begins when a stop left processes of it running.
+/// How the note of a job begins when processes of it would not go.
 const LEFT_RUNNING: &str = "still running after a stop: ";
+
+/// How the note of a `stopping` job begins when its session's stop left processes of it running.
+const LEFT_BY_SESSION: &str = "still running after its session's stop: ";
+
+/// How the note of a `stopping` job begins when a park left processes of it running.
+const LEFT_BY_PARK: &str = "still running after a park's stop: ";
+
+/// Why a `stopping` job was being stopped, when a stop gave up on it.
+#[must_use]
+pub fn left_by(job: &JobRow) -> Option<ParkCause> {
+    let note = job.note.as_deref()?;
+    if job.state != JobState::Stopping {
+        None
+    } else if note.starts_with(LEFT_BY_SESSION) {
+        Some(ParkCause::Stopped)
+    } else {
+        note.starts_with(LEFT_BY_PARK).then_some(ParkCause::Park)
+    }
+}
 
 /// How long a stop waits for a job without a holder to be gone.
 const STOP_WAIT: Duration = Duration::from_secs(10);
@@ -103,7 +122,7 @@ pub fn blocker(store: &Store, job: &JobRow) -> Result<Option<String>> {
         .collect();
     Ok((!living.is_empty()).then(|| {
         format!(
-            "job `{}` was not started, its earlier processes still run ({}); start it by its id once they are gone",
+            "job `{}` was not started, its earlier processes still run ({}); start it again once they are gone",
             job.label,
             living.join("; ")
         )
@@ -388,13 +407,21 @@ pub fn has_running_job(store: &Store, task: TaskId) -> Result<bool> {
     Ok(running_job_id(store, task)?.is_some())
 }
 
+/// The jobs of a task that run, or that a stop gave up on.
+fn unfinished(store: &Store, task: TaskId) -> Result<Vec<JobRow>> {
+    let mut jobs = store.jobs_in(JobState::Running, Some(task))?;
+    let stopping = store.jobs_in(JobState::Stopping, Some(task))?;
+    jobs.extend(stopping.into_iter().filter(|job| left_by(job).is_some()));
+    Ok(jobs)
+}
+
 /// The live `running` jobs of a task as `(any, any without a gate class)`.
 ///
 /// # Errors
 ///
 /// Fails when the store fails.
 pub fn running_job_gates(store: &Store, task: TaskId) -> Result<(bool, bool)> {
-    let jobs = store.jobs_in(JobState::Running, Some(task))?;
+    let jobs = unfinished(store, task)?;
     let mut live = jobs
         .iter()
         .filter(|job| liveness(job).is_none_or(|now| now.is_alive()))
@@ -409,8 +436,7 @@ pub fn running_job_gates(store: &Store, task: TaskId) -> Result<(bool, bool)> {
 ///
 /// Fails when the store fails.
 pub fn running_job_id(store: &Store, task: TaskId) -> Result<Option<i64>> {
-    Ok(store
-        .jobs_in(JobState::Running, Some(task))?
+    Ok(unfinished(store, task)?
         .iter()
         .find(|job| liveness(job).is_none_or(|now| now.is_alive()))
         .map(|job| job.id))
@@ -460,8 +486,47 @@ pub fn refresh_each(store: &mut Store, actor: Actor) -> Result<Refreshed> {
     Ok(refreshed)
 }
 
-/// Settles `job` when it is recorded as running and its process is gone; returns whether it did.
+/// Records every job a stop gave up on whose processes are gone now.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn settle_left(store: &mut Store, actor: Actor) -> Result<()> {
+    for job in store.jobs_in(JobState::Stopping, None)? {
+        settle_gone(store, &job, actor)?;
+    }
+    Ok(())
+}
+
+/// Records a job a stop gave up on, now that its processes are gone, as that stop asked. One a park stopped is
+/// `parked` as lost, so a resume or the tick starts it again.
+fn settle_stopped(store: &mut Store, job: &JobRow, cause: ParkCause, actor: Actor) -> Result<bool> {
+    if live_root(job).is_some() {
+        return Ok(false);
+    }
+    let (to, note) = if !job.restart {
+        (JobMove::Done, "its last processes ended late".to_owned())
+    } else if cause == ParkCause::Stopped {
+        (
+            JobMove::Parked(ParkCause::Stopped),
+            "stopped by its session; its last processes ended late".to_owned(),
+        )
+    } else {
+        (
+            JobMove::Parked(ParkCause::Lost),
+            format!("{LOST_NOTE_PREFIX}stopped by a park; its last processes ended late"),
+        )
+    };
+    store.set_job_state(job.id, to, Some(&note), actor)?;
+    Ok(true)
+}
+
+/// Settles `job` when it is recorded as running and its process is gone, or a stop gave up on it and it is gone now;
+/// returns whether it did.
 fn settle_gone(store: &mut Store, job: &JobRow, actor: Actor) -> Result<bool> {
+    if let Some(cause) = left_by(job) {
+        return settle_stopped(store, job, cause, actor);
+    }
     if job.state != JobState::Running {
         return Ok(false);
     }
@@ -609,8 +674,9 @@ pub fn end_process(job: &JobRow) -> Result<Option<String>> {
 /// Ends every process of a running job and, once all are gone, records it as `parked` for `cause` (when it may
 /// restart) or `done`.
 ///
-/// Returns the processes that would not go, as words for the user; the job then stays `running` with them in its
-/// note. A job already `parked` has no process: only its cause and note change, so a stop by its session holds a job
+/// Returns the processes that would not go, as words for the user; the job then stays `stopping` with them in its
+/// note, and is recorded as asked for once they are gone (see [`refresh`]). A job already `parked` has no process: only its cause and
+/// note change, so a stop by its session holds a job
 /// a park parked. A job whose pid another program took over is recorded `done` and nothing is signalled: its own
 /// process ended unseen, so there is nothing to park or restart.
 ///
@@ -638,8 +704,13 @@ pub fn stop(
             Liveness::Alive => {
                 store.set_job_state(job.id, JobMove::Stopping, None, actor)?;
                 if let Some(left) = end_all(job)? {
-                    let left = format!("{LEFT_RUNNING}{left}");
-                    store.set_job_state(job.id, JobMove::Running, Some(&left), actor)?;
+                    let by = if cause == ParkCause::Stopped {
+                        LEFT_BY_SESSION
+                    } else {
+                        LEFT_BY_PARK
+                    };
+                    let left = format!("{by}{left}");
+                    store.set_job_state(job.id, JobMove::Stopping, Some(&left), actor)?;
                     return Ok(Some(left));
                 }
             }

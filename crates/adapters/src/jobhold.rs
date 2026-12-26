@@ -98,10 +98,18 @@ mod imp {
     #[derive(Debug)]
     pub(super) struct Held;
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the same signature as the windows module"
+    )]
     pub(super) const fn hold() -> Result<Held, ProcError> {
         Ok(Held)
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the same signature as the windows module"
+    )]
     pub(super) const fn members(_held: &Held) -> Result<Vec<u32>, ProcError> {
         Ok(Vec::new())
     }
