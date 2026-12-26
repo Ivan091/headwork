@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::Duration;
 
@@ -271,19 +271,22 @@ impl Session<'_> {
         input.extend(extra);
         let name = event.command_name();
         let what = format!("running the hook `{name}`");
-        let mut child = Command::new(&self.env.exe)
+        let child = Command::new(&self.env.exe)
             .args(["hook", name])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn_logged()
             .map_err(Error::io(what.clone()))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(Value::Object(input).to_string().as_bytes())
-                .map_err(Error::io(what.clone()))?;
+        let input = Value::Object(input).to_string();
+        let (output, fed) = feed(child, input.as_bytes()).map_err(Error::io(what))?;
+        if let Err(error) = fed {
+            return Err(self.failed(format!(
+                "the hook `{name}` did not read its input ({error}); it ended with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
         }
-        let output = child.wait_with_output().map_err(Error::io(what))?;
         let said = String::from_utf8_lossy(&output.stdout);
         note(said.trim());
         note(String::from_utf8_lossy(&output.stderr).trim());
@@ -425,6 +428,16 @@ impl Session<'_> {
     fn expect(&self, met: bool, why: impl FnOnce() -> String) -> Result<(), Error> {
         if met { Ok(()) } else { Err(self.failed(why())) }
     }
+}
+
+/// Writes `input` to the child's standard input, closes it and waits for the child. A child that ends without reading
+/// fails the write; its status and what it said come back beside that error, as they say why.
+fn feed(mut child: Child, input: &[u8]) -> std::io::Result<(Output, std::io::Result<()>)> {
+    let fed = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(input));
+    Ok((child.wait_with_output()?, fed))
 }
 
 /// Writes a line to the pane, whose log is what a failed case is read from.
@@ -578,5 +591,21 @@ mod tests {
     fn a_command_line_quotes_what_a_shell_would_split() {
         let argv = ["git", "commit", "-m", "a b", "it's", ""].map(str::to_owned);
         assert_eq!(command_line(&argv), r"git commit -m 'a b' 'it'\''s' ''");
+    }
+
+    #[test]
+    fn a_child_that_does_not_read_keeps_its_status_and_what_it_said() {
+        let child = Command::new("git")
+            .args(["no-such-command"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn_logged()
+            .unwrap();
+        let (output, fed) = feed(child, &vec![b'x'; 4 << 20]).unwrap();
+        assert!(fed.is_err(), "nothing read the input");
+        assert!(!output.status.success(), "its status");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("no-such-command"), "{said}");
     }
 }

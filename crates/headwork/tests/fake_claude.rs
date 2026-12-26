@@ -20,13 +20,14 @@ use headwork_adapters::host::process::ProcessHost;
 use headwork_adapters::host::{Key, TerminalHost as _};
 use headwork_adapters::runtime::{ENV_ROLE, ENV_SESSION};
 use headwork_adapters::spawn::Logged;
-use headwork_core::TaskState;
+use headwork_core::{SessionState, TaskState};
 use headwork_store::{EventFilter, Store, TaskId, all_models};
 
 const HEADWORK: &str = env!("CARGO_BIN_EXE_headwork");
 
 const CLOSES: &str = "a_scripted_task_reports_is_done_exits_and_closes";
 const TYPED: &str = "typed_lines_answer_prompt_and_end_a_session";
+const MISMATCH: &str = "a_step_that_goes_another_way_ends_the_program_with_70";
 
 const SCRIPT: &str = r#"
 [[session]]
@@ -53,6 +54,16 @@ steps = [
     { do = "ask", question = "Again?", header = "Scope", options = ["Yes", "No"] },
     { do = "say", text = "not reached" },
     { do = "crash", code = 9 },
+]
+"#;
+
+const MISMATCH_SCRIPT: &str = r#"
+[[session]]
+steps = [
+    { do = "hook", event = "session-start" },
+    { do = "write", path = "../frozen/notes.txt", content = "no\n", blocked = true },
+    { do = "run", argv = ["git", "status"], fails = true },
+    { do = "say", text = "not reached" },
 ]
 "#;
 
@@ -119,8 +130,9 @@ fn spawned(script: &str) -> (common::TestDir, PathBuf, Store, TaskId) {
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "[machine]\nhost = \"process\"\n\n[project.app]\nmain = \"{}\"\n",
-            slashed(&main)
+            "[machine]\nhost = \"process\"\n\n[project.app]\nmain = \"{}\"\nread_only_paths = [\"{}\"]\n",
+            slashed(&main),
+            slashed(&home.join("projects/frozen"))
         ),
     )
     .unwrap();
@@ -178,6 +190,42 @@ fn count(store: &Store, task: TaskId, kind: &str, holding: &str) -> usize {
         .count()
 }
 
+/// The session's `SessionEnd` hook reached headwork and ended it, and its one ask holds exactly the answer `Yes`.
+fn assert_ended_after_a_yes(store: &Store, task: TaskId) {
+    assert_eq!(
+        count(store, task, "session-end", "prompt_input_exit"),
+        1,
+        "{:?}",
+        events(store, task)
+    );
+    let session = store.session_of(task).unwrap().unwrap();
+    assert_eq!(session.state, SessionState::Ended, "the session");
+    let answers: Vec<String> = events(store, task)
+        .iter()
+        .filter(|(kind, _)| kind == "ask-answered")
+        .map(|(_, data)| {
+            let data: serde_json::Value = serde_json::from_str(data).unwrap();
+            data["answer"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(answers, [r#"{"Go on?":"Yes"}"#], "the answers");
+}
+
+fn a_mismatched_step_ends_with_70() {
+    let (_checkout, home, store, id) = spawned(MISMATCH_SCRIPT);
+    let exit_code = || store.session_of(id).unwrap().unwrap().exit_code;
+    wait_for(&home, "exit code", || exit_code().is_some());
+    assert_eq!(exit_code(), Some(70), "{}", screens(&home));
+    let screens = screens(&home);
+    assert!(screens.contains("fake claude: step 3"), "{screens}");
+    assert!(screens.contains("worker-read-only"), "{screens}");
+    assert!(!screens.contains("not reached"), "{screens}");
+    assert!(
+        !home.join("projects/frozen/notes.txt").exists(),
+        "the refused write"
+    );
+}
+
 fn a_scripted_task_closes() {
     let (checkout, home, store, id) = spawned(SCRIPT);
     let checkout = checkout.path();
@@ -192,6 +240,7 @@ fn a_scripted_task_closes() {
             events(&store, id)
         );
     }
+    assert_ended_after_a_yes(&store, id);
     let used = all_models(&store.usage_task_tokens().unwrap().own(id));
     assert!(
         used.output > 0,
@@ -241,6 +290,7 @@ fn typed_lines_drive_a_session() {
         "`/exit` is no answer: {:?}",
         events(&store, id)
     );
+    assert_ended_after_a_yes(&store, id);
     assert!(
         !screens(&home).contains("not reached"),
         "{}",
@@ -263,9 +313,10 @@ fn main() -> ExitCode {
     }
     let args: Vec<String> = args.collect();
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
-    let tests: [(&str, fn()); 2] = [
+    let tests: [(&str, fn()); 3] = [
         (CLOSES, a_scripted_task_closes),
         (TYPED, typed_lines_drive_a_session),
+        (MISMATCH, a_mismatched_step_ends_with_70),
     ];
     if has("--list") {
         if !has("--ignored") {
