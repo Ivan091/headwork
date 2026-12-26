@@ -1,0 +1,11 @@
+id = "2026-12-26-sidebar-bordered"
+title = "Rewrite the zj-radar sidebar layout: plain background and a border"
+since = "2026-12-26"
+requires = ["headwork"]
+why = """The sidebar's layout is written by `headwork sidebar install` only, so an installed one keeps the old look until it \
+runs again. On a machine without the sidebar this only puts its two files under <home>/zellij/, which changes nothing \
+while zellij_sidebar is off. Sessions made before keep their old sidebar until they are restarted."""
+
+[[step]]
+kind = "agent"
+run = "headwork sidebar install"

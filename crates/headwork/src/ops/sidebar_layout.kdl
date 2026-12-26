@@ -1,11 +1,12 @@
 layout {
     default_tab_template {
         pane split_direction="vertical" {
-            pane size=32 borderless=true {
+            pane size=50 {
                 plugin location="file:{plugin}" {
                     session_tree "false"
                     naming "off"
                     notify "false"
+                    density "comfortable"
                 }
             }
             children
@@ -17,11 +18,12 @@ layout {
 
     new_tab_template {
         pane split_direction="vertical" {
-            pane size=32 borderless=true {
+            pane size=50 {
                 plugin location="file:{plugin}" {
                     session_tree "false"
                     naming "off"
                     notify "false"
+                    density "comfortable"
                 }
             }
             pane focus=true
@@ -33,11 +35,12 @@ layout {
 
     tab_template name="ui" {
         pane split_direction="vertical" {
-            pane size=32 borderless=true {
+            pane size=50 {
                 plugin location="file:{plugin}" {
                     session_tree "false"
                     naming "off"
                     notify "false"
+                    density "comfortable"
                 }
             }
             children

@@ -171,12 +171,19 @@ desk and every worker end with it.
 ## Sidebar
 
 `[machine] zellij_sidebar = true` (opt-in, any `zellij_sessions`) gives the sessions headwork creates the
-[zj-radar](https://github.com/marktoda/zj-radar) v0.12.0 sidebar and sends it each session's state. `headwork sidebar install`
-downloads `zj_radar.wasm` (SHA-256 pinned in `ops/sidebar.rs`; a wrong one writes nothing) to `<home>/zellij/` beside the
-layout `sidebar.kdl`: the sidebar on the left, the status bar, no tab bar, `session_tree "false"`, `naming "off"` (else the
-plugin renames tabs, and headwork finds tabs by name) and `notify "false"`. It never writes Zellij's `permissions.kdl`: grant
-once in the sidebar (Alt+h, then y). `doctor` `zellij-sidebar` checks the plugin, the layout and that each headwork session
-has the sidebar pane; a session made before has none until it is restarted.
+[zj-radar](https://github.com/marktoda/zj-radar) v0.12.0 sidebar and sends it each session's state. `headwork sidebar
+install` downloads `zj_radar.wasm` (SHA-256 pinned in `ops/sidebar.rs`; a wrong one writes nothing) to `<home>/zellij/`
+beside the layout `sidebar.kdl`: the sidebar on the left in a bordered pane 50 columns wide (zj-radar cuts a tab name at
+40 characters, and all 40 fit), the status bar without a border, no tab bar, `session_tree "false"`, `naming "off"`
+(else the plugin renames tabs, and headwork finds tabs by name), `notify "false"` and `density "comfortable"`. The
+default density `cards` paints its own panel, bluish when the panes report no colours, as they do on Windows;
+`comfortable` keeps the terminal's background. It never writes Zellij's `permissions.kdl`: grant once in the sidebar
+(Alt+h, then y). `doctor` `zellij-sidebar` checks the plugin, the layout and that each headwork session has the sidebar
+pane; a session made before has none until it is restarted. Only `sidebar install` writes the layout, not `headwork
+update`, so rerun it after the layout changes; sessions made before keep their old one. Tabs opened before the
+permission grant can go on saying "needs permission"; reload them with `zellij -s <session> action
+start-or-reload-plugin -c session_tree=false,naming=off,notify=false,density=comfortable
+file:<home>/zellij/zj_radar.wasm` (`doctor` `zellij-sidebar` does not see this state).
 
 `session_tree` stays off, so with `zellij_sessions = "project"` the sidebar lists only its own session's tabs; only `"one"`
 shows everything in one place (`docs/decisions/2026-12-24-one-session-with-sidebar.md`).
