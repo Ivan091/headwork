@@ -769,6 +769,19 @@ enum DevAction {
 /// What `job` does.
 #[derive(Debug, Subcommand)]
 enum JobAction {
+    /// Run a job and hold every process it starts, for headwork's own use on Windows.
+    #[command(hide = true)]
+    Hold {
+        /// What the names of the files a stop and its holder talk through begin with.
+        #[arg(long)]
+        files: PathBuf,
+        /// The gate the command runs under.
+        #[arg(long, value_parser = one_of::<headwork_core::gate::GateClass>())]
+        gate: Option<headwork_core::gate::GateClass>,
+        /// The command and its arguments, after `--`.
+        #[arg(last = true, required = true, num_args = 1..)]
+        command: Vec<std::ffi::OsString>,
+    },
     /// Start a parked job again with its stored command line, also one its session stopped on purpose.
     Start {
         /// The job's id, as `headwork jobs` lists it.
@@ -2006,6 +2019,18 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         }
         Command::Restore { copy, json } => return restore_command(copy, json, out),
         Command::Gate { action } => return gate_command(action, out),
+        Command::Job {
+            action:
+                JobAction::Hold {
+                    files,
+                    gate,
+                    command,
+                },
+        } => {
+            let home = gate.map(|_| Home::locate()).transpose()?;
+            let code = headwork::ops::job_hold::hold(home, &files, gate, command)?;
+            return Ok(ExitCode::from(code));
+        }
         Command::Sidebar {
             action: SidebarAction::Install,
         } => return sidebar_install_command(out),
@@ -2325,6 +2350,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Update { .. }
         | Command::Release { .. }
         | Command::Rule { .. }
+        | Command::Job { .. }
         | Command::Dev { .. } => Ok(ExitCode::SUCCESS),
     }
 }

@@ -1349,7 +1349,9 @@ impl<'b> Run<'_, 'b> {
             return Ok(());
         }
         let shell = self.env().shell();
-        for (job, outcome) in super::jobs::restart_lost(self.store, &shell, self.actor())? {
+        for (job, outcome) in
+            super::jobs::restart_lost(self.store, &shell, self.env().exe, self.actor())?
+        {
             let task = job.task_id;
             let detail =
                 serde_json::json!({ "job": job.id, "label": job.label, "outcome": outcome });

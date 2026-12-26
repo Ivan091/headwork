@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use headwork::home::Home;
 use headwork::ops::Env;
-use headwork::ops::jobs::{Registration, register};
+#[cfg(windows)]
+use headwork::ops::jobs::start;
+use headwork::ops::jobs::{Registration, register, stop};
 use headwork::ops::launch::{StartMode, claude_command, first_prompt};
 use headwork::ops::park::{ParkOptions, RecapSource, park};
 use headwork::ops::recap::mechanical;
@@ -30,6 +32,8 @@ use headwork_core::{
     Actor, AskKind, Config, JobMove, JobState, MachineMode, Model, ParkCause, PermissionMode,
     ProjectName, RecapKind, Slug, TaskRequest, TaskShape, TaskState, Trigger,
 };
+#[cfg(windows)]
+use headwork_store::JobRow;
 use headwork_store::{EVENT_TOOL, EventFilter, NewAsk, NewRecap, NewTask, PrSeen, Store, Task};
 
 const EXE: &str = "S:/bin/headwork.exe";
@@ -3577,7 +3581,7 @@ fn a_lost_epic_child_keeps_the_keep_set_on_its_live_task() {
 
 fn stop_job(w: &mut World, id: i64, cause: ParkCause) {
     let row = w.store.job(id).unwrap().unwrap();
-    headwork::ops::jobs::stop(
+    stop(
         &mut w.store,
         &row,
         cause,
@@ -3615,6 +3619,9 @@ fn a_resume_leaves_a_job_stopped_on_purpose_and_starts_one_a_park_or_a_loss_park
     let held = rerun_job(&mut w, &sand, &session, "held");
     let parked = rerun_job(&mut w, &sand, &session, "parked");
     let lost = rerun_job(&mut w, &sand, &session, "lost");
+    let mut lost_process = w.children.pop().unwrap();
+    lost_process.kill().unwrap();
+    lost_process.wait().unwrap();
     stop_job(&mut w, held, ParkCause::Stopped);
     w.store
         .set_job_state(
@@ -4132,5 +4139,404 @@ fn a_queue_start_without_a_recap_passes_no_fresh_and_a_resume_names_the_newest_s
             task.id
         )),
         "{resumed}"
+    );
+}
+
+/// A script that runs itself again and leaves a grandchild no parent link reaches, writing a heartbeat.
+#[cfg(windows)]
+const SCRIPT: &str = r#"#!/usr/bin/env bash
+if [ -z "${COPIED:-}" ]; then
+    COPIED=1 exec bash "$0" "$1"
+fi
+( bash -c 'for i in $(seq 600); do echo beat >> "$0"; sleep 0.2; done' "$1" & )
+sleep 120
+"#;
+
+#[cfg(windows)]
+const HEADWORK: &str = std::env!("CARGO_BIN_EXE_headwork");
+
+#[cfg(windows)]
+macro_rules! built {
+    ($w:expr) => {
+        Env {
+            exe: Path::new(HEADWORK),
+            ..env!($w)
+        }
+    };
+}
+
+#[cfg(windows)]
+fn slashed(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+/// A job that runs `script`, saved in the test folder, through `line`, with the heartbeat file as its argument.
+#[cfg(windows)]
+fn script_job(w: &World, script: &str, line: &str) -> anyhow::Result<Registration> {
+    let path = w.dir.path().join("worker.sh");
+    std::fs::write(&path, script)?;
+    let line = format!(
+        "{line} '{}' '{}'",
+        slashed(&path),
+        slashed(&w.dir.path().join("beats.txt")),
+    );
+    Ok(Registration {
+        label: "dummy".to_owned(),
+        argv: vec!["bash".to_owned(), "-c".to_owned(), line],
+        cwd: Some(slashed(w.dir.path())),
+        pid: None,
+        park_policy: Some(ParkPolicy::Rerun),
+        checkpoint_path: None,
+        restart: Some(true),
+        gate: None,
+    })
+}
+
+/// The dummy job: the script run through `headwork gate run`, started by the built program.
+#[cfg(windows)]
+fn start_dummy(w: &mut World, task: &Task, session: &str) -> anyhow::Result<JobRow> {
+    let line = format!(
+        "HEADWORK_HOME='{}' HEADWORK_GATE_OFF=1 '{}' gate run cpu -- bash",
+        slashed(w.home.root()),
+        slashed(Path::new(HEADWORK)),
+    );
+    let registration = script_job(w, SCRIPT, &line)?;
+    start(&mut w.store, &built!(w), task, session, &registration)
+}
+
+#[cfg(windows)]
+fn beat_bytes(w: &World) -> u64 {
+    std::fs::metadata(w.dir.path().join("beats.txt")).map_or(0, |meta| meta.len())
+}
+
+#[cfg(windows)]
+fn beating(w: &World) -> bool {
+    let before = beat_bytes(w);
+    std::thread::sleep(Duration::from_millis(1500));
+    beat_bytes(w) > before
+}
+
+#[cfg(windows)]
+fn wait_for_beats(w: &World) {
+    let before = beat_bytes(w);
+    let limit = Instant::now() + Duration::from_secs(60);
+    while beat_bytes(w) <= before {
+        assert!(Instant::now() < limit, "the job's grandchild never wrote");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn park_ends_an_orphaned_grandchild_and_resume_runs_one_copy() {
+    let mut w = world();
+    let (task, session, _) = w.working("train");
+    let job = start_dummy(&mut w, &task, &session).unwrap();
+    wait_for_beats(&w);
+
+    let report = park(&mut w.store, &built!(w), quick(500)).unwrap();
+    assert!(
+        report.jobs.iter().all(|job| !job.left_running),
+        "{report:?}"
+    );
+    assert!(!beating(&w), "the park ended the grandchild");
+    assert_eq!(
+        w.store.job(job.id).unwrap().unwrap().state,
+        JobState::Parked
+    );
+
+    let options = ResumeOptions {
+        logon: false,
+        wait_for_host: Duration::ZERO,
+        claude_dir: claude_dir_with(&w, &[]),
+    };
+    resume(&mut w.store, &built!(w), &options).unwrap();
+    wait_for_beats(&w);
+    assert_eq!(
+        w.store.job(job.id).unwrap().unwrap().state,
+        JobState::Running
+    );
+
+    park(&mut w.store, &built!(w), quick(500)).unwrap();
+    assert!(!beating(&w), "nothing is left");
+}
+
+#[test]
+#[cfg(windows)]
+fn no_second_copy_starts_while_the_first_one_lives() {
+    let mut w = world();
+    let (task, session, _) = w.working("train");
+    let job = start_dummy(&mut w, &task, &session).unwrap();
+    wait_for_beats(&w);
+
+    let second = start_dummy(&mut w, &task, &session);
+    let pid = job.pid.unwrap();
+    let identity = headwork_adapters::proc::identify(pid).unwrap();
+    headwork_adapters::proc::kill_one(pid, &identity).unwrap();
+    assert!(dead(pid), "the job's own process is gone");
+    let orphaned = beating(&w);
+
+    let refused = second.unwrap_err().to_string();
+    assert!(refused.contains("still run"), "{refused}");
+    assert!(
+        !orphaned,
+        "everything the job started ends with its own process"
+    );
+
+    let again = start_dummy(&mut w, &task, &session).unwrap();
+    wait_for_beats(&w);
+    stop(
+        &mut w.store,
+        &again,
+        ParkCause::Stopped,
+        "test",
+        Actor::User,
+    )
+    .unwrap();
+    assert!(!beating(&w), "the stop ended the grandchild");
+}
+
+/// Leaves, on its first run only, a process named like a Zellij server, which no stop ends.
+#[cfg(windows)]
+const STUBBORN: &str = r"#!/usr/bin/env bash
+if [ ! -f survivor.started ]; then
+    touch survivor.started
+    HEADWORK_PARK_ROLE=sleeper ./zellij.exe --exact helper_sleeper --ignored --test-threads=1 --skip --server &
+fi
+sleep 120
+";
+
+#[cfg(windows)]
+fn start_stubborn(w: &mut World, task: &Task, session: &str) -> JobRow {
+    std::fs::copy(
+        std::env::current_exe().unwrap(),
+        w.dir.path().join("zellij.exe"),
+    )
+    .unwrap();
+    let registration = script_job(w, STUBBORN, "bash").unwrap();
+    start(&mut w.store, &built!(w), task, session, &registration).unwrap()
+}
+
+/// Ends the process a stop named as still running, as the user would by hand.
+#[cfg(windows)]
+fn end_survivor(left: &str) {
+    let pid = left
+        .split("zellij.exe ")
+        .nth(1)
+        .and_then(|rest| rest.split([',', '.']).next())
+        .unwrap();
+    let ended = Command::new("taskkill")
+        .args(["/F", "/PID", pid.trim()])
+        .output()
+        .unwrap();
+    assert!(ended.status.success(), "{ended:?}");
+}
+
+#[cfg(windows)]
+fn wait_for_survivor(w: &World) {
+    let flag = w.dir.path().join("survivor.started");
+    let limit = Instant::now() + Duration::from_secs(60);
+    while !flag.exists() {
+        assert!(Instant::now() < limit, "the survivor never started");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+}
+
+#[cfg(windows)]
+fn settle_within(w: &mut World, job: i64) -> (JobState, Option<ParkCause>) {
+    let limit = Instant::now() + Duration::from_secs(30);
+    loop {
+        headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+        let row = w.store.job(job).unwrap().unwrap();
+        if row.state != JobState::Stopping || Instant::now() >= limit {
+            return (row.state, row.park_cause);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn a_park_names_what_would_not_go_and_the_job_starts_again_once_it_is_gone() {
+    let mut w = world();
+    let (task, session, _) = w.working("train");
+    let job = start_stubborn(&mut w, &task, &session);
+    wait_for_survivor(&w);
+
+    let report = park(&mut w.store, &built!(w), quick(500)).unwrap();
+    assert!(!report.safe_to_restart, "{report:?}");
+    let left = report.jobs.iter().find(|job| job.left_running).unwrap();
+    assert!(left.outcome.contains("zellij.exe"), "{left:?}");
+    assert_eq!(
+        w.store.job(job.id).unwrap().unwrap().state,
+        JobState::Stopping
+    );
+    assert!(
+        headwork::ops::jobs::has_running_job(&w.store, task.id).unwrap(),
+        "the job still counts as running"
+    );
+
+    end_survivor(&left.outcome);
+    assert_eq!(
+        settle_within(&mut w, job.id),
+        (JobState::Parked, Some(ParkCause::Lost)),
+        "a resume or the tick starts it again"
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn a_job_stop_that_gives_up_holds_the_job_once_it_is_gone() {
+    let mut w = world();
+    let (task, session, _) = w.working("train");
+    let job = start_stubborn(&mut w, &task, &session);
+    wait_for_survivor(&w);
+
+    let left = stop(&mut w.store, &job, ParkCause::Stopped, "test", Actor::User)
+        .unwrap()
+        .unwrap();
+    end_survivor(&left);
+    assert_eq!(
+        settle_within(&mut w, job.id),
+        (JobState::Parked, Some(ParkCause::Stopped))
+    );
+}
+
+#[test]
+fn a_resume_leaves_a_job_parked_while_a_copy_of_it_lives() {
+    let mut w = world();
+    let (sand, session, _) = w.working("sand");
+    let first = rerun_job(&mut w, &sand, &session, "copy");
+    let second = rerun_job(&mut w, &sand, &session, "copy");
+    w.store
+        .set_job_state(
+            second,
+            JobMove::Parked(ParkCause::Lost),
+            Some("lost: the host was lost"),
+            Actor::Tick,
+        )
+        .unwrap();
+    let started = headwork::ops::jobs::restart_lost(
+        &mut w.store,
+        Path::new("bash"),
+        Path::new("no-headwork"),
+        Actor::Tick,
+    )
+    .unwrap();
+    assert!(started[0].1.contains("still run"), "{started:?}");
+    let row = w.store.job(second).unwrap().unwrap();
+    assert_eq!(
+        (row.state, row.park_cause),
+        (JobState::Parked, Some(ParkCause::Park)),
+        "no longer lost, so the tick says it once; the live one is job {first}"
+    );
+    assert!(row.note.unwrap().contains("still run"));
+}
+
+#[test]
+#[cfg(windows)]
+fn a_held_job_that_ends_takes_what_it_left_in_the_background() {
+    let mut w = world();
+    let (task, session, _) = w.working("train");
+    let script = r#"#!/usr/bin/env bash
+( bash -c 'for i in $(seq 600); do echo beat >> "$0"; sleep 0.2; done' "$1" & )
+sleep 3
+"#;
+    let registration = script_job(&w, script, "bash").unwrap();
+    let job = start(&mut w.store, &built!(w), &task, &session, &registration).unwrap();
+    wait_for_beats(&w);
+    assert!(dead(job.pid.unwrap()), "the holder leaves with its command");
+    assert!(!beating(&w), "nothing is left in the background");
+}
+
+/// Runs `headwork job start` of the built program over the test's home, so a gated job gets its gate there.
+#[cfg(windows)]
+fn start_by_command(w: &World, job: i64) -> std::process::Output {
+    let main = slashed(&w.dir.path().join("demo"));
+    std::fs::write(
+        w.home.root().join("config.toml"),
+        format!(
+            "[machine]\n\n[project.demo]\nmain = \"{main}\"\nworktree_new = \"builtin\"\n\
+             worktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n"
+        ),
+    )
+    .unwrap();
+    Command::new(HEADWORK)
+        .args(["job", "start", &job.to_string()])
+        .env(headwork::home::HOME_VAR, w.home.root())
+        .env("HEADWORK_GATE_DIR", w.dir.path().join("slots"))
+        .env_remove("HEADWORK_GATE_HELD")
+        .env_remove("HEADWORK_GATE_OFF")
+        .env_remove("CI")
+        .output()
+        .unwrap()
+}
+
+#[test]
+#[cfg(windows)]
+fn a_gated_job_runs_through_the_gate_inside_its_holder() {
+    let mut w = world();
+    let (task, session, _) = w.working("train");
+    let script = "#!/usr/bin/env bash\necho \"held=$HEADWORK_GATE_HELD\" > \"$1\"\n";
+    let mut registration = script_job(&w, script, "bash").unwrap();
+    registration.argv = vec![
+        "bash".to_owned(),
+        slashed(&w.dir.path().join("worker.sh")),
+        slashed(&w.dir.path().join("beats.txt")),
+    ];
+    registration.gate = Some(headwork_core::gate::GateClass::Cpu);
+    let job = register(&mut w.store, &built!(w), &task, &session, &registration).unwrap();
+    stop(&mut w.store, &job, ParkCause::Stopped, "test", Actor::User).unwrap();
+    let started = start_by_command(&w, job.id);
+    assert!(started.status.success(), "{started:?}");
+    let written = w.dir.path().join("beats.txt");
+    let limit = Instant::now() + Duration::from_secs(60);
+    while std::fs::read_to_string(&written).map_or(true, |text| !text.ends_with('\n')) {
+        assert!(Instant::now() < limit, "the gated job never ran");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&written).unwrap().trim(),
+        "held=cpu"
+    );
+}
+
+#[test]
+fn a_job_a_stop_gave_up_on_lives_while_a_process_it_named_does() {
+    let mut w = world();
+    let (sand, session, _) = w.working("sand");
+    let job = rerun_job(&mut w, &sand, &session, "train");
+    let mut root = w.children.pop().unwrap();
+    root.kill().unwrap();
+    root.wait().unwrap();
+    let survivor = w.sleeper();
+    let image = headwork_adapters::proc::identify(survivor).unwrap().image;
+    let note = format!("still running after a park's stop: {image} {survivor}");
+    w.store
+        .set_job_state(job, JobMove::Stopping, Some(&note), Actor::User)
+        .unwrap();
+
+    headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+    let row = w.store.job(job).unwrap().unwrap();
+    assert_eq!(row.state, JobState::Stopping, "the survivor lives");
+    assert!(headwork::ops::jobs::has_running_job(&w.store, sand.id).unwrap());
+    assert!(
+        headwork::ops::jobs::blocker(&w.store, &row)
+            .unwrap()
+            .is_some(),
+        "no second copy"
+    );
+    let left = stop(&mut w.store, &row, ParkCause::Park, "again", Actor::User).unwrap();
+    assert!(left.is_some(), "a stop does not record it over");
+
+    let mut child = w.children.pop().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+    let row = w.store.job(job).unwrap().unwrap();
+    assert_eq!(
+        (row.state, row.park_cause),
+        (JobState::Parked, Some(ParkCause::Lost))
     );
 }

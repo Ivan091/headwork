@@ -540,12 +540,13 @@ fn resume_task(
 
 /// Starts the parked jobs again, leaving those stopped on purpose, and returns both lists.
 fn restart_jobs(store: &mut Store, env: &Env<'_>) -> Result<(Vec<RestartedJob>, Vec<StoppedJob>)> {
+    jobs::settle_left(store, env.actor)?;
     let (stopped, parked): (Vec<_>, Vec<_>) = store
         .jobs_in(JobState::Parked, None)?
         .into_iter()
         .partition(|job| job.park_cause == Some(ParkCause::Stopped));
     let parked = parked.into_iter().filter(|job| job.restart).collect();
-    let restarted = jobs::restart_parked(store, parked, &env.shell(), env.actor)?
+    let restarted = jobs::restart_parked(store, parked, &env.shell(), env.exe, env.actor)?
         .into_iter()
         .map(|(job, outcome)| RestartedJob {
             label: job.label,
@@ -625,6 +626,7 @@ fn write_summary(
         .jobs_in(JobState::Failed, None)?
         .into_iter()
         .chain(store.jobs_in(JobState::Running, None)?)
+        .chain(store.jobs_in(JobState::Stopping, None)?)
         .filter_map(|job| job.note.map(|note| format!("- {}: {note}", job.label)))
         .collect();
     if !lost.is_empty() {

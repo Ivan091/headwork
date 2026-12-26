@@ -88,6 +88,8 @@ pub struct ParkedSession {
 /// What happened to one job.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParkedJob {
+    /// The job.
+    pub id: i64,
     /// Its label.
     pub label: String,
     /// What happened.
@@ -211,8 +213,14 @@ pub fn parked_notice(park: i64, sessions: &[ParkedSession], jobs: &[ParkedJob]) 
         if stuck_jobs > 0 {
             parts.push(format!("{stuck_jobs} job(s)"));
         }
+        let named = jobs
+            .iter()
+            .filter(|job| job.left_running)
+            .fold(String::new(), |named, job| {
+                named + " Job `" + &job.label + "`: " + &job.outcome + "."
+            });
         format!(
-            "not safe to restart yet: {} did not stop; `headwork board` shows what is left",
+            "not safe to restart yet: {} did not stop; `headwork board` shows what is left.{named}",
             parts.join(" and ")
         )
     };
@@ -311,26 +319,52 @@ fn ask_for_recap(env: &Env<'_>, surface: &SurfaceId) -> Result<()> {
 fn stop_fast_jobs(store: &mut Store, env: &Env<'_>) -> Result<Vec<ParkedJob>> {
     let mut out = Vec::new();
     for job in jobs::refresh(store, env.actor)? {
-        if job.state == JobState::Running && job.park_policy == ParkPolicy::Rerun {
-            jobs::stop(
-                store,
-                &job,
-                ParkCause::Park,
-                "stopped for the park; it runs again after the resume",
-                env.actor,
-            )?;
-            out.push(ParkedJob {
-                label: job.label.clone(),
-                outcome: if job.restart {
-                    "stopped, will rerun".to_owned()
-                } else {
-                    "stopped, not restarted".to_owned()
-                },
-                left_running: false,
-            });
+        if let Some(cause) = jobs::left_by(&job) {
+            out.push(stop_again(store, env, &job, cause)?);
+        } else if job.state == JobState::Running && job.park_policy == ParkPolicy::Rerun {
+            let done = if job.restart {
+                "stopped, will rerun"
+            } else {
+                "stopped, not restarted"
+            };
+            let note = "stopped for the park; it runs again after the resume";
+            out.push(stop_for_park(store, env, &job, note, done)?);
         }
     }
     Ok(out)
+}
+
+/// Stops a job for the park; it is left running, named with its processes, when they would not go.
+fn stop_for_park(
+    store: &mut Store,
+    env: &Env<'_>,
+    job: &JobRow,
+    note: &str,
+    done: &str,
+) -> Result<ParkedJob> {
+    let left = jobs::stop(store, job, ParkCause::Park, note, env.actor)?;
+    Ok(ParkedJob {
+        id: job.id,
+        label: job.label.clone(),
+        left_running: left.is_some(),
+        outcome: left.unwrap_or_else(|| done.to_owned()),
+    })
+}
+
+/// Tries once more to stop a job an earlier stop gave up on, keeping why it was stopped.
+fn stop_again(
+    store: &mut Store,
+    env: &Env<'_>,
+    job: &JobRow,
+    cause: ParkCause,
+) -> Result<ParkedJob> {
+    let left = jobs::stop(store, job, cause, "stopped for the park", env.actor)?;
+    Ok(ParkedJob {
+        id: job.id,
+        label: job.label.clone(),
+        left_running: left.is_some(),
+        outcome: left.unwrap_or_else(|| "stopped".to_owned()),
+    })
 }
 
 fn checkpoint_fresh(job: &JobRow, since: SystemTime) -> bool {
@@ -349,23 +383,18 @@ fn settle_jobs(
 ) -> Result<bool> {
     let mut waiting = false;
     for job in jobs::refresh(store, env.actor)? {
-        if job.state != JobState::Running {
+        if job.state != JobState::Running || done.iter().any(|seen| seen.id == job.id) {
             continue;
         }
         match job.park_policy {
             ParkPolicy::Checkpoint if checkpoint_fresh(&job, began) => {
-                jobs::stop(
+                done.push(stop_for_park(
                     store,
+                    env,
                     &job,
-                    ParkCause::Park,
                     "stopped after a fresh checkpoint",
-                    env.actor,
-                )?;
-                done.push(ParkedJob {
-                    label: job.label.clone(),
-                    outcome: "stopped at a fresh checkpoint".to_owned(),
-                    left_running: false,
-                });
+                    "stopped at a fresh checkpoint",
+                )?);
             }
             ParkPolicy::Checkpoint | ParkPolicy::Finish => waiting = true,
             ParkPolicy::Rerun => {}
@@ -376,29 +405,24 @@ fn settle_jobs(
 
 fn force_jobs(store: &mut Store, env: &Env<'_>, done: &mut Vec<ParkedJob>) -> Result<()> {
     for job in jobs::refresh(store, env.actor)? {
-        if job.state != JobState::Running {
+        if job.state != JobState::Running || done.iter().any(|seen| seen.id == job.id) {
             continue;
         }
         match job.park_policy {
             ParkPolicy::Checkpoint => {
-                jobs::stop(
+                done.push(stop_for_park(
                     store,
+                    env,
                     &job,
-                    ParkCause::Park,
                     "stopped at the deadline without a fresh checkpoint; work since the last one is lost",
-                    env.actor,
-                )?;
-                done.push(ParkedJob {
-                    label: job.label.clone(),
-                    outcome: "stopped at the deadline, work since its last checkpoint is lost"
-                        .to_owned(),
-                    left_running: false,
-                });
+                    "stopped at the deadline, work since its last checkpoint is lost",
+                )?);
             }
             ParkPolicy::Finish | ParkPolicy::Rerun => {
                 let note = "left running at the park; a restart ends it";
                 store.set_job_state(job.id, JobMove::Running, Some(note), env.actor)?;
                 done.push(ParkedJob {
+                    id: job.id,
                     label: job.label.clone(),
                     outcome: note.to_owned(),
                     left_running: true,
@@ -541,8 +565,9 @@ mod tests {
 
     fn job(left_running: bool) -> ParkedJob {
         ParkedJob {
+            id: 1,
             label: "render".to_owned(),
-            outcome: String::new(),
+            outcome: "still running after a stop: bash.exe 5".to_owned(),
             left_running,
         }
     }
@@ -563,6 +588,10 @@ mod tests {
             "{stuck_job}"
         );
         assert!(!stuck_job.contains("session(s) did"), "{stuck_job}");
+        assert!(
+            stuck_job.contains("Job `render`: still running after a stop: bash.exe 5."),
+            "{stuck_job}"
+        );
         let both = parked_notice(3, &[session(Some("x"))], &[job(true)]);
         assert!(
             both.contains("1 session(s) and 1 job(s) did not stop"),
