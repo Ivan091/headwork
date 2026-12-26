@@ -30,7 +30,9 @@ use headwork::ops::rules::{
 use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
 use headwork::ops::standing::ReleaseVia;
 use headwork::ops::waiting::FakeSlots;
-use headwork_adapters::git::{FakeGit, PrInfo, PrState};
+use headwork_adapters::git::{
+    CheckInfo, FakeGit, GitHost, GitHostError, PrActivity, PrBatchRead, PrComment, PrInfo, PrState,
+};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::{SidebarStatus, SidebarTask};
 use headwork_core::backlog::LoopSpec;
@@ -10024,7 +10026,7 @@ fn a_failed_post_on_a_comment_still_on_the_host_keeps_the_original_error() {
     w.prs.set_posts_down(true);
     w.prs.set_comments(
         COMMENT_PR,
-        vec![headwork_adapters::git::PrComment {
+        vec![PrComment {
             id: "IC_1".to_owned(),
             database_id: Some(1),
             kind: headwork_core::pr_comments::CommentKind::Issue,
@@ -12263,4 +12265,116 @@ fn job_stop_holds_a_job_until_job_start_gets_its_id() {
         .unwrap();
     let (is_error, text) = call(&mut w, "job_start", json!({ "id": foreign }));
     assert!(is_error && text.contains("of yours"), "{text}");
+}
+
+/// A git host whose first lookup of a pull request lets the tick's `merged` transition land, as a tick between the lookup
+/// and the transitions of a close does.
+#[derive(Debug)]
+struct MergedMeanwhile<'a> {
+    inner: &'a FakeGit,
+    tick: std::cell::RefCell<Option<(Store, headwork_store::TaskId)>>,
+}
+
+impl MergedMeanwhile<'_> {
+    fn land(&self) {
+        if let Some((mut store, task)) = self.tick.borrow_mut().take() {
+            let merged = Trigger::Merged {
+                source: headwork_core::lifecycle::MergeSource::GitHost,
+                policy: headwork_core::lifecycle::MergePolicy::Deliver,
+            };
+            store.transition(task, &merged, Actor::Tick).unwrap();
+        }
+    }
+}
+
+impl GitHost for MergedMeanwhile<'_> {
+    fn pr_for_branch(&self, dir: &Path, branch: &str) -> Result<Option<PrInfo>, GitHostError> {
+        self.land();
+        self.inner.pr_for_branch(dir, branch)
+    }
+
+    fn pr_by_url(&self, url: &str) -> Result<Option<PrInfo>, GitHostError> {
+        self.land();
+        self.inner.pr_by_url(url)
+    }
+
+    fn pr_by_number(&self, dir: &Path, number: i64) -> Result<Option<PrInfo>, GitHostError> {
+        self.land();
+        self.inner.pr_by_number(dir, number)
+    }
+
+    fn pr_checks(&self, dir: &Path, number: i64) -> Result<Vec<CheckInfo>, GitHostError> {
+        self.inner.pr_checks(dir, number)
+    }
+
+    fn pr_checks_by_url(&self, url: &str) -> Result<Vec<CheckInfo>, GitHostError> {
+        self.inner.pr_checks_by_url(url)
+    }
+
+    fn pr_text_by_url(&self, url: &str) -> Result<String, GitHostError> {
+        self.inner.pr_text_by_url(url)
+    }
+
+    fn pr_comments(&self, url: &str) -> Result<Vec<PrComment>, GitHostError> {
+        self.inner.pr_comments(url)
+    }
+
+    fn pr_activity(
+        &self,
+        repo: &str,
+        since: Option<&str>,
+    ) -> Result<Vec<PrActivity>, GitHostError> {
+        self.inner.pr_activity(repo, since)
+    }
+
+    fn pr_comments_many(
+        &self,
+        repo: &str,
+        numbers: &[i64],
+    ) -> Result<Vec<PrBatchRead>, GitHostError> {
+        self.inner.pr_comments_many(repo, numbers)
+    }
+
+    fn post_pr_reply(
+        &self,
+        url: &str,
+        thread: Option<&str>,
+        body: &str,
+    ) -> Result<String, GitHostError> {
+        self.inner.post_pr_reply(url, thread, body)
+    }
+
+    fn current_user(&self) -> Result<String, GitHostError> {
+        self.inner.current_user()
+    }
+}
+
+#[test]
+fn a_close_that_the_ticks_merge_overtakes_closes_all_the_same() {
+    let mut w = world("", false);
+    w.start();
+    w.reported();
+    record_pr(&mut w);
+    let opened = Trigger::ReviewOpened { repo_allowed: true };
+    w.store
+        .transition(w.task.id, &opened, Actor::Worker)
+        .unwrap();
+    w.prs.set("sand", pr(PrState::Merged));
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Worker,
+    };
+    let git = MergedMeanwhile {
+        inner: &w.prs,
+        tick: std::cell::RefCell::new(Some((w.home.open_store().unwrap(), w.task.id))),
+    };
+    headwork::ops::close::begin_own_close(&mut w.store, &env, &git, w.task.id).unwrap();
+    assert!(
+        git.tick.borrow().is_none(),
+        "the merge landed during the close"
+    );
+    assert_eq!(w.state(), TaskState::Closing);
 }
