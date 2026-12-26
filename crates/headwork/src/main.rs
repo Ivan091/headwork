@@ -1839,8 +1839,13 @@ fn forward_if_launcher() -> Option<ExitCode> {
 )]
 fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
     let despite_pause = cli.despite_pause;
-    if !matches!(cli.command, Command::Dev { .. } | Command::Eval { .. }) {
-        sandboxed::refuse_over_sandbox(&cli.command)?;
+    if !matches!(cli.command, Command::Dev { .. } | Command::Eval { .. })
+        && let Err(error) = sandboxed::refuse_over_sandbox(&cli.command)
+    {
+        if let Command::Hook { event } = cli.command {
+            return Ok(failed_hook(event, &error));
+        }
+        return Err(error);
     }
     let command = match cli.command {
         Command::Dev { action } => return dev_command(action, out),
@@ -4129,21 +4134,25 @@ fn hook_command(event: HookEvent, out: &mut impl Write) -> ExitCode {
                 1
             })
         }
-        Err(error) => {
-            let written = writeln!(
-                io::stderr().lock(),
-                "headwork hook {}: {error:#}",
-                event.claude_name()
-            );
-            ExitCode::from(if event == HookEvent::PreToolUse && over_eval_home() {
-                2
-            } else if written.is_ok() {
-                1
-            } else {
-                3
-            })
-        }
+        Err(error) => failed_hook(event, &error),
     }
+}
+
+/// Reports a hook that could not answer: exit 1, which lets the turn go on, but 2, which blocks the call, for a tool call
+/// over an eval home.
+fn failed_hook(event: HookEvent, error: &anyhow::Error) -> ExitCode {
+    let written = writeln!(
+        io::stderr().lock(),
+        "headwork hook {}: {error:#}",
+        event.claude_name()
+    );
+    ExitCode::from(if event == HookEvent::PreToolUse && over_eval_home() {
+        2
+    } else if written.is_ok() {
+        1
+    } else {
+        3
+    })
 }
 
 /// Whether this process runs over an eval home, as `HEADWORK_HOME` is written or as it resolves: there a tool call no rule
@@ -5301,6 +5310,30 @@ fn dispatch_command(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod git_probe_tests {
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests fail loudly on an unexpected error"
+    )]
+
+    use super::*;
+
+    #[test]
+    fn hooks_over_an_eval_home_never_ask_the_git_host() {
+        let url = "https://github.com/Ivan091/headwork/pull/1";
+        let parent = Path::new("target");
+        let eval = Home::at(Some(parent.join("headwork-eval/probe-test"))).unwrap();
+        let asked = git_probe(&eval).pr_merged(url).unwrap_err();
+        assert!(asked.contains("asks no git host"), "{asked}");
+        let sandbox = Home::at(Some(parent.join("headwork-dev/probe-test"))).unwrap();
+        let asked = git_probe(&sandbox).pr_merged(url).unwrap_err();
+        assert!(asked.contains("asks no git host"), "{asked}");
+        let plain = Home::at(Some(parent.join("probe-test"))).unwrap();
+        assert_eq!(format!("{:?}", git_probe(&plain)), "Git", "the real one");
+    }
 }
 
 #[cfg(test)]

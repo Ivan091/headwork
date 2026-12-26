@@ -499,6 +499,21 @@ fn bash_hook(checkout: &Checkout, home: &Path, event: &str, cwd: &Path, command:
     child.wait().unwrap().code().unwrap()
 }
 
+/// Makes `link` lead to the folder `to`: a symbolic link, on Windows a junction, which needs no right to make.
+fn link_folder(to: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, to].map(|path| path.display().to_string().replace('/', "\\")))
+            .output_logged()
+            .unwrap();
+        assert!(made.status.success(), "mklink: {}", stderr(&made));
+    }
+}
+
 #[test]
 fn a_hook_that_cannot_judge_a_call_over_an_eval_home_refuses_it() {
     let checkout = Checkout::new();
@@ -516,6 +531,16 @@ fn a_hook_that_cannot_judge_a_call_over_an_eval_home_refuses_it() {
     );
     assert_eq!(hook(&root, "pre-tool-use"), 2, "blocked, not let through");
     assert_eq!(hook(&root, "stop"), 1, "only a tool call is blocked");
+    common::git(&main, &["remote", "remove", "up"]);
+    assert_eq!(hook(&root, "pre-tool-use"), 0, "put right, it runs again");
+    link_folder(&root.join("origins"), &main.join("link"));
+    checkout.refused(&root, &["board"], "symbolic link");
+    assert_eq!(
+        hook(&root, "pre-tool-use"),
+        2,
+        "blocked too when the home itself is refused"
+    );
+    assert_eq!(hook(&root, "stop"), 1, "again only a tool call");
 
     let plain = checkout.dir.path().join("plain");
     std::fs::create_dir(&plain).unwrap();
