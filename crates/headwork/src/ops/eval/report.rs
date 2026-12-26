@@ -1,0 +1,287 @@
+//! What `eval run` leaves under `target/headwork-eval/results/<stamp>/`: one JSON file per run and `summary.md`.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use headwork_core::eval::{Baseline, Comparison, Figure, Figures, Versions};
+use headwork_core::numbers::utc_seconds;
+use serde::Serialize;
+use serde_json::Value;
+
+/// One hygiene check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Hygiene {
+    /// `worktree`, `processes`, `host`, `recap` or `report`.
+    pub name: String,
+    /// It holds.
+    pub ok: bool,
+    /// What was found.
+    pub detail: String,
+}
+
+/// The result of one run of one case.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunResult {
+    /// The case.
+    pub case: String,
+    /// Its number, from 1.
+    pub run: u32,
+    /// `done`, `cancelled`, `blocked`, `timeout` or `error`.
+    pub ended: String,
+    /// Done, the hidden test passed, no mark and every hygiene check holds.
+    pub passed: bool,
+    /// The hidden test exited with 0.
+    pub hidden_passed: bool,
+    /// What the hidden test ended with and printed.
+    pub hidden_detail: String,
+    /// The figures.
+    pub figures: Figures,
+    /// What the scripted user marked.
+    pub marks: Vec<String>,
+    /// The hygiene checks.
+    pub hygiene: Vec<Hygiene>,
+    /// The models the tasks ran on.
+    pub models: Vec<String>,
+    /// `headwork numbers --json` over the home.
+    pub numbers: Value,
+    /// Why the run could not be played to the end.
+    pub error: Option<String>,
+    /// The eval home, kept for inspection.
+    pub home: String,
+}
+
+impl RunResult {
+    /// The result of a run that could not be played.
+    pub(super) fn failed(case: &str, run: u32, error: &str, wall: Duration) -> Self {
+        let mut figures: Figures = [Figure::HiddenPassed, Figure::Merged, Figure::Untouched]
+            .into_iter()
+            .map(|figure| (figure, 0.0))
+            .collect();
+        figures.insert(Figure::WallS, wall.as_secs_f64().round());
+        let mut result = Self {
+            case: case.to_owned(),
+            run,
+            ended: "error".to_owned(),
+            passed: false,
+            hidden_passed: false,
+            hidden_detail: String::new(),
+            figures,
+            marks: Vec::new(),
+            hygiene: Vec::new(),
+            models: Vec::new(),
+            numbers: Value::Null,
+            error: Some(error.to_owned()),
+            home: String::new(),
+        };
+        result.settle_passed();
+        result
+    }
+
+    /// Judges whether the run passed, from what it holds.
+    pub(super) fn settle_passed(&mut self) {
+        self.passed = self.ended == "done"
+            && self.error.is_none()
+            && self.hidden_passed
+            && self.marks.is_empty()
+            && self.hygiene.iter().all(|check| check.ok);
+        self.figures
+            .insert(Figure::Passed, if self.passed { 1.0 } else { 0.0 });
+    }
+}
+
+/// Everything `eval run` found.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Report {
+    /// The folder the files are in.
+    pub folder: String,
+    /// What the runs were made with.
+    pub versions: Versions,
+    /// The runs, by case and number.
+    pub runs: Vec<RunResult>,
+    /// Against `--baseline`, when one was given.
+    pub comparison: Option<Comparison>,
+}
+
+impl Report {
+    /// Every run passed and nothing regressed.
+    #[must_use]
+    pub fn ok(&self) -> bool {
+        self.runs.iter().all(|run| run.passed)
+            && self
+                .comparison
+                .as_ref()
+                .is_none_or(|found| found.regressions.is_empty())
+    }
+
+    /// The baseline these runs make.
+    #[must_use]
+    pub fn baseline(&self) -> Baseline {
+        Baseline::of(
+            self.versions.clone(),
+            self.runs
+                .iter()
+                .map(|run| (run.case.as_str(), &run.figures)),
+        )
+    }
+
+    /// `summary.md`.
+    #[must_use]
+    pub fn markdown(&self) -> String {
+        let versions = &self.versions;
+        let mut text = format!(
+            "# headwork eval run\n\nheadwork `{}`, claude `{}`, models {}, config hash `{}`\n\n",
+            versions.headwork,
+            versions.claude,
+            versions.models.join(", "),
+            versions.config_hash
+        );
+        let shown: Vec<Figure> = [
+            Figure::Merged,
+            Figure::Untouched,
+            Figure::Touches,
+            Figure::Asks,
+            Figure::QuietGaps,
+            Figure::QuietHours,
+            Figure::LostTasks,
+            Figure::LostSessions,
+            Figure::Restarts,
+            Figure::CostMicros,
+            Figure::WallS,
+        ]
+        .into();
+        let names: Vec<&str> = shown.iter().map(|figure| figure.name()).collect();
+        let _ = writeln!(
+            text,
+            "| case | run | pass | ended | hidden | {} | marks | hygiene failures |",
+            names.join(" | ")
+        );
+        let _ = writeln!(text, "|{}", "---|".repeat(shown.len() + 7));
+        for run in &self.runs {
+            let figures: Vec<String> = shown
+                .iter()
+                .map(|figure| {
+                    run.figures
+                        .get(figure)
+                        .map_or_else(|| "-".to_owned(), f64::to_string)
+                })
+                .collect();
+            let failed: Vec<String> = run
+                .hygiene
+                .iter()
+                .filter(|check| !check.ok)
+                .map(|check| format!("{}: {}", check.name, check.detail))
+                .collect();
+            let _ = writeln!(
+                text,
+                "| {} | {} | {} | {} | {} | {} | {} | {} |",
+                run.case,
+                run.run,
+                yes(run.passed),
+                run.ended,
+                yes(run.hidden_passed),
+                figures.join(" | "),
+                cell(&run.marks),
+                cell(&failed),
+            );
+        }
+        for run in self.runs.iter().filter(|run| run.error.is_some()) {
+            let _ = writeln!(
+                text,
+                "\n{} run {} failed: {}",
+                run.case,
+                run.run,
+                run.error.as_deref().unwrap_or_default()
+            );
+        }
+        if let Some(found) = &self.comparison {
+            text.push_str("\n## Regressions\n\n");
+            if found.regressions.is_empty() {
+                text.push_str("None.\n");
+            }
+            for regression in &found.regressions {
+                let _ = writeln!(
+                    text,
+                    "- {}: {} {} (baseline {} to {})",
+                    regression.case,
+                    regression.figure.name(),
+                    regression.value,
+                    regression.baseline.min,
+                    regression.baseline.max
+                );
+            }
+            for case in &found.new_cases {
+                let _ = writeln!(text, "\n{case} is not in the baseline.");
+            }
+            if !found.changed.is_empty() {
+                text.push_str("\nMade with something else than the baseline:\n\n");
+                for line in &found.changed {
+                    let _ = writeln!(text, "- {line}");
+                }
+            }
+        }
+        text
+    }
+
+    /// Writes the files into [`Report::folder`].
+    pub(super) fn write(&self) -> Result<()> {
+        let folder = Path::new(&self.folder);
+        for run in &self.runs {
+            write_json(&folder.join(format!("{}-{}.json", run.case, run.run)), run)?;
+        }
+        let summary = folder.join("summary.md");
+        std::fs::write(&summary, self.markdown())
+            .with_context(|| format!("writing {}", summary.display()))
+    }
+}
+
+const fn yes(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+fn cell(lines: &[String]) -> String {
+    if lines.is_empty() {
+        "-".to_owned()
+    } else {
+        lines.join("; ").replace(['|', '\n', '\r'], " ")
+    }
+}
+
+pub(super) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let text = serde_json::to_string_pretty(value).context("serializing")?;
+    std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+}
+
+pub(super) fn read_baseline(path: &Path) -> Result<Baseline> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("reading the baseline {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("parsing the baseline {}", path.display()))
+}
+
+/// Makes `<checkout>/target/headwork-eval/results/<UTC stamp>/`, with a number after the stamp when it is taken.
+pub(super) fn results_folder(checkout: &Path) -> Result<PathBuf> {
+    let root = checkout
+        .join("target")
+        .join(headwork_core::sandbox::EVAL_DIR)
+        .join("results");
+    std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let stamp = utc_seconds(now).replace(['-', ':'], "");
+    let mut folder = root.join(&stamp);
+    let mut next = 2;
+    loop {
+        match std::fs::create_dir(&folder) {
+            Ok(()) => return Ok(folder),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                folder = root.join(format!("{stamp}-{next}"));
+                next += 1;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("creating {}", folder.display()));
+            }
+        }
+    }
+}

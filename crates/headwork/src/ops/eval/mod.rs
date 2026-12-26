@@ -1,5 +1,20 @@
-//! `headwork eval init`: an eval home under the checkout's `target/headwork-eval/<name>`, where the real lifecycle runs
-//! over the home's own projects (`docs/operations.md`, "Eval homes").
+//! `headwork eval`: eval homes and the runner of the checkout's cases.
+//!
+//! `eval init` makes an eval home under the checkout's `target/headwork-eval/<name>`, where the real lifecycle runs over
+//! the home's own projects (`docs/operations.md`, "Eval homes"). `eval run` plays the checkout's cases in such homes and
+//! scores them ("Eval runner").
+
+mod case;
+mod harness;
+mod report;
+mod run;
+mod score;
+mod suite;
+mod user;
+mod versions;
+
+pub use report::{Hygiene, Report, RunResult};
+pub use suite::{Options, suite};
 
 use std::path::Path;
 use std::time::{Duration, Instant};
