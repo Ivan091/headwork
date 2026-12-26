@@ -1,4 +1,4 @@
-//! What a spawn for a backlog item takes from the item: its planned holds.
+//! What a spawn for a backlog item takes from the item: its planned holds and its loop.
 
 #![expect(
     clippy::unwrap_used,
@@ -13,13 +13,13 @@ use std::path::{Path, PathBuf};
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::backlog::{self, AddRequest};
-use headwork::ops::spawn::{Explored, SpawnRequest};
+use headwork::ops::spawn::{Explored, SpawnRequest, spawn_on_item};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{MoveVia, TaskHolds};
 use headwork_core::{
     Actor, CloseMode, Config, MergeMode, PermissionMode, ProjectName, Slug, TaskRequest,
 };
-use headwork_store::{BacklogFilter, ItemPlan, ItemShape, Store, Task};
+use headwork_store::{BacklogEdit, BacklogFilter, ItemPlan, ItemShape, Store, Task};
 
 struct World {
     home: Home,
@@ -116,6 +116,7 @@ struct Start<'a> {
     holds: TaskHolds,
     epic: Option<Explored>,
     via: MoveVia,
+    close: CloseMode,
 }
 
 impl<'a> Start<'a> {
@@ -126,7 +127,24 @@ impl<'a> Start<'a> {
             holds: TaskHolds::default(),
             epic: None,
             via: MoveVia::Spawn,
+            close: CloseMode::Confirm,
         }
+    }
+}
+
+fn request_of(slug: &str, kind: &str, close: CloseMode) -> TaskRequest {
+    TaskRequest {
+        project: ProjectName::new("demo").unwrap(),
+        slug: Slug::new(slug).unwrap(),
+        kind: kind.to_owned(),
+        model: None,
+        effort: None,
+        in_main: kind == "code",
+        keep: false,
+        close,
+        review: None,
+        decision: None,
+        merge: MergeMode::Ask,
     }
 }
 
@@ -135,19 +153,7 @@ fn start(w: &mut World, item: i64, start: &Start<'_>) -> anyhow::Result<Task> {
     std::fs::write(&brief, "# Task\n\nSay ready.\n").unwrap();
     let request = SpawnRequest {
         holds: start.holds.clone(),
-        request: TaskRequest {
-            project: ProjectName::new("demo").unwrap(),
-            slug: Slug::new(start.slug).unwrap(),
-            kind: start.kind.to_owned(),
-            model: None,
-            effort: None,
-            in_main: start.kind == "code",
-            keep: false,
-            close: CloseMode::Confirm,
-            review: None,
-            decision: None,
-            merge: MergeMode::Ask,
-        },
+        request: request_of(start.slug, start.kind, start.close),
         brief: &brief,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
@@ -182,6 +188,69 @@ fn an_explorer_takes_none_of_the_items_planned_holds() {
     )
     .unwrap();
     assert_eq!(holds_of(&w, &task), (false, None));
+}
+
+fn plan_loop(w: &mut World, item: i64) {
+    let spec = headwork_core::backlog::LoopSpec::new("fewer spawns", None, None).unwrap();
+    let edit = BacklogEdit {
+        plan: ItemPlan {
+            loop_spec: Some(Box::new(spec)),
+            ..ItemPlan::default()
+        },
+        ..BacklogEdit::default()
+    };
+    w.store.edit_backlog_item(item, &edit, Actor::User).unwrap();
+}
+
+#[test]
+fn a_loop_item_is_refused_with_close_silent() {
+    let mut w = world();
+    let id = add_item(&mut w, "Improve it", false, None);
+    plan_loop(&mut w, id);
+    let error = start(
+        &mut w,
+        id,
+        &Start {
+            close: CloseMode::Silent,
+            ..Start::new("silent-loop")
+        },
+    )
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("a loop is refused with close `silent`"),
+        "{error:#}"
+    );
+    assert!(
+        w.store.find_task("demo/silent-loop").unwrap().is_none(),
+        "no task"
+    );
+}
+
+#[test]
+fn an_items_own_analyzer_and_epic_explorer_take_neither_its_loop_nor_keep() {
+    let mut w = world();
+    for (slug, of_item) in [("analyzer", true), ("epic-explorer", false)] {
+        let id = add_item(&mut w, slug, false, None);
+        plan_loop(&mut w, id);
+        let brief = w.home.root().join(format!("{slug}-brief.md"));
+        std::fs::write(&brief, "# Task\n\nSay ready.\n").unwrap();
+        let request = SpawnRequest {
+            holds: TaskHolds::default(),
+            request: request_of(slug, "explore", CloseMode::Silent),
+            brief: &brief,
+            depends_on: None,
+            permission_mode: PermissionMode::Auto,
+            epic: Some(if of_item {
+                Explored::Analysis(id)
+            } else {
+                Explored::Epic(id)
+            }),
+        };
+        let env = env_of!(w);
+        let (task, _) = spawn_on_item(&mut w.store, &env, &request, id).unwrap();
+        assert_eq!(task.loop_spec, None, "{slug}");
+        assert!(!task.keep, "{slug}");
+    }
 }
 
 #[test]

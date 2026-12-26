@@ -24,6 +24,7 @@ fn store_with_task() -> (Store, TaskId) {
     let mut store = Store::open_in_memory().unwrap();
     store.sync_projects(&config).unwrap();
     let request = NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("me-sim").unwrap(),
             slug: Slug::new("feature").unwrap(),

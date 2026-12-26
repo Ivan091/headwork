@@ -504,6 +504,7 @@ impl PlanFields {
             .map(|scene| headwork_core::backlog::check_scene(scene).map(str::to_owned))
             .transpose()?;
         Ok(ItemPlan {
+            loop_spec: None,
             brief,
             task_kind,
             model,

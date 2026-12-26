@@ -789,6 +789,7 @@ impl Sessions {
         shape: TaskShape<TaskId>,
     ) -> TaskId {
         let new = NewTask {
+            loop_spec: None,
             request: TaskRequest {
                 project: ProjectName::new(project).unwrap(),
                 slug: Slug::new(slug).unwrap(),

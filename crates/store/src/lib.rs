@@ -16,6 +16,7 @@ mod history;
 mod holds;
 mod hooks;
 mod items;
+mod loop_spec;
 mod migrate;
 #[cfg(test)]
 mod migration_names;

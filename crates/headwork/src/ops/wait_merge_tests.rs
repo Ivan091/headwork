@@ -355,6 +355,7 @@ impl World {
 
 fn request(merge: headwork_core::MergeMode) -> headwork_store::NewTask {
     headwork_store::NewTask {
+        loop_spec: None,
         request: headwork_core::TaskRequest {
             project: ProjectName::new("me-sim").unwrap(),
             slug: headwork_core::Slug::new("sand").unwrap(),

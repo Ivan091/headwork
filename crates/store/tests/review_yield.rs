@@ -24,6 +24,7 @@ fn fixture(mut store: Store) -> (Store, TaskId) {
     let config = Config::parse(&std::fs::read_to_string(path).unwrap(), "config.toml").unwrap();
     store.sync_projects(&config).unwrap();
     let request = NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("me-sim").unwrap(),
             slug: Slug::new("feature").unwrap(),

@@ -39,6 +39,7 @@ fn store() -> (Store, Config) {
 
 fn request(project: &str, slug: &str, kind: &str) -> NewTask {
     NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new(project).unwrap(),
             slug: Slug::new(slug).unwrap(),

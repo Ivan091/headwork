@@ -904,6 +904,7 @@ fn mcp_missing_needs_a_known_session_and_records_a_failed_probe_on_its_task() {
         .create_task(
             &config,
             &NewTask {
+                loop_spec: None,
                 request: TaskRequest {
                     project: ProjectName::new("me-sim").unwrap(),
                     slug: Slug::new("probe").unwrap(),
@@ -984,6 +985,7 @@ fn report_and_recap_write_work_from_the_cli_for_the_callers_own_task() {
         .create_task(
             &config,
             &NewTask {
+                loop_spec: None,
                 request: TaskRequest {
                     project: ProjectName::new("me-sim").unwrap(),
                     slug: Slug::new("fallback").unwrap(),
@@ -1233,6 +1235,7 @@ mod wait {
 
     fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
         let request = NewTask {
+            loop_spec: None,
             request: TaskRequest {
                 project: ProjectName::new("me-sim").unwrap(),
                 slug: Slug::new(slug).unwrap(),
@@ -1654,6 +1657,7 @@ fn review_show_prints_a_findings_history_from_open_to_fix_accepted() {
     let review_id = {
         let mut store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
         let request = NewTask {
+            loop_spec: None,
             request: TaskRequest {
                 project: ProjectName::new("me-sim").unwrap(),
                 slug: Slug::new("feature").unwrap(),
@@ -1939,6 +1943,7 @@ fn board_json_lists_the_standing_sessions() {
         .create_task(
             &config,
             &headwork_store::NewTask {
+                loop_spec: None,
                 request: headwork_core::TaskRequest {
                     project: headwork_core::ProjectName::new("me-sim").unwrap(),
                     slug: headwork_core::Slug::new("watcher").unwrap(),
@@ -2004,6 +2009,7 @@ fn closing_a_task_by_hand_with_no_pull_request_blocks_its_item() {
         .create_task(
             &config,
             &headwork_store::NewTask {
+                loop_spec: None,
                 request: headwork_core::TaskRequest {
                     project: headwork_core::ProjectName::new("me-sim").unwrap(),
                     slug: headwork_core::Slug::new("thing").unwrap(),
@@ -2286,6 +2292,7 @@ fn the_users_close_of_a_queued_standing_session_releases_and_closes_it() {
         .create_task(
             &config,
             &headwork_store::NewTask {
+                loop_spec: None,
                 request: headwork_core::TaskRequest {
                     project: headwork_core::ProjectName::new("me-sim").unwrap(),
                     slug: headwork_core::Slug::new("workshop").unwrap(),

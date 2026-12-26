@@ -1588,6 +1588,7 @@ fn new_task(
     shape: TaskShape<headwork_store::TaskId>,
 ) -> headwork_store::NewTask {
     headwork_store::NewTask {
+        loop_spec: None,
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),
             slug: headwork_core::Slug::new(slug).unwrap(),

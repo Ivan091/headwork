@@ -303,6 +303,7 @@ fn add_replan(
         after: Vec::new(),
         installed: Vec::new(),
         plan: ItemPlan {
+            loop_spec: None,
             brief: Some(brief),
             task_kind: Some(EXPLORE_KIND.to_owned()),
             model: None,
@@ -747,7 +748,7 @@ pub(crate) fn planned_request(
         )?;
     }
     let close = plan.close.unwrap_or(table.close);
-    let keep = plan.keep.unwrap_or(false);
+    let keep = plan.keep.unwrap_or(false) || plan.loop_spec.is_some();
     if keep && close == headwork_core::CloseMode::Silent {
         return Err(super::super::refusal::Refusal::bad_input(
             "keep is refused with close `silent`: a standing session never closes silently; plan `close` confirm or auto",

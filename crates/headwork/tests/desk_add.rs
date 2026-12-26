@@ -397,6 +397,59 @@ fn a_worker_cannot_plan_keep() {
 }
 
 #[test]
+fn a_worker_cannot_plan_a_loop() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Plain");
+    arguments["start"] = json!("idea");
+    w.add(&arguments);
+    let id = w.ids()[0];
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::Worker,
+    };
+    let spec = headwork_core::backlog::LoopSpec::new("fewer spawns", None, None).unwrap();
+    let plan = ItemPlan {
+        loop_spec: Some(Box::new(spec)),
+        ..ItemPlan::default()
+    };
+    let edit = headwork_store::BacklogEdit {
+        plan: plan.clone(),
+        ..headwork_store::BacklogEdit::default()
+    };
+    let error = headwork::ops::backlog::edit(&mut w.store, &env, id, &edit).unwrap_err();
+    assert!(format!("{error:#}").contains("keep-not-user"), "{error:#}");
+    let created = headwork::ops::backlog::add(
+        &mut w.store,
+        &env,
+        &headwork::ops::backlog::AddRequest {
+            project: "demo".to_owned(),
+            text: "Sneaky".to_owned(),
+            title: None,
+            section: None,
+            owner: None,
+            not_before: None,
+            due: None,
+            notes: Vec::new(),
+            shape: ItemShape {
+                plan,
+                ..ItemShape::default()
+            },
+        },
+    );
+    let error = created.unwrap_err();
+    assert!(format!("{error:#}").contains("keep-not-user"), "{error:#}");
+    assert_eq!(w.ids(), [id], "nothing added");
+    assert!(
+        w.store.backlog_plan(id).unwrap().loop_spec.is_none(),
+        "nothing stored"
+    );
+}
+
+#[test]
 fn start_go_without_a_brief_uses_the_items_own_brief() {
     let mut w = world("");
     w.typed();

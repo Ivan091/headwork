@@ -154,6 +154,7 @@ fn world(resolutions: &[Resolution]) -> World {
     let config = Config::parse_tuned(&fixture("config.toml"), "config.toml").unwrap();
     let mut store = Store::open(&home.path().join("state.db")).unwrap();
     let request = NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("me-sim").unwrap(),
             slug: Slug::new("feature").unwrap(),
@@ -175,6 +176,7 @@ fn world(resolutions: &[Resolution]) -> World {
     };
     let task = store.create_task(&config, &request, Actor::User).unwrap();
     let part_request = NewTask {
+        loop_spec: None,
         request: TaskRequest {
             slug: Slug::new("feature-review").unwrap(),
             ..request.request.clone()

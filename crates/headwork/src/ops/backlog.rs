@@ -249,13 +249,14 @@ pub fn add_item_for(
     Ok(store.edit_backlog_item(item.id, &titled, env.actor)?)
 }
 
-/// Refuses a plan that sets `keep` for an actor that is not the user, the console or the desk (`keep-not-user`).
+/// Refuses a plan that sets `keep` or a loop (whose task is a standing session) for an actor that is not the user, the console
+/// or the desk (`keep-not-user`).
 ///
 /// # Errors
 ///
 /// A guard refusal naming the rule `keep-not-user`.
 pub(super) fn check_keep_plan(env: &Env<'_>, plan: &ItemPlan) -> Result<()> {
-    if plan.keep == Some(true) {
+    if plan.keep == Some(true) || plan.loop_spec.is_some() {
         super::standing::check_may_keep(env.actor)?;
     }
     Ok(())
@@ -939,6 +940,7 @@ pub fn add_planned(
         close: own.close,
         effort: own.effort,
         keep: own.keep,
+        loop_spec: own.loop_spec.clone(),
         ..checked
     };
     let kind = plan

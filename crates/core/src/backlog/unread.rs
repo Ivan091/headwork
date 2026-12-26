@@ -97,6 +97,7 @@ mod tests {
 
     fn item(id: i64, status: BacklogStatus, mark: Option<&str>) -> BacklogItem {
         BacklogItem {
+            loop_spec: None,
             id,
             position: id,
             task: None,

@@ -25,6 +25,7 @@ fn setup() -> (Store, Config) {
 
 fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
     let request = NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("me-sim").unwrap(),
             slug: Slug::new(slug).unwrap(),

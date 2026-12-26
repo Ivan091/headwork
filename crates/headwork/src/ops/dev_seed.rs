@@ -67,6 +67,7 @@ pub fn seed(store: &mut Store, env: &Env<'_>) -> Result<Seeded> {
 
 fn new_task(env: &Env<'_>, project: &str, slug: &str, shape: TaskShape<TaskId>) -> Result<NewTask> {
     Ok(NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new(project)?,
             slug: Slug::new(slug)?,

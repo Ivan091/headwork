@@ -3363,6 +3363,7 @@ const LEADS: &str = "\n[leads]\nenabled = true\n";
 
 fn working_part(w: &mut World, lead: &Task, part: &str) -> (Task, String) {
     let new = headwork_store::NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(format!("{}-{part}", lead.slug())).unwrap(),
@@ -11293,6 +11294,7 @@ fn a_task_whose_item_waits_for_the_install_is_refused_until_it_is_marked() {
     use headwork_core::lifecycle::Refusal;
     let mut x = installed_world(false);
     let new = headwork_store::NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new("later").unwrap(),
@@ -12133,6 +12135,7 @@ fn refuse_write(w: &World, name: &str, operation: &str, when: &str) {
 
 fn queued_task(w: &mut World, slug: &str, depends_on: Option<headwork_store::TaskId>) -> Task {
     let new = headwork_store::NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(slug).unwrap(),

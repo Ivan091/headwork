@@ -171,6 +171,9 @@ pub enum StoreError {
         #[source]
         source: Box<Self>,
     },
+    /// Stored loop columns do not make a loop.
+    #[error("stored loop: {0}")]
+    BadLoopSpec(#[from] headwork_core::backlog::LoopSpecError),
     /// A backlog item cannot be written as it is.
     #[error("backlog item: {0}")]
     InvalidBacklogItem(#[source] headwork_core::backlog::BacklogError),

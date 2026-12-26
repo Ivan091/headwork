@@ -1,6 +1,8 @@
 //! Reads and writes of tasks, sessions, asks, projects and events.
 
-use headwork_core::backlog::TaskHolds;
+use std::num::NonZeroU32;
+
+use headwork_core::backlog::{LoopSpec, TaskHolds};
 use headwork_core::lifecycle::{Dependency, FableGate, StartFacts, droppable};
 use headwork_core::review::Level;
 use headwork_core::{
@@ -45,7 +47,8 @@ const FABLE_DECLINE: &str = "Use Opus instead";
 
 const TASK_COLUMNS: &str = "id, project, slug, kind, state, state_before_park, model, keep, in_main, depends_on, \
                             fable_ask, brief_path, last_report, queued_at, updated_at, permission_mode, effort, parent_id, lead, \
-                            close_mode, review_plan, epic_id, merge_mode";
+                            close_mode, review_plan, epic_id, merge_mode, \
+                            loop_goal, loop_max_cycles, loop_metric";
 
 /// A task to create.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +65,8 @@ pub struct NewTask {
     pub shape: TaskShape<TaskId>,
     /// What it plans that can collide with another task, written in the same insert.
     pub holds: TaskHolds,
+    /// The improvement loop it works; a task with one is always a standing session (`keep`).
+    pub loop_spec: Option<LoopSpec>,
 }
 
 /// A session to record.
@@ -133,6 +138,9 @@ struct RawTask {
     review_plan: Option<u8>,
     epic_id: Option<i64>,
     merge_mode: String,
+    loop_goal: Option<String>,
+    loop_max_cycles: Option<i64>,
+    loop_metric: Option<String>,
 }
 
 impl RawTask {
@@ -161,6 +169,9 @@ impl RawTask {
             review_plan: row.get(20)?,
             epic_id: row.get(21)?,
             merge_mode: row.get(22)?,
+            loop_goal: row.get(23)?,
+            loop_max_cycles: row.get(24)?,
+            loop_metric: row.get(25)?,
         })
     }
 
@@ -178,6 +189,11 @@ impl RawTask {
             permission_mode: self.permission_mode.parse()?,
             effort: self.effort.map(|effort| effort.parse()).transpose()?,
             keep: self.keep,
+            loop_spec: crate::loop_spec::from_columns(
+                self.loop_goal,
+                self.loop_max_cycles,
+                self.loop_metric,
+            )?,
             close: self.close_mode.parse()?,
             merge: self.merge_mode.parse()?,
             review_plan: self
@@ -540,7 +556,10 @@ impl Store {
         new: &NewTask,
         actor: Actor,
     ) -> Result<Task, StoreError> {
-        let request = &new.request;
+        let request = &TaskRequest {
+            keep: new.request.keep || new.loop_spec.is_some(),
+            ..new.request.clone()
+        };
         let tx = self.conn.transaction()?;
         let name_taken: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM tasks WHERE project = ?1 AND slug = ?2 AND state <> 'closed')",
@@ -567,8 +586,8 @@ impl Store {
             &format!(
                 "INSERT INTO tasks (project, slug, kind, state, model, keep, in_main, depends_on, brief_path, queued_at,
                      updated_at, permission_mode, effort, parent_id, lead, close_mode, review_plan, merge_mode,
-                     migration, scene)
-                 VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, {NOW}, {NOW}, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
+                     migration, scene, loop_goal, loop_max_cycles, loop_metric)
+                 VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, {NOW}, {NOW}, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
             ),
             params![
                 request.project.as_str(),
@@ -588,6 +607,9 @@ impl Store {
                 request.merge.as_str(),
                 new.holds.migration,
                 new.holds.scene,
+                new.loop_spec.as_ref().map(LoopSpec::goal),
+                new.loop_spec.as_ref().and_then(LoopSpec::max_cycles).map(NonZeroU32::get),
+                new.loop_spec.as_ref().and_then(LoopSpec::metric),
             ],
         )?;
         let id = TaskId(tx.last_insert_rowid());

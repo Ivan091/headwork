@@ -1391,6 +1391,7 @@ mod tests {
 
     fn task(store: &mut Store, config: &Config, project: &str, slug: &str) -> headwork_store::Task {
         let new = NewTask {
+            loop_spec: None,
             request: TaskRequest {
                 project: ProjectName::new(project).unwrap(),
                 slug: Slug::new(slug).unwrap(),
@@ -1419,6 +1420,7 @@ mod tests {
         shape: headwork_core::TaskShape<headwork_store::TaskId>,
     ) -> NewTask {
         NewTask {
+            loop_spec: None,
             request: TaskRequest {
                 project: ProjectName::new("me-sim").unwrap(),
                 slug: Slug::new(slug).unwrap(),
@@ -1483,6 +1485,7 @@ mod tests {
     fn a_standing_session_leaves_the_tree_for_its_group() {
         let (mut store, config) = store();
         let new = NewTask {
+            loop_spec: None,
             request: TaskRequest {
                 project: ProjectName::new("me-sim").unwrap(),
                 slug: Slug::new("watcher").unwrap(),
@@ -1533,6 +1536,7 @@ mod tests {
     fn board_and_log_show_the_effort_next_to_the_model() {
         let (mut store, config) = store();
         let new = NewTask {
+            loop_spec: None,
             request: TaskRequest {
                 project: ProjectName::new("me-sim").unwrap(),
                 slug: Slug::new("deep").unwrap(),
@@ -1582,6 +1586,7 @@ mod tests {
         shape: headwork_core::TaskShape<headwork_store::TaskId>,
     ) -> headwork_store::Task {
         let new = NewTask {
+            loop_spec: None,
             request: TaskRequest {
                 project: ProjectName::new("me-sim").unwrap(),
                 slug: Slug::new(slug).unwrap(),

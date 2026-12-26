@@ -46,6 +46,7 @@ fn record_task_session(home: &Path, id: &str) {
     let config = Config::parse_tuned(&fixture("config.toml"), "config.toml").unwrap();
     store.sync_projects(&config).unwrap();
     let new = NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("me-sim").unwrap(),
             slug: Slug::new("sand").unwrap(),

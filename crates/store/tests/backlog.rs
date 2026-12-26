@@ -94,6 +94,7 @@ fn task_keeping(store: &mut Store, config: &Config, slug: &str, keep: bool) -> T
         .create_task(
             config,
             &NewTask {
+                loop_spec: None,
                 request: TaskRequest {
                     project: ProjectName::new("me-sim").unwrap(),
                     slug: Slug::new(slug).unwrap(),
@@ -2187,6 +2188,7 @@ fn the_standing_cap_names_its_holders_and_frees_with_a_dropped_one() {
         store.create_task(
             config,
             &NewTask {
+                loop_spec: None,
                 request: TaskRequest {
                     project: ProjectName::new("me-sim").unwrap(),
                     slug: Slug::new("second").unwrap(),
