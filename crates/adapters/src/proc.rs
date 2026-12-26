@@ -297,6 +297,15 @@ pub fn tree_of(root: u32) -> Vec<(u32, ProcessIdentity)> {
         .collect()
 }
 
+/// Whether this process is `pid` or descends from it, so that ending the tree of `pid` would end the caller.
+#[must_use]
+pub fn runs_inside(pid: u32) -> bool {
+    let table = crate::test_guard::read_table();
+    headwork_core::test_guard::ancestry(&table, std::process::id())
+        .iter()
+        .any(|process| process.pid == pid)
+}
+
 /// Ends the process `pid` and all its descendants.
 ///
 /// Returns `false` when no such process was running.

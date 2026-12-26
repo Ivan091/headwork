@@ -16,6 +16,9 @@ Zellij, so no test there could see a spawned task run `headwork launch`.
   to outlive `spawn`. The cost: a read at the end of the file returns end of file, so a program that waits for input has to
   read again. The fake claude (#903) does so.
 - **Ending goes through the home's process table**, so over an eval home only a process its store recorded is ended, as for
-  every other kill there. A pane whose launcher never recorded itself cannot be ended through the host.
+  every other kill there. `kill_agent` fails for a refused one; closing a pane, surface or workspace forgets it, leaves the
+  program running and notes it, so a helper tab the store never recorded does not hold a task in `closing`.
+- **The caller is never ended.** Zellij closes panes from its server, outside the pane's tree; this host runs inside the
+  closing process, so a program whose tree holds the caller is forgotten and left to end by itself.
 - **What it leaves out.** No screen but the log, no titles, no split direction or sizes, and `notify` fails, since nobody can
   see it.

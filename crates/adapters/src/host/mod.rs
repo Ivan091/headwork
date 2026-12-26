@@ -832,6 +832,34 @@ pub trait TerminalHost: fmt::Debug {
     fn focus(&self, workspace: Option<&WorkspaceId>, surface: &SurfaceId) -> Result<(), HostError>;
 }
 
+const PREFIXES_TO_DROP: [&str; 3] = ["CLAUDE", "ZELLIJ", "CMUX_"];
+
+const HEADWORK_PREFIX: &str = "HEADWORK_";
+
+const KEPT_HEADWORK_VARIABLE: &str = "HEADWORK_HOME";
+
+/// The variables of the creating process that must not reach a session's server or a pane.
+///
+/// Task and tool variables of whichever process happened to create it would otherwise sit in every pane started later.
+/// Names that start with `CLAUDE`, `ZELLIJ`, `CMUX_` or `HEADWORK_` go, except `HEADWORK_HOME`.
+#[must_use]
+pub fn variables_to_drop<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    names
+        .into_iter()
+        .filter(|name| {
+            let upper = name.to_ascii_uppercase();
+            if upper == KEPT_HEADWORK_VARIABLE {
+                return false;
+            }
+            upper.starts_with(HEADWORK_PREFIX)
+                || PREFIXES_TO_DROP
+                    .iter()
+                    .any(|prefix| upper.starts_with(prefix))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Joins an argv into one Windows command line, quoting arguments with spaces or quotes the way the C runtime parses
 /// them back.
 #[must_use]

@@ -866,6 +866,12 @@ mod tests {
             home("scratch").confine(config.clone()).is_ok(),
             "test scratch"
         );
+        let mut eval = home("target/headwork-eval/demo");
+        eval.root = PathBuf::from("S:/no-such-folder/target/headwork-eval/demo");
+        assert!(
+            eval.confine(config.clone()).is_ok(),
+            "eval outside target/tmp"
+        );
         let mut plain = home("plain");
         plain.root = PathBuf::from("S:/no-such-folder/home");
         let error = plain.confine(config).unwrap_err().to_string();

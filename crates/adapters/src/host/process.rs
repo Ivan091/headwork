@@ -4,9 +4,14 @@
 //! says `[machine] host = "process"`. There is no server, so what is open lives in `state.json` under the folder
 //! [`ProcessHost::new`] is given, and every headwork process that shares the home reads and writes it under a lock file.
 //!
+//! Closing a pane, a surface or a workspace always forgets it. A program `end` refuses to end is left running and named
+//! by [`TerminalHost::take_notes`]. A program whose tree holds the caller is not ended at all: it is on its way out, and
+//! ending it would end the process doing the closing.
+//!
 //! A program's standard input is a file that [`TerminalHost::send_text`] appends to. A read at its end returns end of
 //! file, so a program that waits for input has to read again.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
@@ -19,20 +24,15 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AgentId, Choice, HostError, Key, Pane, PaneId, PaneTree, Screen, SurfaceId, SurfaceState,
-    Target, TerminalHost, Workspace, WorkspaceId, command_line,
+    Target, TerminalHost, Workspace, WorkspaceId, command_line, variables_to_drop,
 };
 use crate::proc;
 
-/// The environment a pane must not inherit from the command that opened it: a terminal's pane names none of them.
-const DROPPED_VARS: [&str; 8] = [
-    "ZELLIJ",
-    "ZELLIJ_SESSION_NAME",
-    "ZELLIJ_PANE_ID",
-    "HEADWORK_SESSION",
-    "HEADWORK_ROLE",
-    "HEADWORK_TASK",
-    "HEADWORK_EXE",
-    "HEADWORK_PLUGIN_DIR",
+/// What a pane keeps of the variables [`variables_to_drop`] names: the folders a test redirects and the test guard's.
+const KEPT_VARS: [&str; 3] = [
+    "HEADWORK_CLAUDE_JSON",
+    "HEADWORK_CLAUDE_DIR",
+    "HEADWORK_TEST_TMP",
 ];
 
 /// The most bytes of a log [`TerminalHost::read_screen`] looks back over.
@@ -45,6 +45,7 @@ pub type EndProcess = Box<dyn Fn(&RecordedPid) -> Result<(), String>>;
 pub struct ProcessHost {
     dir: PathBuf,
     end: EndProcess,
+    notes: RefCell<Vec<String>>,
 }
 
 impl fmt::Debug for ProcessHost {
@@ -167,13 +168,19 @@ impl State {
         Ok((PaneId(pane), SurfaceId(surface)))
     }
 
-    /// Takes the surfaces out of every pane, dropping a pane left empty, and forgets their programs.
+    /// Takes the surfaces out of every pane and forgets their programs. A pane left empty goes, except the last one of
+    /// its workspace.
     fn forget(&mut self, surfaces: &[String]) {
         for space in &mut self.workspaces {
             for slot in &mut space.panes {
                 slot.surfaces.retain(|own| !surfaces.contains(own));
             }
-            space.panes.retain(|slot| !slot.surfaces.is_empty());
+            let mut left = space.panes.len();
+            space.panes.retain(|slot| {
+                let goes = slot.surfaces.is_empty() && left > 1;
+                left -= usize::from(goes);
+                !goes
+            });
         }
         self.programs
             .retain(|program| !surfaces.contains(&program.surface));
@@ -194,6 +201,7 @@ impl ProcessHost {
         Self {
             dir: dir.into(),
             end,
+            notes: RefCell::new(Vec::new()),
         }
     }
 
@@ -252,21 +260,29 @@ impl ProcessHost {
     }
 
     fn end_program(&self, program: &Program) -> Result<(), HostError> {
-        if !program.running() {
+        if !program.running() || proc::runs_inside(program.pid) {
             return Ok(());
         }
         (self.end)(&program.record()).map_err(|why| failed("kill", why))
     }
 
-    /// Ends what runs in the surfaces and takes them out of the state.
-    fn close(&self, state: &mut State, surfaces: &[String]) -> Result<(), HostError> {
+    /// Ends what may be ended of the programs in the surfaces and notes the rest.
+    fn end_in(&self, state: &State, surfaces: &[String]) {
         for program in &state.programs {
-            if surfaces.contains(&program.surface) {
-                self.end_program(program)?;
+            if surfaces.contains(&program.surface)
+                && let Err(error) = self.end_program(program)
+            {
+                self.notes.borrow_mut().push(format!(
+                    "{} (process {}) was left running: {error}",
+                    program.label, program.pid
+                ));
             }
         }
+    }
+
+    fn close(&self, state: &mut State, surfaces: &[String]) {
+        self.end_in(state, surfaces);
         state.forget(surfaces);
-        Ok(())
     }
 
     fn start(
@@ -292,8 +308,13 @@ impl ProcessHost {
         let input = File::open(&input_path).map_err(open)?;
         let mut command = Command::new(program);
         command.args(rest).current_dir(cwd);
-        for name in DROPPED_VARS {
-            command.env_remove(name);
+        let inherited: Vec<String> = std::env::vars_os()
+            .filter_map(|(name, _)| name.into_string().ok())
+            .collect();
+        for name in variables_to_drop(inherited.iter().map(String::as_str)) {
+            if !KEPT_VARS.contains(&name.as_str()) {
+                command.env_remove(name);
+            }
         }
         let (pid, _) =
             proc::spawn_detached_with(&mut command, input.into(), log.into(), errors.into())
@@ -362,6 +383,10 @@ impl TerminalHost for ProcessHost {
         Ok(())
     }
 
+    fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut self.notes.borrow_mut())
+    }
+
     fn workspaces(&self) -> Result<Vec<Workspace>, HostError> {
         self.read(|state| {
             state
@@ -386,6 +411,13 @@ impl TerminalHost for ProcessHost {
                 title: title.to_owned(),
                 panes: Vec::new(),
             });
+            let pane = format!("pane-{}", state.number());
+            if let Some(space) = state.workspaces.last_mut() {
+                space.panes.push(Slot {
+                    id: pane,
+                    surfaces: Vec::new(),
+                });
+            }
             Ok((WorkspaceId(id), true))
         })
     }
@@ -399,24 +431,37 @@ impl TerminalHost for ProcessHost {
         target: &Target,
     ) -> Result<Pane, HostError> {
         self.change(|state| {
-            state.space(workspace)?;
-            if let Target::Pane {
-                pane,
-                replace_tab: true,
-            } = target
-            {
+            let wanted = match target {
+                Target::Tab => None,
+                Target::Pane { pane, .. } => Some(pane.as_str()),
+            };
+            let at = state
+                .space(workspace)?
+                .panes
+                .iter()
+                .position(|slot| wanted.is_none_or(|id| slot.id == id))
+                .ok_or_else(|| {
+                    HostError::Missing(format!(
+                        "no pane {} in {workspace}",
+                        wanted.unwrap_or_default()
+                    ))
+                })?;
+            if matches!(
+                target,
+                Target::Pane {
+                    replace_tab: true,
+                    ..
+                }
+            ) {
                 let shell: Vec<String> = state
                     .space(workspace)?
                     .panes
-                    .iter_mut()
-                    .filter(|slot| slot.id == pane.as_str() && !slot.surfaces.is_empty())
+                    .get_mut(at)
+                    .filter(|slot| !slot.surfaces.is_empty())
                     .map(|slot| slot.surfaces.remove(0))
+                    .into_iter()
                     .collect();
-                for program in &state.programs {
-                    if shell.contains(&program.surface) {
-                        self.end_program(program)?;
-                    }
-                }
+                self.end_in(state, &shell);
                 state
                     .programs
                     .retain(|program| !shell.contains(&program.surface));
@@ -439,22 +484,8 @@ impl TerminalHost for ProcessHost {
                     }),
                 blocked: None,
             };
-            let wanted = match target {
-                Target::Tab => None,
-                Target::Pane { pane, .. } => Some(pane.as_str()),
-            };
-            let fresh = format!("pane-{}", state.number());
-            let space = state.space(workspace)?;
-            let at = match wanted {
-                Some(id) => space.panes.iter().position(|slot| slot.id == id),
-                None => (!space.panes.is_empty()).then_some(0),
-            };
-            match at.and_then(|at| space.panes.get_mut(at)) {
-                Some(slot) => slot.surfaces.push(surface),
-                None => space.panes.push(Slot {
-                    id: fresh,
-                    surfaces: vec![surface],
-                }),
+            if let Some(slot) = state.space(workspace)?.panes.get_mut(at) {
+                slot.surfaces.push(surface);
             }
             let pane = program.pane();
             state.programs.push(program);
@@ -475,10 +506,6 @@ impl TerminalHost for ProcessHost {
                 .collect::<Vec<_>>())
         })?;
         Ok(match leaves.len() {
-            0 => PaneTree::Leaf {
-                pane: PaneId(String::new()),
-                surfaces: Vec::new(),
-            },
             1 => leaves.remove(0),
             _ => PaneTree::Split {
                 down: false,
@@ -520,7 +547,8 @@ impl TerminalHost for ProcessHost {
                 .filter(|slot| slot.id == pane.as_str())
                 .flat_map(|slot| slot.surfaces.clone())
                 .collect();
-            self.close(state, &surfaces)
+            self.close(state, &surfaces);
+            Ok(())
         })
     }
 
@@ -576,7 +604,8 @@ impl TerminalHost for ProcessHost {
     fn close_surface(&self, surface: &SurfaceId) -> Result<(), HostError> {
         self.change(|state| {
             state.known(surface)?;
-            self.close(state, &[surface.as_str().to_owned()])
+            self.close(state, &[surface.as_str().to_owned()]);
+            Ok(())
         })
     }
 
@@ -588,7 +617,7 @@ impl TerminalHost for ProcessHost {
                 .iter()
                 .flat_map(|slot| slot.surfaces.clone())
                 .collect();
-            self.close(state, &surfaces)?;
+            self.close(state, &surfaces);
             state
                 .workspaces
                 .retain(|space| space.id != workspace.as_str());
@@ -634,5 +663,59 @@ impl TerminalHost for ProcessHost {
         surface: &SurfaceId,
     ) -> Result<(), HostError> {
         self.read(|state| state.known(surface))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests fail loudly on an unexpected error"
+    )]
+
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    #[test]
+    fn a_program_that_holds_the_caller_is_not_ended() {
+        let asked = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&asked);
+        let host = ProcessHost::new(
+            "unused",
+            Box::new(move |_| {
+                counted.set(counted.get() + 1);
+                Ok(())
+            }),
+        );
+        let own = std::process::id();
+        let program = Program {
+            number: 1,
+            surface: "surface-1".to_owned(),
+            workspace: "ws-1".to_owned(),
+            label: "app/thing".to_owned(),
+            command: "headwork launch".to_owned(),
+            pid: own,
+            identity: proc::identify(own),
+            started_ms: 0,
+            blocked: None,
+        };
+        assert!(program.running(), "this process runs");
+        host.end_program(&program).unwrap();
+        assert_eq!(asked.get(), 0, "the kill was not asked for");
+    }
+
+    #[test]
+    fn keys_are_the_bytes_a_terminal_sends() {
+        for (key, bytes) in [
+            (Key::Enter, b"\n".to_vec()),
+            (Key::Escape, vec![0x1b]),
+            (Key::Char('y'), b"y".to_vec()),
+            (Key::Ctrl('C'), vec![3]),
+            (Key::Ctrl('1'), b"1".to_vec()),
+        ] {
+            assert_eq!(key_bytes(key), bytes, "{key:?}");
+        }
     }
 }

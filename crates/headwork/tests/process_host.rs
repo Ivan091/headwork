@@ -14,8 +14,11 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
-use headwork_adapters::host::TerminalHost as _;
+use headwork::home::Home;
+use headwork::ops::host_for;
 use headwork_adapters::host::process::ProcessHost;
+use headwork_adapters::host::{Target, TerminalHost as _};
+use headwork_adapters::proc;
 use headwork_adapters::spawn::Logged;
 
 const HEADWORK: &str = env!("CARGO_BIN_EXE_headwork");
@@ -98,6 +101,32 @@ fn a_spawned_task_runs_launch_and_the_program_exits() {
         session.claude_pid.is_some(),
         "the launcher started a program"
     );
+}
+
+#[test]
+fn an_eval_home_does_not_end_a_process_its_store_never_recorded() {
+    let dir = common::tempdir();
+    let root = dir.path().join("target/headwork-eval/demo");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("config.toml"), "[machine]\nhost = \"process\"\n").unwrap();
+    let home = Home::at(Some(root.clone())).unwrap();
+    drop(headwork_store::Store::open(&root.join("state.db")).unwrap());
+    let host = host_for(&home, &home.load_config().unwrap()).unwrap();
+    let (workspace, _) = host.ensure_workspace("app", &root).unwrap();
+    let sleeper: Vec<String> = if cfg!(windows) {
+        ["ping", "-n", "120", "127.0.0.1"].map(str::to_owned).into()
+    } else {
+        ["sleep", "120"].map(str::to_owned).into()
+    };
+    let pane = host
+        .spawn(&workspace, &root, "app/thing", &sleeper, &Target::Tab)
+        .unwrap();
+    let error = host.kill_agent(&pane.agent).unwrap_err().to_string();
+    let pid = pane.pid.unwrap();
+    let alive = proc::is_alive(pid).unwrap();
+    proc::kill_tree(pid).unwrap();
+    assert!(error.contains("did not record it"), "{error}");
+    assert!(alive, "the program was left alone");
 }
 
 #[test]
