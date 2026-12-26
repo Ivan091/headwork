@@ -26,6 +26,7 @@ expect 1 'Migration: none\n' 'crates/headwork/src/ops/schedule.rs\n' 'none on sc
 expect 1 'Migration: none\n' 'crates/headwork/src/ops/launchd.rs\n' 'none on launchd.rs'
 expect 1 'Migration: none\n' 'docs/reference.md\n' 'none on the generated reference'
 expect 1 'Migration: none\n' 'crates/core/src/config.rs\n' 'none on the config model'
+expect 1 'Migration: none\n' 'crates/core/src/loop_config.rs\n' 'none on the loop config'
 expect 1 'Migration: none\n' 'rules/worker.md\n' 'none on a built-in rule'
 expect 1 'Migration: none\n' 'flows/review.toml\n' 'none on a flow'
 expect 0 'Migration: none (reason)\n' 'docs/reference.md\n' 'reason on the generated reference'

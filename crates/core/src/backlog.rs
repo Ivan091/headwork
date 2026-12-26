@@ -54,7 +54,7 @@ pub use hold::{
     check_scene, parse_scene, start_hold,
 };
 pub use limits::{BRIEF_MAX, LINE_MAX, LimitedField, TEXT_MAX, TooLong, check_length};
-pub use loop_spec::{LoopChange, LoopSpec, LoopSpecError};
+pub use loop_spec::{LoopChange, LoopSpec, LoopSpecError, ends_loop};
 pub use named::named_items;
 pub use number::{
     CHECK_AFTER_DAYS, CHECK_AFTER_SECONDS, Exemption, NUMBERED_PROJECT, NumberLine, NumberRefusal,

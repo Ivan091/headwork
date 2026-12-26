@@ -343,7 +343,8 @@ loop never starts another loop; the loop fields of `plan_add`, `plan_edit` and `
 analyzers call, are therefore always refused.
 
 Setting a loop sets the item's `keep` in the same write, and `keep off` is refused while the item has one. A new `loop` on an
-edit replaces the goal, the limit and the metric together. `loop off` (refused on an add) clears the three and `keep`, unless
+edit replaces the goal, the limit and the metric together. `off` in any letter case is never a goal, in an edit or in the
+answer to the `Loop goal` ask; `loop off` (refused on an add) clears the three and `keep`, unless
 the same edit sets `keep` on; on an item with no loop it changes nothing. Like `keep`, an edit writes the item's plan only: a
 running task keeps the copy it was spawned with until it is released or closed, and the next task spawned for the item takes
 the item's loop. A respawn of a task that had `keep` keeps it (`with_old_keep`), so after `loop off` it is a plain standing
@@ -420,7 +421,8 @@ The user's own words, another question or other options change nothing. The reas
 `docs/decisions/2026-12-26-loop-cycles.md`.
 
 **Risky paths.** A loop's pull request (its session's or a part's) that changes a path of `[loop] ask_paths`
-(`core::ask_paths`; default: store migrations, `plugin/`, the guard rules and hook, `.github/`, `scripts/release*`) is
+(`core::ask_paths`; default: store migrations, `plugin/`, the guard rules and hook, the merge hold, stops, stop defaults
+(`core/src/loop_config.rs`) and `rules/worker.md`, `.github/`, `scripts/release*`) is
 `merge: ask` for that pull request only. `headwork wait --checks <url> --merge` reads its file list from the git host, a renamed
 file under both names, and refuses; a list the host cannot give, or one cut off at 3000 files, is a failed look. A loop's
 `Merge` answer counts only when it starts with `Good` and its question names the pull request's URL, so neither a refusal nor

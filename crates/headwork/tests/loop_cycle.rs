@@ -854,6 +854,11 @@ fn another_goal_is_taken_only_after_the_user_chose_to_change_it_at_this_stop() {
     assert_eq!(w.goal(), "fewer spawns", "not asked for");
     w.answer("Loop", &question, "Change the goal");
     assert!(w.start().0, "still stopped");
+    let told = w.answer("Loop goal", "Which goal?", "off");
+    assert!(told.contains("`off` is no goal"), "{told}");
+    assert!(told.contains("--loop off"), "{told}");
+    assert_eq!(w.goal(), "fewer spawns", "off is no goal");
+    assert!(w.start().0, "and the loop stays stopped");
     let told = w.answer("Loop goal", "Which goal?", "50% fewer spawns (Recommended)");
     assert!(told.contains("50% fewer spawns"), "{told}");
     assert_eq!(w.goal(), "50% fewer spawns");

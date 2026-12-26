@@ -1354,6 +1354,10 @@ fn a_loop_is_replaced_or_ended_by_an_edit_and_loop_off_takes_keep_back() {
             "a new item takes none",
         ),
         (
+            vec!["backlog", "add", "demo", "Never", "--loop", "Off"],
+            "a new item takes none",
+        ),
+        (
             vec!["backlog", "add", "demo", "Never", "--loop", "  "],
             "the loop goal is empty",
         ),
@@ -1365,7 +1369,7 @@ fn a_loop_is_replaced_or_ended_by_an_edit_and_loop_off_takes_keep_back() {
     let plan = plan_of_item(&w, 1);
     assert_eq!((plan.loop_spec, plan.keep), (None, None), "both ended");
     ok(&["backlog", "edit", "1", "--loop", "faster"]);
-    ok(&["backlog", "edit", "1", "--loop", "off", "--keep", "on"]);
+    ok(&["backlog", "edit", "1", "--loop", " OFF ", "--keep", "on"]);
     let plan = plan_of_item(&w, 1);
     assert_eq!(
         (plan.loop_spec, plan.keep),

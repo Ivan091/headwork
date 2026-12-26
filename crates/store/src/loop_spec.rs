@@ -16,7 +16,7 @@ pub(crate) fn from_columns(
     let max_cycles = max_cycles
         .map(|cycles| u32::try_from(cycles).map_err(|_| StoreError::OutOfRange(cycles)))
         .transpose()?;
-    Ok(Some(LoopSpec::new(
+    Ok(Some(LoopSpec::stored(
         goal.unwrap_or_default(),
         max_cycles,
         metric,

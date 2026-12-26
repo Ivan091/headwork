@@ -2,14 +2,23 @@
 
 use crate::vocabulary::MergeMode;
 
-/// The default of `[loop] ask_paths`: store migrations, the plugin, the guard rules, workflows and release scripts.
-pub const DEFAULT_ASK_PATHS: [&str; 8] = [
+/// The default of `[loop] ask_paths`.
+///
+/// Store migrations, the plugin, the guard rules, the code and rules that hold a loop (the merge hold, the stops, the
+/// limits' defaults and the worker rules), workflows and release scripts.
+pub const DEFAULT_ASK_PATHS: [&str; 14] = [
     "crates/store/migrations/**",
     "plugin/**",
     "crates/core/src/guard/**",
     "crates/core/src/vocabulary.rs",
     "crates/core/src/ask_paths.rs",
     "crates/headwork/src/ops/hook.rs",
+    "crates/headwork/src/ops/wait.rs",
+    "crates/headwork/src/ops/loop_cycle.rs",
+    "crates/core/src/loop_cycle.rs",
+    "crates/core/src/loop_config.rs",
+    "crates/store/src/loop_cycles.rs",
+    "rules/worker.md",
     ".github/**",
     "scripts/release*",
 ];
@@ -126,6 +135,38 @@ mod tests {
         ];
         for (paths, want) in table {
             assert_eq!(loop_merge_mode(&owned(paths), &globs), want, "{paths:?}");
+        }
+    }
+
+    #[test]
+    fn the_code_and_rules_that_hold_a_loop_ask_and_other_sources_merge() {
+        let globs = owned(&DEFAULT_ASK_PATHS);
+        let table = [
+            ("crates/headwork/src/ops/wait.rs", MergeMode::Ask),
+            ("crates/headwork/src/ops/loop_cycle.rs", MergeMode::Ask),
+            ("crates/core/src/loop_cycle.rs", MergeMode::Ask),
+            ("crates/core/src/loop_config.rs", MergeMode::Ask),
+            ("crates/store/src/loop_cycles.rs", MergeMode::Ask),
+            ("rules/worker.md", MergeMode::Ask),
+            ("crates/core/src/config.rs", MergeMode::Auto),
+            ("crates/headwork/src/ops/ticket.rs", MergeMode::Auto),
+            ("rules/reviewer.md", MergeMode::Auto),
+        ];
+        for (path, want) in table {
+            assert_eq!(loop_merge_mode(&owned(&[path]), &globs), want, "{path}");
+        }
+    }
+
+    #[test]
+    fn every_default_that_names_one_file_names_a_file_of_the_repository() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for entry in DEFAULT_ASK_PATHS {
+            if !entry.contains(['*', '?']) {
+                assert!(
+                    root.join(entry).is_file(),
+                    "{entry} is not in the repository"
+                );
+            }
         }
     }
 
