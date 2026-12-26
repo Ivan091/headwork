@@ -150,6 +150,19 @@ pub struct TurnSoFar {
     pub stops_denied: u32,
 }
 
+/// One piece of background work a session waits for ([`Store::background_open`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundWork {
+    /// The event that recorded its start.
+    pub event: i64,
+    /// The id Claude Code gave it, when it named one.
+    pub key: Option<String>,
+    /// The tool that started it.
+    pub tool: String,
+    /// The description the call gave, when it gave one.
+    pub label: Option<String>,
+}
+
 impl Store {
     /// The session with this id, as a hook sees it.
     ///
@@ -709,21 +722,40 @@ impl Store {
         )?)
     }
 
-    /// Whether background work the session started since it began still runs, by the ids the events carry.
-    ///
-    /// A start (a `tool-used` event with `background` and a `key`: the `backgroundTaskId`, `taskId` or `agentId` Claude
-    /// Code answered with) is open until a later notification prompt ends the same id (its `ended` list, or its `agent`
-    /// when `final`: a `Monitor`'s event notifications end nothing), a `TaskStop` names it in `stopped`, the session
-    /// logs a `session-end` (the `claude` that ran it is gone or switched conversations), or it is older than
-    /// [`BACKGROUND_MAX_AGE`]. Starts with no key count within the turn: live while more of them started than final
-    /// notifications that end no keyed start arrived since the user's last prompt.
+    /// Whether background work the session started since it began still runs ([`Store::background_open`] with
+    /// [`BACKGROUND_MAX_AGE`]).
     ///
     /// # Errors
     ///
     /// Returns a read error.
     pub fn background_live(&self, session: &str) -> Result<bool, StoreError> {
-        let keyed: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM events s WHERE s.session_id = ?1 AND s.type = ?2
+        Ok(!self
+            .background_open(session, BACKGROUND_MAX_AGE)?
+            .is_empty())
+    }
+
+    /// The background work of the session that still runs and is younger than `max_age` seconds, oldest first, by the
+    /// ids the events carry.
+    ///
+    /// A start (a `tool-used` event with `background` and a `key`: the `backgroundTaskId`, `taskId` or `agentId` Claude
+    /// Code answered with) is open until a later notification prompt ends the same id (its `ended` list, or its `agent`
+    /// when `final`: a `Monitor`'s event notifications end nothing), a `TaskStop` names it in `stopped`, the session
+    /// logs a `session-end` (the `claude` that ran it is gone or switched conversations), or it is older than `max_age`.
+    /// Starts with no key count within the turn: the newest ones are open, as many as more of them started than final
+    /// notifications that end no keyed start arrived since the user's last prompt.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn background_open(
+        &self,
+        session: &str,
+        max_age: u32,
+    ) -> Result<Vec<BackgroundWork>, StoreError> {
+        let age = format!("-{max_age} seconds");
+        let mut keyed = self.conn.prepare(
+            "SELECT s.id, json_extract(s.data, '$.key'), json_extract(s.data, '$.tool'),
+                 json_extract(s.data, '$.label') FROM events s WHERE s.session_id = ?1 AND s.type = ?2
                  AND json_extract(s.data, '$.background') = 1 AND json_extract(s.data, '$.key') IS NOT NULL
                  AND s.at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?4)
                  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = ?1 AND e.id > s.id AND (
@@ -732,46 +764,55 @@ impl Store {
                          OR (COALESCE(json_extract(e.data, '$.final'), 1)
                              AND json_extract(e.data, '$.agent') = json_extract(s.data, '$.key'))))
                      OR (e.type = ?2 AND json_extract(e.data, '$.stopped') = json_extract(s.data, '$.key'))
-                     OR e.type = ?5)))",
-            params![
-                session,
-                EVENT_TOOL,
-                EVENT_PROMPT,
-                format!("-{BACKGROUND_MAX_AGE} seconds"),
-                EVENT_SESSION_END
-            ],
-            |row| row.get(0),
+                     OR e.type = ?5))
+             ORDER BY s.id",
         )?;
-        if keyed {
-            return Ok(true);
-        }
+        let mut open: Vec<BackgroundWork> = keyed
+            .query_map(
+                params![session, EVENT_TOOL, EVENT_PROMPT, age, EVENT_SESSION_END],
+                read_background,
+            )?
+            .collect::<Result<_, _>>()?;
         let since: i64 = self.conn.query_row(
             "SELECT COALESCE(MAX(id), 0) FROM events WHERE session_id = ?1 AND type = ?2
                  AND NOT COALESCE(json_extract(data, '$.notification'), 0)",
             params![session, EVENT_PROMPT],
             |row| row.get(0),
         )?;
-        let started: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND id > ?2 AND type = ?3
-                 AND json_extract(data, '$.background') = 1 AND json_extract(data, '$.key') IS NULL",
-            params![session, since, EVENT_TOOL],
-            |row| row.get(0),
+        let mut unkeyed = self.conn.prepare(
+            "SELECT id, NULL, json_extract(data, '$.tool'), json_extract(data, '$.label'),
+                 at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?4) FROM events
+                 WHERE session_id = ?1 AND id > ?2 AND type = ?3 AND json_extract(data, '$.background') = 1
+                 AND json_extract(data, '$.key') IS NULL
+             ORDER BY id",
         )?;
-        if started == 0 {
-            return Ok(false);
+        let started: Vec<(BackgroundWork, bool)> = unkeyed
+            .query_map(params![session, since, EVENT_TOOL, age], |row| {
+                Ok((read_background(row)?, row.get(4)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        if !started.is_empty() {
+            let finished: i64 = self.conn.query_row(
+                "SELECT COUNT(DISTINCT COALESCE(json_extract(e.data, '$.agent'), e.id)) FROM events e
+                     WHERE e.session_id = ?1 AND e.id > ?2 AND e.type = ?3
+                     AND json_extract(e.data, '$.notification') = 1
+                     AND COALESCE(json_extract(e.data, '$.final'), 1)
+                     AND NOT COALESCE(json_extract(e.data, '$.neutral'), 0)
+                     AND NOT EXISTS (SELECT 1 FROM events s WHERE s.session_id = ?1 AND s.type = ?4
+                         AND json_extract(s.data, '$.key') = json_extract(e.data, '$.agent'))",
+                params![session, since, EVENT_PROMPT, EVENT_TOOL],
+                |row| row.get(0),
+            )?;
+            let ended = usize::try_from(finished).map_err(|_| StoreError::OutOfRange(finished))?;
+            open.extend(
+                started
+                    .into_iter()
+                    .skip(ended)
+                    .filter_map(|(work, young)| young.then_some(work)),
+            );
+            open.sort_by_key(|work| work.event);
         }
-        let finished: i64 = self.conn.query_row(
-            "SELECT COUNT(DISTINCT COALESCE(json_extract(e.data, '$.agent'), e.id)) FROM events e
-                 WHERE e.session_id = ?1 AND e.id > ?2 AND e.type = ?3
-                 AND json_extract(e.data, '$.notification') = 1
-                 AND COALESCE(json_extract(e.data, '$.final'), 1)
-                 AND NOT COALESCE(json_extract(e.data, '$.neutral'), 0)
-                 AND NOT EXISTS (SELECT 1 FROM events s WHERE s.session_id = ?1 AND s.type = ?4
-                     AND json_extract(s.data, '$.key') = json_extract(e.data, '$.agent'))",
-            params![session, since, EVENT_PROMPT, EVENT_TOOL],
-            |row| row.get(0),
-        )?;
-        Ok(started > finished)
+        Ok(open)
     }
 
     /// Whether an ask waits on the user now for the session or its task: an open or pending ask of the session, or one
@@ -842,6 +883,15 @@ impl Store {
             |row| row.get(0),
         )?)
     }
+}
+
+fn read_background(row: &rusqlite::Row<'_>) -> rusqlite::Result<BackgroundWork> {
+    Ok(BackgroundWork {
+        event: row.get(0)?,
+        key: row.get(1)?,
+        tool: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+        label: row.get(3)?,
+    })
 }
 
 /// Whether the newest `prompt` event of `session` is one the user typed ([`Store::newest_prompt_typed`]).

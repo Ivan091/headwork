@@ -316,7 +316,7 @@ pub fn run_hook(
         HookEvent::SessionEnd => session_end(store, &call),
     }?;
     if changes_state {
-        super::sidebar::send(store, env.config, env.host, &session.id);
+        super::sidebar::send(store, env.config, env.host, env.home.root(), &session.id);
     }
     Ok(reply)
 }
@@ -514,6 +514,10 @@ struct Call<'a> {
 impl Call<'_> {
     fn text(&self, key: &str) -> Option<&str> {
         self.input.get(key).and_then(Value::as_str)
+    }
+
+    fn text_of_input(&self, key: &str) -> Option<&str> {
+        self.input.get("tool_input")?.get(key)?.as_str()
     }
 
     fn cwd(&self) -> String {
@@ -2196,7 +2200,12 @@ fn record_background(store: &Store, call: &Call<'_>, tool: &str) -> Result<bool>
             call.session.task_id,
             Some(&call.session.id),
             EVENT_TOOL,
-            &json!({ "tool": tool, "background": true, "key": background_key(call.input.get("tool_response")) }),
+            &json!({
+                "tool": tool,
+                "background": true,
+                "key": background_key(call.input.get("tool_response")),
+                "label": call.text_of_input("description"),
+            }),
         )?;
         return Ok(true);
     }
@@ -2207,6 +2216,7 @@ fn record_background(store: &Store, call: &Call<'_>, tool: &str) -> Result<bool>
         if let Some(fields) = data.as_object_mut() {
             fields.insert("background".to_owned(), Value::Bool(true));
             fields.insert("key".to_owned(), Value::String(id));
+            fields.insert("label".to_owned(), json!(call.text_of_input("summary")));
         }
         store.append_event(
             Actor::Hook,

@@ -1478,7 +1478,8 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn show_state(&self, session: &str) {
-        super::sidebar::send(self.store, self.env().config, self.env().host, session);
+        let env = self.env();
+        super::sidebar::send(self.store, env.config, env.host, env.home.root(), session);
     }
 
     fn sidebar(&mut self) -> Result<()> {

@@ -6,7 +6,8 @@ use crate::support::{
 };
 use headwork_adapters::host::zellij::{ALL_SESSION, Sidebar, Zellij, has_sidebar_pane};
 use headwork_adapters::host::{
-    PaneId, PaneTree, SidebarState, SidebarStatus, SurfaceId, TerminalHost, WorkspaceId,
+    PaneId, PaneTree, SidebarState, SidebarStatus, SidebarTask, SurfaceId, TerminalHost,
+    WorkspaceId,
 };
 
 fn one<'a>(recorder: &'a Recorder, labels: &Path) -> Zellij<&'a Recorder> {
@@ -199,6 +200,44 @@ fn a_state_is_piped_as_the_sidebar_reads_it_and_cut_at_sixty_characters() {
         serde_json::json!({
             "v": 1, "source": "claude", "pane": { "type": "terminal", "id": 3 }, "status": "pending",
             "repo": "proj", "branch": "", "msg": cut, "task": cut,
+            "tasks": { "snapshot": true, "items": [] },
+        })
+    );
+}
+
+#[test]
+fn a_waiting_state_is_a_steady_running_one_that_holds_its_cut_tasks() {
+    let labels = common::tempdir();
+    let recorder = Recorder::default();
+    let zellij = host(&recorder, labels.path())
+        .with_sidebar(Some(Sidebar::new(PathBuf::from("sidebar.kdl"))));
+    let tasks = (0..20)
+        .map(|number| SidebarTask {
+            id: format!("{number:0>40}"),
+            label: "l".repeat(70),
+        })
+        .collect();
+    let waiting = SidebarState {
+        status: SidebarStatus::Waiting(tasks),
+        ..state("", "t")
+    };
+    zellij.show_state(&surface(3), &waiting).unwrap();
+    let calls = recorder.calls();
+    let json = calls
+        .first()
+        .and_then(|call| call.strip_prefix("-s hw pipe --name zj_radar.status.v1 -- "))
+        .unwrap_or_else(|| panic!("{calls:?}"));
+    let sent: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        (&sent["status"], &sent["source"]),
+        (&"running".into(), &"server".into())
+    );
+    let items = sent["tasks"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 16);
+    assert_eq!(
+        items.first().unwrap(),
+        &serde_json::json!({
+            "id": "0".repeat(32), "state": "running", "label": "l".repeat(64), "holds": true,
         })
     );
 }

@@ -65,6 +65,7 @@ struct State {
     control_session: Option<&'static str>,
     shown: Vec<(SurfaceId, SidebarState)>,
     show_error: Option<&'static str>,
+    show_error_of: Option<&'static str>,
     clients: Vec<(String, Vec<u32>)>,
     hides: bool,
     refuses_open: Vec<String>,
@@ -250,6 +251,18 @@ impl FakeHost {
     /// Makes `show_state` fail from now on, as a host whose pipe fails does.
     pub fn fail_show_state(&self) {
         self.state.borrow_mut().show_error = Some("the pipe failed");
+    }
+
+    /// Makes `show_state` fail for states whose status word is `word`, and no others.
+    pub fn fail_show_state_of(&self, word: &'static str) {
+        self.state.borrow_mut().show_error_of = Some(word);
+    }
+
+    /// Makes `show_state` work again.
+    pub fn heal_show_state(&self) {
+        let mut state = self.state.borrow_mut();
+        state.show_error = None;
+        state.show_error_of = None;
     }
 
     /// Sets the clients [`TerminalHost::session_clients`] answers for `session`; none until set.
@@ -1116,7 +1129,11 @@ impl TerminalHost for FakeHost {
             shown.task
         ));
         state.shown.push((surface.clone(), shown.clone()));
-        state.show_error.map_or(Ok(()), |message| {
+        let refused = state.show_error_of == Some(shown.status.as_str());
+        let error = state
+            .show_error
+            .or_else(|| refused.then_some("the pipe failed"));
+        error.map_or(Ok(()), |message| {
             Err(HostError::Failed {
                 command: "show-state".to_owned(),
                 message: message.to_owned(),

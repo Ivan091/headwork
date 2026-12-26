@@ -179,7 +179,7 @@ fn settle_asked(store: &mut Store, env: &Env<'_>, review: ReviewRow) -> Result<O
     };
     answer_open_ask(store, env, &part, ask)?;
     if let Some(session) = &session {
-        super::sidebar::send(store, env.config, env.host, &session.id);
+        super::sidebar::send(store, env.config, env.host, env.home.root(), &session.id);
     }
     move_past_asking(store, env, &part, &review)?;
     let kept = store

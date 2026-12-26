@@ -198,6 +198,20 @@ shows everything in one place (`docs/decisions/2026-12-24-one-session-with-sideb
   are cut to 60 characters. A pipe can block for over 30 s though the message is delivered **[V]**, so it is killed after
   2 s and counts as sent. Hooks send on a prompt, an ask opened or answered, `await_input`, a stop and a session end; sending
   never fails or changes a hook, a tick or an ask.
+- **Waiting for background work.** A finished turn with work still open is not sent as `done`. Order: `pending`, then a
+  `running` turn, then waiting, then `done`, then `idle`. Work counts when `Store::background_open` still lists it (background
+  `Bash`, `Monitor`, `Agent`, `Workflow`; the judgement the Stop rule uses) and it is younger than 2 hours, or when a job of
+  the session's task is running (no age limit). The age limit is for work that never ends, such as a dev server; a longer
+  run belongs in `job_start`. The payload is `status` `running` with `tasks` `{"snapshot": true, "items": [...]}`, each item
+  `holds: true`, at most 16, ids cut to 32 and labels to 64 characters; a label is the call's description or the job's
+  label, else `background command`, `monitor`, `background agent` or `workflow`, never a command line. `source` is `server`
+  instead of `claude`: the pane row shows a steady `⋯` with a line for each task, and the tab row a steady yellow `▸`
+  where a working session spins (the plugin has no other way to tell them apart there). The pane's `✳` mark reads `❯`
+  meanwhile, and a tab that also holds a working pane spins.
+- **Ended work.** The plugin keeps a task line after a snapshot without it, and only `idle` drops it. So the ids shown
+  waiting are kept in `<home>/zellij/waiting/<session>`, and an `idle` state goes first when one of them is gone. Work can
+  end with no hook (a job's process, the age limit, a gone session), so the tick's `sidebar` stage sends such a session
+  again when its ids changed.
 - **Re-send.** States sent while no client is attached are lost **[V]**. The tick's `sidebar` stage (fast pass) lists the
   clients of the sessions that hold live headwork sessions, and when one is new sends every live state again; the clients seen
   are in `<home>/zellij/clients.json`.

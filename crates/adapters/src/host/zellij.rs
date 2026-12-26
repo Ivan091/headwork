@@ -25,8 +25,8 @@ use crate::timed::{self, TimedError};
 
 use super::{
     AgentId, Choice, Cursor, HostError, HostEvent, Key, Pane, PaneId, PaneTree, Screen,
-    SidebarState, SurfaceId, SurfaceState, Target, TerminalHost, UnreachableSession, UnreadSession,
-    Workspace, WorkspaceId, command_line, end_session_command,
+    SidebarState, SidebarStatus, SurfaceId, SurfaceState, Target, TerminalHost, UnreachableSession,
+    UnreadSession, Workspace, WorkspaceId, command_line, end_session_command,
 };
 
 /// Runs Zellij commands and returns what they printed.
@@ -292,6 +292,15 @@ const PIPE_DEADLINE: Duration = Duration::from_secs(2);
 /// The most characters of a sidebar message or task name.
 const SIDEBAR_TEXT: usize = 60;
 
+/// The most tasks of one sidebar state the plugin takes.
+const SIDEBAR_TASKS: usize = 16;
+
+/// The most characters of a sidebar task's id.
+const SIDEBAR_TASK_ID: usize = 32;
+
+/// The most characters of a sidebar task's label.
+const SIDEBAR_TASK_LABEL: usize = 64;
+
 /// The sidebar of the sessions this host creates: its layout file, with the plugin file beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sidebar {
@@ -484,9 +493,25 @@ fn without_group<'a>(session: &str, title: &'a str) -> &'a str {
     }
 }
 
+/// The payload's `source`. The plugin draws a running `server` with a steady `▸` on the tab row, so a waiting session
+/// does not look like a working one there.
+const fn sidebar_source(status: &SidebarStatus) -> &'static str {
+    match status {
+        SidebarStatus::Waiting(_) => "server",
+        SidebarStatus::Running
+        | SidebarStatus::Pending
+        | SidebarStatus::Done
+        | SidebarStatus::Idle => "claude",
+    }
+}
+
 fn cut_text(text: &str) -> &str {
+    cut_to(text, SIDEBAR_TEXT)
+}
+
+fn cut_to(text: &str, most: usize) -> &str {
     text.char_indices()
-        .nth(SIDEBAR_TEXT)
+        .nth(most)
         .and_then(|(end, _)| text.get(..end))
         .unwrap_or(text)
 }
@@ -3194,15 +3219,30 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             return Ok(());
         }
         let (session, number) = parse_pane_id(surface.as_str())?;
+        let tasks: Vec<_> = state
+            .status
+            .tasks()
+            .iter()
+            .take(SIDEBAR_TASKS)
+            .map(|task| {
+                serde_json::json!({
+                    "id": cut_to(&task.id, SIDEBAR_TASK_ID),
+                    "state": "running",
+                    "label": cut_to(&task.label, SIDEBAR_TASK_LABEL),
+                    "holds": true,
+                })
+            })
+            .collect();
         let payload = serde_json::json!({
             "v": 1,
-            "source": "claude",
+            "source": sidebar_source(&state.status),
             "pane": { "type": "terminal", "id": number },
             "status": state.status.as_str(),
             "repo": state.project,
             "branch": "",
             "msg": cut_text(&state.message),
             "task": cut_text(&state.task),
+            "tasks": { "snapshot": true, "items": tasks },
         })
         .to_string();
         let args = [
