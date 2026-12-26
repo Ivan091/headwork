@@ -17,6 +17,9 @@ pub enum LoopSpecError {
     /// A cycle limit or a metric with no goal to go with.
     #[error("`loop_max_cycles` and `loop_metric` go only with a loop goal: pass `loop` with them")]
     NoGoal,
+    /// The goal is the word that ends a loop.
+    #[error("`off` in any letter case ends a loop and is no goal")]
+    OffGoal,
     /// An end of the loop on an item being added.
     #[error("`loop off` ends the loop of an item that has one: a new item takes none")]
     OffOnAdd,
@@ -24,6 +27,12 @@ pub enum LoopSpecError {
 
 /// The goal word that ends an item's loop.
 const OFF: &str = "off";
+
+/// Whether `goal` is the word `off`, in any letter case, which ends a loop.
+#[must_use]
+pub fn ends_loop(goal: &str) -> bool {
+    goal.trim().eq_ignore_ascii_case(OFF)
+}
 
 /// What a call asks of an item's loop.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,7 +47,7 @@ pub enum LoopChange {
 }
 
 impl LoopChange {
-    /// The change the fields `loop`, `loop_max_cycles` and `loop_metric` name; the goal `off` ends the loop.
+    /// The change the fields `loop`, `loop_max_cycles` and `loop_metric` name; the goal `off`, in any letter case, ends the loop.
     ///
     /// # Errors
     ///
@@ -52,7 +61,7 @@ impl LoopChange {
         match goal {
             None if settings => Err(LoopSpecError::NoGoal),
             None => Ok(Self::Stay),
-            Some(goal) if goal.trim() == OFF => {
+            Some(goal) if ends_loop(goal) => {
                 if settings {
                     Err(LoopSpecError::NoGoal)
                 } else {
@@ -99,8 +108,26 @@ impl LoopSpec {
     ///
     /// # Errors
     ///
-    /// Returns a [`LoopSpecError`] for a blank goal, a cycle limit of 0 or a blank metric command.
+    /// Returns a [`LoopSpecError`] for a blank goal or the goal `off`, a cycle limit of 0 or a blank metric command.
     pub fn new(
+        goal: impl Into<String>,
+        max_cycles: Option<u32>,
+        metric: Option<String>,
+    ) -> Result<Self, LoopSpecError> {
+        let goal = goal.into();
+        if ends_loop(&goal) {
+            return Err(LoopSpecError::OffGoal);
+        }
+        Self::stored(goal, max_cycles, metric)
+    }
+
+    /// As [`LoopSpec::new`] for a loop read back from the store, where an older build could write the goal `Off`: such a
+    /// loop still loads, so that it can be ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LoopSpecError`] for a blank goal, a cycle limit of 0 or a blank metric command.
+    pub fn stored(
         goal: impl Into<String>,
         max_cycles: Option<u32>,
         metric: Option<String>,
@@ -129,7 +156,7 @@ impl LoopSpec {
     ///
     /// # Errors
     ///
-    /// Returns [`LoopSpecError::BlankGoal`] for a blank goal.
+    /// Returns [`LoopSpecError::BlankGoal`] for a blank goal and [`LoopSpecError::OffGoal`] for `off`.
     pub fn with_goal(&self, goal: impl Into<String>) -> Result<Self, LoopSpecError> {
         Self::new(goal, self.max_cycles.map(NonZeroU32::get), None)
     }
@@ -177,9 +204,24 @@ mod tests {
             LoopChange::from_fields(None, None, None),
             Ok(LoopChange::Stay)
         );
+        for off in ["off", "Off", " OFF "] {
+            assert_eq!(
+                LoopChange::from_fields(Some(off), None, None),
+                Ok(LoopChange::Off),
+                "{off:?}"
+            );
+            assert_eq!(
+                LoopSpec::new(off, None, None),
+                Err(LoopSpecError::OffGoal),
+                "{off:?}"
+            );
+            let replaced = LoopSpec::new("faster", None, None).and_then(|spec| spec.with_goal(off));
+            assert_eq!(replaced, Err(LoopSpecError::OffGoal), "{off:?}");
+            assert!(LoopSpec::stored(off, None, None).is_ok(), "{off:?}");
+        }
         assert_eq!(
-            LoopChange::from_fields(Some(" off "), None, None),
-            Ok(LoopChange::Off)
+            LoopChange::from_fields(Some("Off"), None, None).and_then(LoopChange::for_new_item),
+            Err(LoopSpecError::OffOnAdd)
         );
         for (goal, max_cycles, metric) in [
             (None, Some(2), None),

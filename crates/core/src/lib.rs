@@ -22,6 +22,7 @@ pub mod kill_plan;
 pub mod layout;
 pub mod lead;
 pub mod lifecycle;
+pub mod loop_config;
 pub mod loop_cycle;
 pub mod migrate;
 pub mod names;
