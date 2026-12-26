@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use headwork_adapters::runtime::{ENV_EXE, ENV_HOME, ENV_PLUGIN_DIR, ENV_SESSION};
 use headwork_adapters::spawn::Logged as _;
@@ -20,6 +20,19 @@ use crate::{ANSWERS_DIR, Args, DEFAULT_SCRIPT, Error, SCRIPTS_DIR, Script, Step}
 
 /// The exit code a hook refuses with.
 const REFUSED: i32 = 2;
+
+/// The empty input line of Claude Code, drawn while the fake waits to be typed to.
+const INPUT_LINE: &str = "❯ ";
+
+/// An `ask` step.
+#[derive(Debug, Clone, Copy)]
+struct Ask<'a> {
+    question: &'a str,
+    header: &'a str,
+    options: &'a [String],
+    answer: Option<&'a str>,
+    save: Option<&'a str>,
+}
 
 /// What a hook said about the call it was run for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +169,7 @@ impl Session<'_> {
             }
         }
         loop {
-            self.end_turn()?;
+            self.prompt()?;
             match self.typed.line(None) {
                 None => return Ok(0),
                 Some(Line::Exit) => return self.end(0),
@@ -200,15 +213,20 @@ impl Session<'_> {
                 header,
                 options,
                 answer,
-            } => return self.ask(question, header, options, answer.as_deref()),
+                save,
+            } => {
+                let ask = Ask {
+                    question,
+                    header,
+                    options,
+                    answer: answer.as_deref(),
+                    save: save.as_deref(),
+                };
+                return self.ask(&ask);
+            }
             Step::Say { text } => self.transcript.assistant(text)?,
-            Step::Wait { seconds } => {
-                self.end_turn()?;
-                match self.typed.line(seconds.map(Duration::from_secs)) {
-                    None => return Err(self.failed("nothing was typed in time")),
-                    Some(Line::Exit) => return self.end(0).map(Some),
-                    Some(Line::Text(text)) => self.submit(&text)?,
-                }
+            Step::Wait { seconds, contains } => {
+                return self.wait(seconds.map(Duration::from_secs), contains.as_deref());
             }
             Step::Sleep { seconds } => {
                 let time = Duration::try_from_secs_f64(*seconds)
@@ -222,6 +240,36 @@ impl Session<'_> {
             Step::Exit { code } => return self.end(*code).map(Some),
         }
         Ok(None)
+    }
+
+    /// Ends the turn and draws the empty input line, by which headwork knows the pane takes a typed line.
+    fn prompt(&mut self) -> Result<(), Error> {
+        self.end_turn()?;
+        note(INPUT_LINE);
+        Ok(())
+    }
+
+    /// Takes typed lines until one holds `contains`, at most `within` in all.
+    fn wait(
+        &mut self,
+        within: Option<Duration>,
+        contains: Option<&str>,
+    ) -> Result<Option<u8>, Error> {
+        let started = Instant::now();
+        loop {
+            self.prompt()?;
+            let left = within.map(|within| within.saturating_sub(started.elapsed()));
+            match self.typed.line(left) {
+                None => return Err(self.failed("nothing was typed in time")),
+                Some(Line::Exit) => return self.end(0).map(Some),
+                Some(Line::Text(text)) => {
+                    self.submit(&text)?;
+                    if contains.is_none_or(|words| text.contains(words)) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
     }
 
     fn submit(&mut self, text: &str) -> Result<(), Error> {
@@ -387,13 +435,14 @@ impl Session<'_> {
         std::fs::write(&file, content).map_err(Error::io(what))
     }
 
-    fn ask(
-        &mut self,
-        question: &str,
-        header: &str,
-        options: &[String],
-        answer: Option<&str>,
-    ) -> Result<Option<u8>, Error> {
+    fn ask(&mut self, ask: &Ask<'_>) -> Result<Option<u8>, Error> {
+        let Ask {
+            question,
+            header,
+            options,
+            answer,
+            save,
+        } = *ask;
         let options: Vec<Value> = options
             .iter()
             .map(|label| json!({ "label": label, "description": label }))
@@ -421,8 +470,11 @@ impl Session<'_> {
                 Some(Line::Text(text)) => text,
             },
         };
-        let answers = Map::from_iter([(question.to_owned(), Value::String(answer))]);
+        let answers = Map::from_iter([(question.to_owned(), Value::String(answer.clone()))]);
         self.done_with("AskUserQuestion", &call, &json!({ "answers": answers }))?;
+        if let Some(path) = save {
+            self.write(path, &format!("{answer}\n"), false)?;
+        }
         Ok(None)
     }
 
