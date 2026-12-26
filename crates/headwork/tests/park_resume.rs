@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use headwork::home::Home;
 use headwork::ops::Env;
-use headwork::ops::jobs::{Registration, register, start, stop};
+#[cfg(windows)]
+use headwork::ops::jobs::start;
+use headwork::ops::jobs::{Registration, register, stop};
 use headwork::ops::launch::{StartMode, claude_command, first_prompt};
 use headwork::ops::park::{ParkOptions, RecapSource, park};
 use headwork::ops::recap::mechanical;
@@ -30,9 +32,9 @@ use headwork_core::{
     Actor, AskKind, Config, JobMove, JobState, MachineMode, Model, ParkCause, PermissionMode,
     ProjectName, RecapKind, Slug, TaskRequest, TaskShape, TaskState, Trigger,
 };
-use headwork_store::{
-    EVENT_TOOL, EventFilter, JobRow, NewAsk, NewRecap, NewTask, PrSeen, Store, Task,
-};
+#[cfg(windows)]
+use headwork_store::JobRow;
+use headwork_store::{EVENT_TOOL, EventFilter, NewAsk, NewRecap, NewTask, PrSeen, Store, Task};
 
 const EXE: &str = "S:/bin/headwork.exe";
 const SLEEPER_ROLE: &str = "HEADWORK_PARK_ROLE";
