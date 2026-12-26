@@ -21,6 +21,14 @@ use serde_json::{Value, json};
 const PASSES: &str = "a_trivial_case_passes_and_saves_a_baseline";
 const REGRESSES: &str = "a_lost_session_is_a_regression_against_the_baseline";
 const FAILS: &str = "a_case_that_cannot_be_played_and_a_failing_hidden_test_fail_the_suite";
+const MARKS: &str = "a_failed_step_marks_the_run_even_when_a_later_session_makes_good";
+
+/// A first session that dies without a word, as a session killed does.
+const CRASH: &str = r#"{ do = "crash" }"#;
+
+/// A first session whose step goes another way than the script says.
+const FAILED_STEP: &str =
+    r#"{ do = "run", argv = ["git", "rev-parse", "--verify", "no-such-branch"] }"#;
 
 /// What a session does to finish the case's ticket.
 const WORK: &str = r#"
@@ -38,14 +46,13 @@ const WORK: &str = r#"
     { do = "exit" },
 "#;
 
-fn script(crash_first: bool) -> String {
-    let crashing = if crash_first {
-        "[[session]]\nsteps = [{ do = \"hook\", event = \"session-start\" }, { do = \"crash\" }]\n"
-    } else {
-        ""
-    };
+/// The case's script: the work, after a first session ending on the step `first` when there is one.
+fn script(first: Option<&str>) -> String {
+    let before = first.map_or_else(String::new, |step| {
+        format!("[[session]]\nsteps = [{{ do = \"hook\", event = \"session-start\" }}, {step}]\n")
+    });
     format!(
-        "{crashing}[[session]]\nsteps = [\n    {{ do = \"hook\", event = \"session-start\" }},{WORK}]\n"
+        "{before}[[session]]\nsteps = [\n    {{ do = \"hook\", event = \"session-start\" }},{WORK}]\n"
     )
 }
 
@@ -54,7 +61,7 @@ const CASE: &str = "check = [\"git\", \"diff\", \"--no-index\", \"--exit-code\",
                     \"expected.txt\", \"greeting.txt\"]\ntimeout_s = 300\n";
 
 /// A checkout with the case `greet` and an empty Claude configuration.
-fn checkout(crash_first: bool) -> common::TestDir {
+fn checkout(first: Option<&str>) -> common::TestDir {
     let dir = common::tempdir();
     common::new_repo(dir.path());
     let case = dir.path().join("evals/cases/greet");
@@ -70,7 +77,7 @@ fn checkout(crash_first: bool) -> common::TestDir {
             "answers.toml",
             "[[answer]]\nquestion = \"which greeting\"\nanswer = \"hi\"\n",
         ),
-        ("script.toml", &script(crash_first)),
+        ("script.toml", &script(first)),
     ] {
         std::fs::write(case.join(file), text).unwrap();
     }
@@ -79,7 +86,7 @@ fn checkout(crash_first: bool) -> common::TestDir {
 }
 
 fn a_trivial_case_passes() {
-    let dir = checkout(false);
+    let dir = checkout(None);
     let output = eval_run(dir.path(), &["--save-baseline", "baseline.json", "--json"]);
     let (found, said) = eval_common::report(dir.path(), "greet", &output);
     let run = &found["runs"][0];
@@ -150,7 +157,7 @@ fn answered(checkout: &Path) -> Vec<String> {
 }
 
 fn a_broken_case_and_a_failing_hidden_test_fail() {
-    let dir = checkout(false);
+    let dir = checkout(None);
     let cases = dir.path().join("evals/cases");
     std::fs::write(cases.join("greet/hidden/expected.txt"), "goodbye\n").unwrap();
     std::fs::create_dir_all(cases.join("broken/hidden")).unwrap();
@@ -179,7 +186,7 @@ fn a_broken_case_and_a_failing_hidden_test_fail() {
 }
 
 fn a_lost_session_is_a_regression() {
-    let dir = checkout(true);
+    let dir = checkout(Some(CRASH));
     let zero = json!({ "min": 0.0, "max": 0.0 });
     let baseline = json!({
         "headwork": "another", "claude": "fake", "models": [], "config_hash": "",
@@ -212,10 +219,29 @@ fn a_lost_session_is_a_regression() {
     );
 }
 
+fn a_failed_step_marks_the_run() {
+    let dir = checkout(Some(FAILED_STEP));
+    let output = eval_run(dir.path(), &["--json"]);
+    let (found, said) = eval_common::report(dir.path(), "greet", &output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    let run = &found["runs"][0];
+    assert_eq!(run["ended"], "done", "the next session made good: {said}");
+    assert_eq!(run["hidden_passed"], true, "{said}");
+    assert_eq!(run["passed"], false, "{said}");
+    let marks = run["marks"].as_array().unwrap();
+    assert!(
+        marks.iter().any(|mark| mark
+            .as_str()
+            .is_some_and(|mark| mark.starts_with("a scripted step of task "))),
+        "{said}"
+    );
+}
+
 fn main() -> ExitCode {
     eval_common::main(&[
         (FAILS, &a_broken_case_and_a_failing_hidden_test_fail),
         (PASSES, &a_trivial_case_passes),
+        (MARKS, &a_failed_step_marks_the_run),
         (REGRESSES, &a_lost_session_is_a_regression),
     ])
 }
