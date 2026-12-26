@@ -1443,6 +1443,33 @@ fn reported(w: &World, task: &Task, session: &str) {
         .unwrap();
 }
 
+/// Waits until the processes the previous tick ended are gone, then expects the next tick to close `task`.
+fn closes_once_its_processes_end(w: &mut World, task: &Task) {
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    for process in session.processes() {
+        assert!(wait_dead(process.pid), "process {} still runs", process.pid);
+    }
+    run_tick(w);
+    assert_eq!(
+        state(w, task),
+        TaskState::Closed,
+        "closed; removal {:?}, tick errors {:?}",
+        w.store.removal_attempts(task.id).unwrap(),
+        w.store.open_finding_keys(FindingId::TickError).unwrap()
+    );
+}
+
+/// Closes a merged task whose grace is over. The worktree is kept, so no folder removal, which a briefly held file
+/// can fail on Windows, decides the outcome.
+fn close_past_grace(w: &mut World, task: &Task) {
+    w.store
+        .set_worktree_state(task.id, "kept", Actor::User)
+        .unwrap();
+    w.limits.merged_grace = 0;
+    run_tick(w);
+    closes_once_its_processes_end(w, task);
+}
+
 #[test]
 fn shadow_mode_still_closes_a_merged_task_past_its_grace() {
     let mut w = world();
@@ -1457,8 +1484,7 @@ fn shadow_mode_still_closes_a_merged_task_past_its_grace() {
         "closing"
     );
     assert_ne!(state(&w, &task), TaskState::Merged, "left merged");
-    run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Closed, "closed");
+    closes_once_its_processes_end(&mut w, &task);
 }
 
 #[test]
@@ -10958,10 +10984,7 @@ fn shipped_world() -> Shipped {
     let url = w.store.recorded_prs(task.id).unwrap()[0].url.clone();
     w.git.set_merge_commit(&url, &merge);
     reported(&w, &task, &session);
-    w.limits.merged_grace = 0;
-    run_tick(&mut w);
-    run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Closed, "closed");
+    close_past_grace(&mut w, &task);
     let done = w.store.backlog_item(dep).unwrap();
     assert_eq!(
         done.draft.status,
@@ -11101,10 +11124,7 @@ fn install_marks_set_between_the_merge_and_the_close_survive_the_close() {
         .mark_dependency_installed(ids[0], Actor::Tick)
         .unwrap();
     reported(&w, &task, &session);
-    w.limits.merged_grace = 0;
-    run_tick(&mut w);
-    run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Closed, "closed");
+    close_past_grace(&mut w, &task);
     assert!(w.store.backlog_item(ids[0]).unwrap().task.is_none());
     assert!(!blocked(&w, ids[1]));
     assert_eq!(w.store.installs_pending().unwrap(), Vec::new());
