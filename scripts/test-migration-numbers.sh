@@ -90,10 +90,28 @@ on -f -b late master
 add 20260301t0000_late.sql
 check 0 'a timed file after the newest of the base' "$repo" master
 
-on -b future master
-add 29990101t0000_typo.sql
-check 1 'a timed file from the future' "$repo" master
-says 'dated in the future'
+on -b several master
+add 20260101t0100_first.sql
+add 20260301t0100_second.sql
+check 1 'several timed files, one before the newest of the base' "$repo" master
+(cd "$repo" && eval "$(sed -n 's/^rename it: //p' "$dir/err")")
+if [[ "$(cd "$repo/m" && ls ./*_first.sql ./*_second.sql | LC_ALL=C sort | sed 's/.*_//' | tr '\n' ' ')" != 'first.sql second.sql ' ]]; then
+  die 'the renames turn the order of one branch around'
+fi
+check 0 'the printed renames settle several files' "$repo" master
+(cd "$repo" && git add -A && git commit -q -m renamed)
+
+for gone in 0001_a.sql 20260201t0000_other.sql; do
+  on -b "gone-$gone" master
+  (cd "$repo" && git rm -q "m/$gone" && git commit -q -m gone)
+  check 1 "a removed migration $gone" "$repo" master
+  says "m/$gone is on master and gone here"
+done
+on -b renamed-merged master
+(cd "$repo" && git mv m/20260201t0000_other.sql m/20260401t0000_other.sql)
+check 1 'a renamed migration of the base' "$repo" master
+says 'm/20260201t0000_other.sql is on master and gone here'
+(cd "$repo" && git reset -q --hard)
 
 on master
 (cd "$repo" && git merge -q --no-edit late)
@@ -102,5 +120,8 @@ add 20260215t0000_landed.sql
 on master
 (cd "$repo" && git merge -q --no-edit landed-late)
 check 0 'a migration that landed late is accepted once it is on the base' "$repo" master
+
+on -b behind "$(cd "$repo" && git rev-list --max-parents=0 master)"
+check 0 'a branch behind the base lacks its newer migrations' "$repo" master
 
 echo "migration numbers tests passed"

@@ -18,11 +18,11 @@ use headwork_core::{
     Model, ParkCause, PermissionMode, PlaceKind, ProjectName, RecapKind, Refusal, Role,
     SessionState, Slug, TaskRequest, TaskState, Trigger,
 };
-use headwork_store::testing::{newest_migration, store_before};
+use headwork_store::testing::{count_only_store, newest_migration, store_before};
 use headwork_store::{
     BACKUP_DIR, Backup, EventFilter, FABLE_ALLOW, Launched, MIGRATIONS, Migrate, NewAsk, NewJob,
     NewPr, NewRecap, NewSession, NewTask, Place, PrSeen, Store, StoreError, SupersedeReason, Task,
-    TaskId,
+    TaskId, TooNew,
 };
 
 fn config() -> Config {
@@ -2991,7 +2991,7 @@ fn a_store_with_an_unknown_migration_is_refused_by_every_open_before_anything_is
         ];
         for refusal in refusals {
             assert!(
-                matches!(&refusal, Err(StoreError::SchemaTooNew { unknown: Some(name), .. }) if name == other),
+                matches!(&refusal, Err(StoreError::SchemaTooNew { cause: TooNew::Unknown(name), .. }) if name == other),
                 "behind {behind}: {refusal:?}"
             );
         }
@@ -3001,6 +3001,58 @@ fn a_store_with_an_unknown_migration_is_refused_by_every_open_before_anything_is
             "no copy pushes out an older one"
         );
     }
+}
+
+#[test]
+fn a_store_with_only_the_count_opens_everywhere_and_only_its_own_build_records_the_names() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    let version = count_only_store(&mut conn).unwrap();
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    drop(conn);
+    let current = usize::try_from(version) == Ok(MIGRATIONS.len());
+    let names = || -> i64 {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let kept: bool = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'schema_migrations'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if !kept {
+            return 0;
+        }
+        conn.query_row("SELECT count(*) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(Store::schema_of(&path).unwrap(), version);
+    match Store::open_read_only(&path) {
+        Ok(store) => assert!(current && store.schema_version().unwrap() == version),
+        Err(error) => assert!(
+            !current && matches!(error, StoreError::SchemaBehind { .. }),
+            "{error}"
+        ),
+    }
+    match Store::open_with(&path, Migrate::Refuse) {
+        Ok(store) => assert!(current && store.schema_version().unwrap() == version),
+        Err(error) => assert!(
+            !current && matches!(error, StoreError::MigrationRefused { .. }),
+            "{error}"
+        ),
+    }
+    assert_eq!(names(), 0, "another build records nothing");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nor writes anything");
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.backup().is_some(), !current, "a copy only to migrate");
+    drop(store);
+    assert_eq!(usize::try_from(user_version(&path)), Ok(MIGRATIONS.len()));
+    assert_eq!(usize::try_from(names()), Ok(MIGRATIONS.len()));
 }
 
 #[test]

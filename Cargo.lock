@@ -484,6 +484,7 @@ name = "headwork-store"
 version = "0.1.0"
 dependencies = [
  "headwork-core",
+ "headwork-store",
  "rusqlite",
  "serde",
  "serde_json",

@@ -656,25 +656,28 @@ build. Nothing else is edited to add one, unless it rebuilds a table other table
 
 The table `schema_migrations` (`name`, `applied_at`) records each applied migration in the transaction that runs it and
 raises `user_version`, which is the count of applied migrations. A store from before the names has only the count N; the
-first open records the first N numbered names, with an empty `applied_at` and an unchanged version, so the release before
-still opens it. `migrate` applies every known migration without a row, in list order, so one that landed late with an
+first open by a build that may migrate it records the first N numbered names, with an empty `applied_at` and an unchanged
+version, so the release before still opens it. `migrate` applies every known migration without a row, in list order, so one that landed late with an
 earlier name still runs. `schema N` in `--version`, `doctor`, update, rollback and the backup names compare counts: releases
-follow `master` and migrations are never removed or renamed once merged, so a later release always knows more.
+follow `master` and migrations are never removed or renamed once merged, so a later release always knows more. Reading a
+store's version checks its names first (below).
 
 `scripts/migration-numbers.sh` in `check.sh` checks the numbered files (no duplicate, no gap) and, against the local
-`origin/master` (a missing ref only prints a note), refuses a new numbered file, a new timed one that sorts before the
-newest there, and one dated in the future, and prints the `git mv`. Two migrations can still clash in meaning: a table
-rebuild with a fixed column list drops a column another task just added, with no text conflict. Tests build a store of an
+`origin/master` (a missing ref only prints a note), refuses a removed or renamed migration, a new numbered file and a
+new timed one that sorts before the newest there, and prints the `git mv`. Two migrations can still clash in meaning: a table
+rebuild with a fixed column list drops a column another task just added, with no text conflict, and when it landed late only on existing stores. Tests build a store of an
 earlier version with `headwork_store::testing::store_before(conn, "<name>")`
-(`docs/decisions/2026-12-26-store-migrations-by-name.md`).
+(cargo feature `testing`; `docs/decisions/2026-12-26-store-migrations-by-name.md`).
 
 ## Opening the store
 
 `Store::open` migrates a store behind its schema (after a copy to `backups/`); `Store::open_with(path, Migrate::Refuse)`
 reads the version through a read-only connection first and returns `StoreError::MigrationRefused { found, known }`
-when the store is behind, before the copy, before WAL and before any write; a store at the schema opens, a missing file is
-created. A store with a higher count, or with the name of a migration this build does not know at any count, fails
-`SchemaTooNew` in every open, before the copy and any write. `Home::open_store` picks the policy with `home::migration_policy(default home,
+when the store is behind, before the copy, before WAL and before any write; a store at the schema opens as it is, without recording
+names it lacks, a missing file is created. Every open and `Store::schema_of` refuse a store with a migration this build does
+not know, before the copy and any write: `SchemaTooNew`, whose `cause` is `Ahead` (a higher count: update), `Unknown` (a name
+at any count) or `Unnamed` (a count the names and the numbered migrations do not explain; for both, use the build that
+applied it or `headwork restore`). `SchemaNamesDisagree` is a count lower than the names: restore a copy. `Home::open_store` picks the policy with `home::migration_policy(default home,
 sandbox, test scratch, running is installed)`: `Refuse` only for the default home (`~/.headwork`, compared as resolved
 paths) run by a program that is not the installed one (`~/.local/bin/headwork`, compared with `install::same_file`).
 Every opener of the live store goes through it (`ops/gate.rs` too); `open_read_only` and `Store::schema_of` never migrate.

@@ -8,19 +8,19 @@ pub enum StoreError {
     /// SQLite failed.
     #[error("database: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    /// The database has a migration this build does not know: a newer headwork wrote it, or one of another branch.
-    #[error("{}; update headwork", too_new(*.found, *.known, .unknown.as_deref()))]
+    /// The database has a migration this build does not know, as `cause` says.
+    #[error("{}", too_new(*.found, *.known, .cause))]
     SchemaTooNew {
         /// The database's version.
         found: i64,
         /// The newest version this build knows.
         known: usize,
-        /// The name of a migration this build does not know, when the database keeps names.
-        unknown: Option<String>,
+        /// How that shows.
+        cause: TooNew,
     },
-    /// The database's version and the names of its migrations do not fit together, which no headwork leaves behind.
+    /// The database's version is lower than the names of its migrations explain, which no headwork leaves behind.
     #[error(
-        "the database schema is version {version}, but it names {names} migrations; restore it from a copy"
+        "the database schema is version {version}, but it names {names} migrations; put a copy back with `headwork restore`"
     )]
     SchemaNamesDisagree {
         /// The database's version.
@@ -28,9 +28,15 @@ pub enum StoreError {
         /// How many migrations it names.
         names: usize,
     },
-    /// No migration has this name.
-    #[error("no migration `{0}`")]
-    UnknownMigration(String),
+    /// A migration failed; it was rolled back.
+    #[error("migration {migration} failed and was rolled back: {source}")]
+    MigrationFailed {
+        /// The migration's name.
+        migration: &'static str,
+        /// What SQLite said.
+        #[source]
+        source: rusqlite::Error,
+    },
     /// A read-only open found a database older than this build, which only a writable open migrates.
     #[error(
         "the database schema is version {found}, older than the {known} this headwork knows; run `headwork board` once to migrate it"
@@ -182,23 +188,32 @@ pub enum StoreError {
     OutputRefused(#[source] headwork_core::backlog::OutputRefusal),
 }
 
-/// A higher version says it all; an equal or lower one needs the name of the migration that is unknown.
-fn too_new(found: i64, known: usize, unknown: Option<&str>) -> String {
-    let ahead = usize::try_from(found).is_ok_and(|found| found > known);
-    match unknown {
-        _ if ahead => {
-            format!(
-                "the database schema is version {found}, newer than the {known} this headwork knows"
-            )
+/// How a database shows a migration that this build does not know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TooNew {
+    /// It has more migrations than this build knows, so a newer headwork wrote it.
+    Ahead,
+    /// It names this one. A newer headwork applied it, or a build of a branch that was never merged or renamed it since.
+    Unknown(String),
+    /// Its version is higher than its names and the numbered migrations explain: a branch build that kept no names.
+    Unnamed,
+}
+
+fn too_new(found: i64, known: usize, cause: &TooNew) -> String {
+    let migration = match cause {
+        TooNew::Ahead => {
+            return format!(
+                "the database schema is version {found}, newer than the {known} this headwork knows; update headwork"
+            );
         }
-        Some(name) => format!(
-            "the database (schema {found}) has the migration {name}, which this headwork (schema {known}) does not know"
-        ),
-        None => format!(
-            "the database (schema {found}) has a migration without a name, which this headwork (schema {known}) does not \
-             know"
-        ),
-    }
+        TooNew::Unknown(name) => format!("the migration {name}"),
+        TooNew::Unnamed => "a migration without a name".to_owned(),
+    };
+    format!(
+        "the database (schema {found}) has {migration}, which this headwork (schema {known}) does not know: a newer headwork \
+         applied it, or a build of a branch that was not merged or has renamed it; update headwork, use that build, or put an \
+         older copy back with `headwork restore`"
+    )
 }
 
 fn answered(answer: Option<&str>, at: Option<&str>) -> String {

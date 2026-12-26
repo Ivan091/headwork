@@ -1,9 +1,9 @@
 //! The store's migrations: named files, applied in order, each recorded by name in `schema_migrations`.
 //!
 //! SQLite's `user_version` counts the applied migrations. Releases follow `master` and a migration is never removed, so
-//! a later release always knows more of them and comparing counts is enough for `doctor`, updates, rollbacks and the
-//! names of the backups. Opening a store compares the names too: two builds of different branches can know equally many
-//! migrations and not the same ones.
+//! a later release always knows more of them and comparing counts tells an older store from a newer one in `doctor`,
+//! updates, rollbacks and the names of the backups. Every read of a store's version checks the names first, since two
+//! builds of different branches can know equally many migrations and not the same ones.
 //!
 //! Stores from before the names were kept have only the count. Their migrations are the numbered ones, applied strictly
 //! in order, so a count of N means the first N names; [`migrate`] records them without changing the count, and a build
@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::NOW;
-use crate::error::StoreError;
+use crate::error::{StoreError, TooNew};
 
 /// One migration: a file of `migrations/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,16 +84,19 @@ impl Catalog {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         let count = usize::try_from(version).map_err(|_| StoreError::OutOfRange(version))?;
         let names = recorded_names(conn)?;
-        let too_new = |unknown| StoreError::SchemaTooNew {
+        let too_new = |cause| StoreError::SchemaTooNew {
             found: version,
             known: self.migrations.len(),
-            unknown,
+            cause,
         };
-        let unknown = names
+        if count > self.migrations.len() {
+            return Err(too_new(TooNew::Ahead));
+        }
+        if let Some(name) = names
             .iter()
-            .find(|name| !self.migrations.iter().any(|known| known.name == **name));
-        if count > self.migrations.len() || unknown.is_some() {
-            return Err(too_new(unknown.cloned()));
+            .find(|name| !self.migrations.iter().any(|known| known.name == **name))
+        {
+            return Err(too_new(TooNew::Unknown(name.clone())));
         }
         let disagree = || StoreError::SchemaNamesDisagree {
             version,
@@ -112,7 +115,7 @@ impl Catalog {
         let by_count = count.checked_sub(timed).ok_or_else(disagree)?;
         let unrecorded: Vec<&'static str> = numbered
             .get(..by_count)
-            .ok_or_else(|| too_new(None))?
+            .ok_or_else(|| too_new(TooNew::Unnamed))?
             .iter()
             .copied()
             .filter(|name| !names.contains(*name))
@@ -157,8 +160,9 @@ impl Catalog {
                         drop(tx);
                         self.rebuild(conn, migration, table)?;
                     } else {
-                        tx.execute_batch(migration.sql)?;
-                        finish(tx, migration, schema.version)?;
+                        tx.execute_batch(migration.sql)
+                            .and_then(|()| finish(tx, migration, schema.version))
+                            .map_err(|source| failed(migration, source))?;
                     }
                 }
             }
@@ -181,7 +185,8 @@ impl Catalog {
             if schema.next != Step::Apply(migration) {
                 return Ok(());
             }
-            tx.execute_batch(migration.sql)?;
+            tx.execute_batch(migration.sql)
+                .map_err(|source| failed(migration, source))?;
             let dangling: i64 = tx.query_row(
                 &format!("SELECT count(*) FROM pragma_foreign_key_check('{table}')"),
                 [],
@@ -194,7 +199,7 @@ impl Catalog {
                     dangling,
                 });
             }
-            finish(tx, migration, schema.version)
+            finish(tx, migration, schema.version).map_err(|source| failed(migration, source))
         })();
         conn.pragma_update(None, "foreign_keys", keys_on)?;
         applied
@@ -202,16 +207,22 @@ impl Catalog {
 }
 
 /// Records `migration`, raises the count and commits, all in the transaction that ran its SQL.
-fn finish(tx: Transaction<'_>, migration: Migration, version: i64) -> Result<(), StoreError> {
+fn finish(tx: Transaction<'_>, migration: Migration, version: i64) -> rusqlite::Result<()> {
     record(&tx, migration.name, true)?;
     tx.pragma_update(None, "user_version", version + 1)?;
-    tx.commit()?;
-    Ok(())
+    tx.commit()
+}
+
+const fn failed(migration: Migration, source: rusqlite::Error) -> StoreError {
+    StoreError::MigrationFailed {
+        migration: migration.name,
+        source,
+    }
 }
 
 /// Writes one name, creating the table on first use; `applied_at` stays empty for a migration applied before names were
 /// kept, whose time nobody recorded.
-fn record(conn: &Connection, name: &str, applied_now: bool) -> Result<(), StoreError> {
+fn record(conn: &Connection, name: &str, applied_now: bool) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY NOT NULL, applied_at TEXT)",
     )?;
@@ -251,13 +262,18 @@ fn recorded_names(conn: &Connection) -> Result<BTreeSet<String>, StoreError> {
 /// # Errors
 ///
 /// Returns [`StoreError::SchemaTooNew`] when the store has a migration this build does not know,
-/// [`StoreError::SchemaNamesDisagree`] when its count and names do not fit together, or the SQLite error of a failing
-/// migration, which is rolled back.
+/// [`StoreError::SchemaNamesDisagree`] when its count is lower than its names explain, or
+/// [`StoreError::MigrationFailed`] or [`StoreError::DanglingRows`] with the migration that failed and was rolled back.
 pub fn migrate(conn: &mut Connection) -> Result<i64, StoreError> {
     CATALOG.migrate(conn)
 }
 
-/// The version of the store on `conn`, below the number of [`MIGRATIONS`] exactly when some are missing. Only reads.
+/// Whether a store at `version`, as [`schema_version`] returns it, lacks a migration of this build.
+pub(crate) fn is_behind(version: i64) -> bool {
+    usize::try_from(version).is_ok_and(|applied| applied < MIGRATIONS.len())
+}
+
+/// The version of the store on `conn`, once its names are found to fit this build. Only reads.
 ///
 /// # Errors
 ///
@@ -493,16 +509,26 @@ mod tests {
         let mut conn = database();
         knowing(&[BASE, SECOND, LATE]).migrate(&mut conn).unwrap();
         let before = everything(&conn);
-        for known in [
-            knowing(&[BASE, SECOND]),
-            knowing(&[BASE, SECOND, EARLY]),
-            knowing(&[BASE, SECOND, EARLY, BROKEN]),
+        let unknown = TooNew::Unknown(LATE.name.to_owned());
+        for (known, expected) in [
+            (knowing(&[BASE, SECOND]), TooNew::Ahead),
+            (knowing(&[BASE, SECOND, EARLY]), unknown.clone()),
+            (knowing(&[BASE, SECOND, EARLY, BROKEN]), unknown),
         ] {
             let error = known.migrate(&mut conn).unwrap_err();
             assert!(
-                matches!(&error, StoreError::SchemaTooNew { found: 3, unknown: Some(name), .. } if name == LATE.name),
+                matches!(&error, StoreError::SchemaTooNew { found: 3, cause, .. } if *cause == expected),
                 "{error}"
             );
+            let text = error.to_string();
+            if expected == TooNew::Ahead {
+                assert!(text.contains("version 3, newer than the 2"), "{text}");
+            } else {
+                assert!(
+                    text.contains(LATE.name) && text.contains("headwork restore"),
+                    "{text}"
+                );
+            }
             assert_eq!(everything(&conn), before);
         }
     }
@@ -524,7 +550,7 @@ mod tests {
                     StoreError::SchemaTooNew {
                         found: 3,
                         known: 3,
-                        unknown: None
+                        cause: TooNew::Unnamed
                     }
                 ),
                 "{error}"
@@ -556,7 +582,15 @@ mod tests {
         let error = knowing(&[BASE, SECOND, BROKEN])
             .migrate(&mut conn)
             .unwrap_err();
-        assert!(matches!(error, StoreError::Sqlite(_)), "{error}");
+        assert!(
+            matches!(error, StoreError::MigrationFailed { migration, .. } if migration == BROKEN.name),
+            "{error}"
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains(BROKEN.name) && text.contains("nowhere"),
+            "{text}"
+        );
         assert_eq!(everything(&conn), before);
     }
 

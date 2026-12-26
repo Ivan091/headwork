@@ -38,6 +38,7 @@ mod stalled;
 mod stalls;
 #[cfg(test)]
 mod test_tmp;
+#[cfg(feature = "testing")]
 pub mod testing;
 mod tick;
 mod ticket;
@@ -80,7 +81,7 @@ pub use epics::{
     EVENT_EPIC_CHURN, EVENT_EPIC_REPLAN, EVENT_EPIC_REPLAN_LOST, EVENT_EPIC_REPLAN_REFUSED,
     EVENT_EPIC_RUNNER_ERROR, EVENT_EPIC_RUNNER_OK, EpicClaim, NewReplan, ReplanRow,
 };
-pub use error::StoreError;
+pub use error::{StoreError, TooNew};
 pub use grill::{
     EVENT_ANALYSIS_ANSWERED, EVENT_ANALYSIS_PARK_REQUESTED, EVENT_ANALYSIS_PICKED, GoAnswer,
     GrillReply,
@@ -222,8 +223,9 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns a [`StoreError`] when the file cannot be opened, a migration fails, or the schema is newer than this
-    /// build knows.
+    /// Returns a [`StoreError`] when the file cannot be opened, a migration fails, the store has a migration this build
+    /// does not know ([`StoreError::SchemaTooNew`]), or its version and names disagree
+    /// ([`StoreError::SchemaNamesDisagree`]).
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         Self::open_with(path, Migrate::Allow)
     }
@@ -232,27 +234,35 @@ impl Store {
     ///
     /// With [`Migrate::Refuse`] an existing store behind this build is refused with
     /// [`StoreError::MigrationRefused`] after one read-only look at its version: no backup, no WAL switch, no write. A
-    /// store at this build's schema opens as usual (and gets the names of its migrations when it has only their count), a
-    /// newer one fails with [`StoreError::SchemaTooNew`], and a missing or empty file is created as a new store.
+    /// store at this build's schema opens as it is: when it has only the count of its migrations, the build it belongs to
+    /// records their names. One with a migration this build does not know fails with [`StoreError::SchemaTooNew`], and a
+    /// missing or empty file is created as a new store.
     ///
     /// # Errors
     ///
     /// As [`Store::open`], and [`StoreError::MigrationRefused`] under [`Migrate::Refuse`].
     pub fn open_with(path: &Path, policy: Migrate) -> Result<Self, StoreError> {
-        if policy == Migrate::Refuse && path.is_file() {
-            let found = Self::schema_of(path)?;
-            if found > 0 && usize::try_from(found).is_ok_and(|applied| applied < MIGRATIONS.len()) {
+        let refuse_behind = |found| {
+            if policy == Migrate::Refuse && found > 0 && migrate::is_behind(found) {
                 return Err(StoreError::MigrationRefused {
                     found,
                     known: MIGRATIONS.len(),
                 });
             }
+            Ok(())
+        };
+        if policy == Migrate::Refuse && path.is_file() {
+            refuse_behind(Self::schema_of(path)?)?;
         }
         let conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        migrate::schema_version(&conn)?;
+        let found = migrate::schema_version(&conn)?;
+        refuse_behind(found)?;
         enter_wal(&conn)?;
-        let backup = backup::before_migrating(&conn, path);
+        if policy == Migrate::Refuse && found > 0 {
+            return Self::over(conn);
+        }
+        let backup = backup::before_migrating(&conn, path, found);
         let mut store = Self::prepare(conn)?;
         store.backup = backup;
         Ok(store)
@@ -263,15 +273,18 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns a [`StoreError`] when the file cannot be opened, or its schema is newer
-    /// ([`StoreError::SchemaTooNew`]) or older ([`StoreError::SchemaBehind`]) than this build knows.
+    /// Returns a [`StoreError`] when the file cannot be opened, the store has a migration this build does not know
+    /// ([`StoreError::SchemaTooNew`]) or lacks one it knows ([`StoreError::SchemaBehind`]), or its version and names
+    /// disagree ([`StoreError::SchemaNamesDisagree`]).
     pub fn open_read_only(path: &Path) -> Result<Self, StoreError> {
         let conn = read_only(path)?;
         conn.pragma_update(None, "query_only", true)?;
         let found = migrate::schema_version(&conn)?;
-        let known = MIGRATIONS.len();
-        if usize::try_from(found).is_ok_and(|applied| applied < known) {
-            return Err(StoreError::SchemaBehind { found, known });
+        if migrate::is_behind(found) {
+            return Err(StoreError::SchemaBehind {
+                found,
+                known: MIGRATIONS.len(),
+            });
         }
         Ok(Self {
             conn,
@@ -286,7 +299,7 @@ impl Store {
     /// # Errors
     ///
     /// Returns a [`StoreError`] when the file cannot be opened as a store, or it has a migration this build does not know
-    /// ([`StoreError::SchemaTooNew`]).
+    /// ([`StoreError::SchemaTooNew`]), or its version and names disagree ([`StoreError::SchemaNamesDisagree`]).
     pub fn schema_of(path: &Path) -> Result<i64, StoreError> {
         migrate::schema_version(&read_only(path)?)
     }
@@ -300,11 +313,17 @@ impl Store {
         Self::prepare(Connection::open_in_memory()?)
     }
 
-    fn prepare(mut conn: Connection) -> Result<Self, StoreError> {
+    fn prepare(conn: Connection) -> Result<Self, StoreError> {
+        let mut store = Self::over(conn)?;
+        migrate(&mut store.conn)?;
+        Ok(store)
+    }
+
+    /// A store over a connection to write with, as it is.
+    fn over(mut conn: Connection) -> Result<Self, StoreError> {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
-        migrate(&mut conn)?;
         Ok(Self {
             conn,
             backup: None,

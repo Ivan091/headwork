@@ -41,7 +41,9 @@ fn write_list() -> Result<(), Box<dyn Error>> {
 /// The names of the files in `dir`, without the hidden ones an editor or a file manager leaves.
 fn files(dir: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
+    let entries =
+        std::fs::read_dir(dir).map_err(|error| format!("reading {}: {error}", dir.display()))?;
+    for entry in entries {
         let name = entry?.file_name().to_string_lossy().into_owned();
         if !name.starts_with('.') {
             names.push(name);

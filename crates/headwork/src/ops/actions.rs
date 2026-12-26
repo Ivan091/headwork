@@ -734,7 +734,7 @@ const fn store_status(error: &StoreError) -> u16 {
         | StoreError::SchemaBehind { .. }
         | StoreError::MigrationRefused { .. }
         | StoreError::SchemaNamesDisagree { .. }
-        | StoreError::UnknownMigration(_)
+        | StoreError::MigrationFailed { .. }
         | StoreError::DanglingRows { .. }
         | StoreError::UnknownWord(_)
         | StoreError::BadRow { .. }
@@ -1224,7 +1224,7 @@ mod tests {
             StoreError::SchemaTooNew {
                 found: 9,
                 known: 1,
-                unknown: None,
+                cause: headwork_store::TooNew::Ahead,
             },
             StoreError::SchemaBehind { found: 1, known: 9 },
             StoreError::OutOfRange(-1),

@@ -98,7 +98,7 @@ impl Timetable {
 pub enum Restart {
     /// The installed program is not the one the loop started from.
     BuildChanged,
-    /// The store was migrated by a newer build than this one.
+    /// The store has a migration this build does not know: a newer build applied it, or one of another branch.
     SchemaTooNew,
 }
 

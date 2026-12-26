@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 
-use crate::migrate::MIGRATIONS;
+use crate::migrate::{MIGRATIONS, is_behind};
 
 /// The folder beside the store that holds the copies.
 pub const BACKUP_DIR: &str = "backups";
@@ -69,16 +69,13 @@ enum CopyError {
     Sqlite(#[from] rusqlite::Error),
 }
 
-/// Copies the store at `path`, open on `conn`, when it is older than this build and not new, before anything migrates
-/// it; `None` when there is nothing to copy or another process migrated it first.
-pub(crate) fn before_migrating(conn: &Connection, path: &Path) -> Option<Backup> {
-    let from: i64 = conn
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .ok()?;
-    let to = i64::try_from(MIGRATIONS.len()).ok()?;
-    if from <= 0 || from >= to {
+/// Copies the store at `path`, open on `conn` and found at version `from`, when it is older than this build and not new,
+/// before anything migrates it; `None` when there is nothing to copy or another process migrated it first.
+pub(crate) fn before_migrating(conn: &Connection, path: &Path, from: i64) -> Option<Backup> {
+    if from <= 0 || !is_behind(from) {
         return None;
     }
+    let to = i64::try_from(MIGRATIONS.len()).ok()?;
     let dir = path
         .parent()
         .unwrap_or_else(|| Path::new("."))

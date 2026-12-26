@@ -1271,7 +1271,10 @@ fn a_failed_migration_in_the_smoke_run_is_the_reason_the_check_gives() {
     let report = run_over(&install.home, &install, true);
     assert_eq!(status(&report, "store"), Status::Fail);
     let text = detail(&report, "store");
-    assert!(text.contains("migrating it failed"), "{text}");
+    assert!(
+        text.contains("migrating it failed") && text.contains("refused"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1920,5 +1923,26 @@ fn a_hidden_zellij_session_warns_with_the_command_that_ends_it() {
         fix(&report, "zellij-hidden").contains("zellij delete-session --force 0123456789ab"),
         "{}",
         fix(&report, "zellij-hidden")
+    );
+}
+
+#[test]
+fn a_store_another_build_migrated_points_to_that_build_or_a_copy() {
+    let install = install();
+    let conn = rusqlite::Connection::open(install.home.root().join("state.db")).unwrap();
+    conn.execute(
+        "UPDATE schema_migrations SET name = '29990101t0000_of_another_branch' WHERE name = ?1",
+        [newest_migration().unwrap()],
+    )
+    .unwrap();
+    drop(conn);
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "store"), Status::Fail);
+    let text = detail(&report, "store");
+    assert!(text.contains("29990101t0000_of_another_branch"), "{text}");
+    let text = fix(&report, "store");
+    assert!(
+        text.contains("headwork restore") && !text.contains("ahead"),
+        "{text}"
     );
 }

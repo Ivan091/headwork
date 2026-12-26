@@ -62,7 +62,17 @@ fi
 
 on_base=$(git ls-tree --name-only "$base" -- "$dir/" | sed 's|.*/||')
 newest=$(grep -E '^[0-9]{8}t' <<< "$on_base" | sort | tail -1 || true)
-latest_allowed=$(stamp 3600)
+
+if fork=$(git merge-base "$base" HEAD 2> /dev/null); then
+  while read -r name; do
+    if [[ -n "$name" && ! -f "$dir/$name" ]]; then
+      echo "$dir/$name is on $base and gone here: a store that applied it is refused by a build without that name; put it back" >&2
+      fail=1
+    fi
+  done <<< "$(git ls-tree --name-only "$fork" -- "$dir/" | sed 's|.*/||')"
+else
+  echo "note: no common history with $base, so removed migrations are not looked for" >&2
+fi
 
 while read -r name; do
   if [[ -z "$name" ]] || grep -qxF "$name" <<< "$on_base"; then continue; fi
@@ -71,17 +81,26 @@ while read -r name; do
   fail=1
 done <<< "$numbered"
 
+late=0
 while read -r name; do
   if [[ -z "$name" ]] || grep -qxF "$name" <<< "$on_base"; then continue; fi
   if [[ "$name" < "$newest" ]]; then
     echo "$dir/$name sorts before $newest, which $base already has" >&2
-  elif [[ "${name%%_*}" > "$latest_allowed" ]]; then
-    echo "$dir/$name is dated in the future (UTC), so every later migration would sort before it" >&2
+    late=1
+  elif ((late)); then
+    echo "$dir/$name comes after a renamed one of this branch, so it moves too" >&2
   else
     continue
   fi
   hint "$name" "${name#*_}"
   fail=1
 done <<< "$timed"
+
+if ((hints > 0)); then
+  echo "a store that already applied a file under its old name is refused afterwards: only sandbox homes may have" >&2
+  if [[ "$(stamp 0)" < "$newest" ]]; then
+    echo "$newest is dated ahead of now (UTC): take a time after it instead" >&2
+  fi
+fi
 
 exit "$fail"

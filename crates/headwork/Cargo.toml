@@ -28,6 +28,7 @@ toml = "1.2.1"
 uuid = { version = "1.29.2", features = ["v4"] }
 
 [dev-dependencies]
+headwork-store = { workspace = true, features = ["testing"] }
 rusqlite = { version = "0.42.0", features = ["bundled"] }
 tempfile = "3.27.0"
 

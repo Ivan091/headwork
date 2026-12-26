@@ -1,74 +1,69 @@
-//! Stores as earlier builds left them, for the tests of this crate and of the binary.
+//! Stores as earlier builds left them, for the tests of this crate and of the binary (the cargo feature `testing`).
 
 use rusqlite::Connection;
 
 use crate::error::StoreError;
 use crate::migrate::{CATALOG, Catalog, MIGRATIONS, Migration};
 
-/// The newest migration, so `store_before(conn, newest_migration())` is one behind this build.
+/// Why an older store could not be built.
+#[derive(Debug, thiserror::Error)]
+pub enum TestingError {
+    /// No migration has this name.
+    #[error("no migration `{0}`")]
+    UnknownMigration(String),
+    /// A migration failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// SQLite failed.
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+}
+
+/// The newest migration, so `store_before(conn, newest_migration()?)` is one behind this build.
 ///
 /// # Errors
 ///
-/// Returns [`StoreError::UnknownMigration`] when there is none.
-pub fn newest_migration() -> Result<&'static str, StoreError> {
+/// Returns [`TestingError::UnknownMigration`] when there is none.
+pub fn newest_migration() -> Result<&'static str, TestingError> {
     MIGRATIONS
         .last()
         .map(|migration| migration.name)
-        .ok_or_else(|| StoreError::UnknownMigration("the newest".to_owned()))
+        .ok_or_else(|| TestingError::UnknownMigration("the newest".to_owned()))
 }
 
 /// Applies every migration before `name` to the empty database on `conn` and returns the store's version.
 ///
-/// A store with numbered migrations only has no recorded names, as the builds that knew no others left it.
+/// While these are numbered migrations only, the store has no recorded names, as the builds that knew no others left it.
 ///
 /// # Errors
 ///
-/// Returns [`StoreError::UnknownMigration`] for a name that is not in [`MIGRATIONS`], or the error of a migration.
-pub fn store_before(conn: &mut Connection, name: &str) -> Result<i64, StoreError> {
-    let (before, rest) = MIGRATIONS.split_at(position(name)?);
+/// Returns [`TestingError::UnknownMigration`] for a name that is not in [`MIGRATIONS`], or the error of a migration.
+pub fn store_before(conn: &mut Connection, name: &str) -> Result<i64, TestingError> {
+    let index = MIGRATIONS
+        .iter()
+        .position(|migration| migration.name == name)
+        .ok_or_else(|| TestingError::UnknownMigration(name.to_owned()))?;
+    build(conn, MIGRATIONS.split_at(index).0)
+}
+
+/// Applies every numbered migration: the store the builds that kept no names left, with its version and no names.
+///
+/// # Errors
+///
+/// Returns the error of a migration.
+pub fn count_only_store(conn: &mut Connection) -> Result<i64, TestingError> {
+    let numbered = MIGRATIONS.partition_point(Migration::is_numbered);
+    build(conn, MIGRATIONS.split_at(numbered).0)
+}
+
+fn build(conn: &mut Connection, migrations: &'static [Migration]) -> Result<i64, TestingError> {
     let version = Catalog {
-        migrations: before,
+        migrations,
         ..CATALOG
     }
     .migrate(conn)?;
-    if rest.first().is_some_and(Migration::is_numbered) {
-        forget_names(conn)?;
+    if migrations.iter().all(Migration::is_numbered) {
+        conn.execute_batch("DROP TABLE IF EXISTS schema_migrations")?;
     }
     Ok(version)
-}
-
-/// Takes the record of `name` and every later migration off the store on `conn`, whose tables the test has put back to
-/// what they were, and returns the store's version.
-///
-/// # Errors
-///
-/// As [`store_before`].
-pub fn rewind_before(conn: &Connection, name: &str) -> Result<i64, StoreError> {
-    let (before, undone) = MIGRATIONS.split_at(position(name)?);
-    for migration in undone {
-        conn.execute(
-            "DELETE FROM schema_migrations WHERE name = ?1",
-            [migration.name],
-        )?;
-    }
-    let version = i64::try_from(before.len()).unwrap_or(i64::MAX);
-    conn.pragma_update(None, "user_version", version)?;
-    Ok(version)
-}
-
-/// Drops the names a store keeps, leaving the count: the store of a build that kept no names.
-///
-/// # Errors
-///
-/// Returns the SQLite error.
-fn forget_names(conn: &Connection) -> Result<(), StoreError> {
-    conn.execute_batch("DROP TABLE IF EXISTS schema_migrations")?;
-    Ok(())
-}
-
-fn position(name: &str) -> Result<usize, StoreError> {
-    MIGRATIONS
-        .iter()
-        .position(|migration| migration.name == name)
-        .ok_or_else(|| StoreError::UnknownMigration(name.to_owned()))
 }
