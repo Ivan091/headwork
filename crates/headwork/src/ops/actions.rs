@@ -728,6 +728,9 @@ const fn store_status(error: &StoreError) -> u16 {
         | StoreError::UnknownOutput(_)
         | StoreError::OutputRefused(_)
         | StoreError::AskNotWaiting { .. }
+        | StoreError::NotALoop(_)
+        | StoreError::LoopStart(_)
+        | StoreError::LoopEnd(_)
         | StoreError::InvalidBacklogItem(_) => 409,
         StoreError::Sqlite(_)
         | StoreError::SchemaTooNew { .. }

@@ -314,7 +314,7 @@ pub(crate) fn load_task(conn: &Connection, id: TaskId) -> Result<Task, StoreErro
     .into_task()
 }
 
-fn machine_mode(conn: &Connection) -> Result<MachineMode, StoreError> {
+pub(crate) fn machine_mode(conn: &Connection) -> Result<MachineMode, StoreError> {
     let mode: String = conn.query_row("SELECT mode FROM machine WHERE id = 1", [], |row| {
         row.get(0)
     })?;

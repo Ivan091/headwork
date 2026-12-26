@@ -51,6 +51,7 @@ pub mod kanban;
 pub mod launch;
 pub mod launchd;
 pub mod limits;
+pub mod loop_cycle;
 pub mod lost;
 pub mod mcp;
 pub mod mcp_console;

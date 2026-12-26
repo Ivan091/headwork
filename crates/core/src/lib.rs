@@ -19,6 +19,7 @@ pub mod kill_plan;
 pub mod layout;
 pub mod lead;
 pub mod lifecycle;
+pub mod loop_cycle;
 pub mod migrate;
 pub mod names;
 pub mod needs_you;
@@ -55,8 +56,8 @@ pub mod wip;
 pub use admission::{AdmissionRefusal, Admitted, TaskRequest, admit};
 pub use config::{
     Config, ConfigError, ConsoleConfig, DeskConfig, DigestConfig, DispatchConfig, EXPLORE_KIND,
-    GatesConfig, LayoutConfig, LayoutMode, LeadsConfig, PlannedStart, ProjectConfig, REVIEW_KIND,
-    ReviewsConfig, SILENT_KIND, StandingConfig, UnsettledFallback, UpdateConfig,
+    GatesConfig, LayoutConfig, LayoutMode, LeadsConfig, LoopConfig, PlannedStart, ProjectConfig,
+    REVIEW_KIND, ReviewsConfig, SILENT_KIND, StandingConfig, UnsettledFallback, UpdateConfig,
 };
 pub use flags::{
     DecidedBy, FlagDecision, FlagPrompt, Flags, MergeRefusal, PlanMoment, PlannedReview,

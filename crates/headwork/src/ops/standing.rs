@@ -30,6 +30,8 @@ pub enum ReleaseVia {
     Desk,
     /// The user typed `release` in the task's tab.
     Tab,
+    /// The user picked the release in the ask of a stopped loop.
+    Ask,
 }
 
 impl ReleaseVia {
@@ -41,6 +43,7 @@ impl ReleaseVia {
             Self::Console => "console",
             Self::Desk => "desk",
             Self::Tab => "tab",
+            Self::Ask => "ask",
         }
     }
 

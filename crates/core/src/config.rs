@@ -361,6 +361,9 @@ pub struct Config {
     /// Standing sessions, the tasks with `keep`.
     #[serde(default)]
     pub standing: StandingConfig,
+    /// When an improvement loop may start its next cycle (`docs/internals.md`, "Improvement loops").
+    #[serde(default, rename = "loop")]
+    pub improvement: LoopConfig,
     /// The console session's model and effort (`docs/operations.md`, "The console").
     #[serde(default)]
     pub console: ConsoleConfig,
@@ -1737,6 +1740,28 @@ pub struct StandingConfig {
 impl Default for StandingConfig {
     fn default() -> Self {
         Self { max: 3 }
+    }
+}
+
+/// `[loop]`: the stops of an improvement loop's cycles, checked at each `loop_cycle` `start`. 0 turns a stop off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LoopConfig {
+    /// The most cycles one loop starts in 24 hours.
+    pub max_cycles_per_day: u32,
+    /// This many cycles in a row without a merge stop the loop until the user answers.
+    pub max_failed: u32,
+    /// This many cycles in a row without a better metric stop a measured loop until the user answers.
+    pub plateau: u32,
+}
+
+impl Default for LoopConfig {
+    fn default() -> Self {
+        Self {
+            max_cycles_per_day: 12,
+            max_failed: 3,
+            plateau: 5,
+        }
     }
 }
 

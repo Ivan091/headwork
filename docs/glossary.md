@@ -66,6 +66,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | WIP limit | A per-column cap (`headwork limit`); In progress is seeded to 5. It limits only the runners. There are no session caps any more. |
 | dispatch pause | Nothing new starts and nothing stopped comes back; live work keeps running. |
 | runners | Item runner, epic runner, analysis runner. |
+| cycle (of a loop) | One change of an improvement loop, from `loop_cycle` `start` to `end`, with at most one pull request. |
 | tick | The reconcile loop: a full pass every 300 s, a fast pass every 60 s. A tick condition is a standing condition it reports. |
 | close | The checked end of a task: session, pane, process tree and worktree removed and verified. |
 | drop / cancel (task) | `task_drop` and `task_cancel` (console tools) both drop the task and close it; they differ only in the reason recorded (`task_drop` takes one, default "dropped from the console"). |
