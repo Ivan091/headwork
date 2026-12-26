@@ -1,5 +1,6 @@
 //! Plays a session's steps against the real `headwork`, as Claude Code would drive it.
 
+use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -8,10 +9,11 @@ use std::time::Duration;
 
 use headwork_adapters::runtime::{ENV_EXE, ENV_HOME, ENV_PLUGIN_DIR, ENV_SESSION};
 use headwork_adapters::spawn::Logged as _;
+use headwork_core::hook_event::HookEvent;
 use headwork_core::sandbox::is_eval_home;
 use serde_json::{Map, Value, json};
 
-use crate::input::Typed;
+use crate::input::{Line, Typed};
 use crate::mcp::Client;
 use crate::transcript::Transcript;
 use crate::{Args, DEFAULT_SCRIPT, Error, SCRIPTS_DIR, Script, Step};
@@ -19,8 +21,14 @@ use crate::{Args, DEFAULT_SCRIPT, Error, SCRIPTS_DIR, Script, Step};
 /// The exit code a hook refuses with.
 const REFUSED: i32 = 2;
 
-/// The line headwork types to end a session.
-const EXIT_LINE: &str = "/exit";
+/// What a hook said about the call it was run for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Allowed,
+    /// Allowed with another input than the one asked for.
+    Rewritten,
+    Refused,
+}
 
 /// What headwork tells the session through the environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,11 +46,11 @@ impl Env {
     ///
     /// Fails when one of them is not set or the home is not an eval home.
     pub fn read() -> Result<Self, Error> {
-        let var = |name: &'static str| {
-            std::env::var_os(name)
-                .map(PathBuf::from)
-                .ok_or(Error::Unset(name))
-        };
+        Self::from_vars(|name| std::env::var_os(name))
+    }
+
+    fn from_vars(value: impl Fn(&str) -> Option<OsString>) -> Result<Self, Error> {
+        let var = |name: &'static str| value(name).map(PathBuf::from).ok_or(Error::Unset(name));
         var(ENV_SESSION)?;
         var(ENV_PLUGIN_DIR)?;
         let env = Self {
@@ -79,15 +87,12 @@ pub fn play(args: &Args, env: &Env) -> Result<u8, Error> {
         env,
         cwd,
         transcript,
-        typed: Typed::read(),
+        typed: Typed::read(std::io::stdin()),
         mcp: None,
         step: 0,
+        turn_open: true,
     };
-    let code = session.steps(script.steps(launch))?;
-    if let Some(mcp) = session.mcp.take() {
-        mcp.finish()?;
-    }
-    Ok(code)
+    session.steps(script.steps(launch))
 }
 
 fn find_script(folder: &Path, session: &str) -> Result<(String, Script), Error> {
@@ -117,12 +122,16 @@ fn find_script(folder: &Path, session: &str) -> Result<(String, Script), Error> 
 /// How many launches the task had before this one, counted in `<folder>/<name>.launches`.
 fn count_launch(folder: &Path, name: &str) -> Result<usize, Error> {
     let path = folder.join(format!("{name}.launches"));
-    let before = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| text.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    std::fs::write(&path, (before + 1).to_string())
-        .map_err(Error::io(format!("writing {}", path.display())))?;
+    let what = format!("counting the launches in {}", path.display());
+    let before = match std::fs::read_to_string(&path) {
+        Ok(text) => text
+            .trim()
+            .parse::<usize>()
+            .map_err(|error| Error::io(what.clone())(std::io::Error::other(error)))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(Error::io(what)(error)),
+    };
+    std::fs::write(&path, (before + 1).to_string()).map_err(Error::io(what))?;
     Ok(before)
 }
 
@@ -134,6 +143,7 @@ struct Session<'a> {
     typed: Typed,
     mcp: Option<Client>,
     step: usize,
+    turn_open: bool,
 }
 
 impl Session<'_> {
@@ -146,11 +156,11 @@ impl Session<'_> {
             }
         }
         loop {
-            let Some(line) = self.typed.line(None) else {
-                return Ok(0);
-            };
-            if let Some(code) = self.submit(&line)? {
-                return Ok(code);
+            self.end_turn()?;
+            match self.typed.line(None) {
+                None => return Ok(0),
+                Some(Line::Exit) => return self.end(0),
+                Some(Line::Text(text)) => self.submit(&text)?,
             }
         }
     }
@@ -163,16 +173,18 @@ impl Session<'_> {
                 input,
                 blocked,
             } => {
-                let refused = self.hook(event, input.clone())?;
+                let refused = self.hook(*event, input.clone())? == Verdict::Refused;
+                self.turn_open &= *event != HookEvent::Stop;
+                let name = event.command_name();
                 self.expect(refused == *blocked, || {
-                    format!("the hook `{event}` refused: {refused}")
+                    format!("the hook `{name}` refused: {refused}")
                 })?;
             }
             Step::Mcp {
                 tool,
                 arguments,
                 fails,
-            } => self.mcp(tool, arguments, *fails)?,
+            } => return self.mcp(tool, arguments, *fails),
             Step::Run {
                 argv,
                 blocked,
@@ -188,14 +200,15 @@ impl Session<'_> {
                 header,
                 options,
                 answer,
-            } => {
-                self.ask(question, header, options, answer.as_deref())?;
-            }
+            } => return self.ask(question, header, options, answer.as_deref()),
             Step::Say { text } => self.transcript.assistant(text)?,
             Step::Wait { seconds } => {
-                let line = self.typed.line(seconds.map(Duration::from_secs));
-                let line = line.ok_or_else(|| self.failed("nothing was typed in time"))?;
-                return self.submit(&line);
+                self.end_turn()?;
+                match self.typed.line(seconds.map(Duration::from_secs)) {
+                    None => return Err(self.failed("nothing was typed in time")),
+                    Some(Line::Exit) => return self.end(0).map(Some),
+                    Some(Line::Text(text)) => self.submit(&text)?,
+                }
             }
             Step::Sleep { seconds } => {
                 let time = Duration::try_from_secs_f64(*seconds)
@@ -211,45 +224,43 @@ impl Session<'_> {
         Ok(None)
     }
 
-    /// Takes a typed line: `/exit` ends the session, anything else is a prompt.
-    fn submit(&mut self, line: &str) -> Result<Option<u8>, Error> {
-        if line == EXIT_LINE {
-            return self.end(0).map(Some);
+    fn submit(&mut self, text: &str) -> Result<(), Error> {
+        self.transcript.user(text)?;
+        self.turn_open = true;
+        self.hook(
+            HookEvent::UserPromptSubmit,
+            object(json!({ "prompt": text })),
+        )?;
+        Ok(())
+    }
+
+    /// Runs the `Stop` hook when a turn is open, as Claude Code does before it waits for the user. What the hook says is
+    /// left in the pane's log: the script alone decides what the session does next.
+    fn end_turn(&mut self) -> Result<(), Error> {
+        if std::mem::take(&mut self.turn_open) {
+            self.hook(HookEvent::Stop, Map::new())?;
         }
-        self.transcript.user(line)?;
-        self.hook("user-prompt-submit", object(json!({ "prompt": line })))?;
-        Ok(None)
+        Ok(())
     }
 
     fn end(&self, code: u8) -> Result<u8, Error> {
         self.hook(
-            "session-end",
+            HookEvent::SessionEnd,
             object(json!({ "reason": "prompt_input_exit" })),
         )?;
         Ok(code)
     }
 
-    /// Runs one hook and says whether it refused.
-    fn hook(&self, event: &str, extra: Map<String, Value>) -> Result<bool, Error> {
-        let name: String = event
-            .split('-')
-            .flat_map(|word| {
-                let mut letters = word.chars();
-                letters
-                    .next()
-                    .map(|first| first.to_ascii_uppercase())
-                    .into_iter()
-                    .chain(letters)
-            })
-            .collect();
+    /// Runs one hook and says what it said.
+    fn hook(&self, event: HookEvent, extra: Map<String, Value>) -> Result<Verdict, Error> {
         let mut input = object(json!({
             "session_id": self.args.session_id,
             "transcript_path": self.transcript.path(),
             "cwd": self.cwd,
             "permission_mode": self.args.permission_mode,
-            "hook_event_name": name,
+            "hook_event_name": event.claude_name(),
         }));
-        if event == "session-start" {
+        if event == HookEvent::SessionStart {
             let source = if self.args.resume {
                 "resume"
             } else {
@@ -258,9 +269,10 @@ impl Session<'_> {
             input.insert("source".to_owned(), source.into());
         }
         input.extend(extra);
-        let what = format!("running the hook `{event}`");
+        let name = event.command_name();
+        let what = format!("running the hook `{name}`");
         let mut child = Command::new(&self.env.exe)
-            .args(["hook", event])
+            .args(["hook", name])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -276,38 +288,48 @@ impl Session<'_> {
         note(said.trim());
         note(String::from_utf8_lossy(&output.stderr).trim());
         match output.status.code() {
-            Some(0) => Ok(refuses(&said)),
-            Some(REFUSED) => Ok(true),
-            _ => Err(self.failed(format!("the hook `{event}` ended with {}", output.status))),
+            Some(0) => Ok(verdict(&said)),
+            Some(REFUSED) => Ok(Verdict::Refused),
+            _ => Err(self.failed(format!("the hook `{name}` ended with {}", output.status))),
         }
     }
 
+    /// Calls a tool. `/exit` typed while it runs ends the session, as it does Claude's: after `done`, headwork types it
+    /// before the server answers.
     fn mcp(
         &mut self,
         tool: &str,
         arguments: &Map<String, Value>,
         fails: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<u8>, Error> {
         let client = match &mut self.mcp {
             Some(client) => client,
             empty => empty.insert(Client::start(&self.env.exe)?),
         };
-        let (text, failed) = client.call(tool, &Value::Object(arguments.clone()))?;
+        let typed = &mut self.typed;
+        let arguments = Value::Object(arguments.clone());
+        let answer = client.call(tool, &arguments, || typed.asked_to_exit())?;
+        let Some((text, failed)) = answer else {
+            return self.end(0).map(Some);
+        };
         note(&text);
         self.transcript.assistant(&format!("{tool}: {text}"))?;
         self.expect(failed == fails, || {
             format!("the tool `{tool}` answered: {text}")
-        })
+        })?;
+        Ok(None)
     }
 
     /// The `PreToolUse` hook of a call; says whether the call goes on, and fails when that is not what the step says.
     fn permitted(&mut self, tool: &str, tool_input: &Value, blocked: bool) -> Result<bool, Error> {
         self.transcript
             .assistant(&format!("{tool}: {tool_input}"))?;
-        let refused = self.hook(
-            "pre-tool-use",
-            object(json!({ "tool_name": tool, "tool_input": tool_input })),
-        )?;
+        let call = object(json!({ "tool_name": tool, "tool_input": tool_input }));
+        let verdict = self.hook(HookEvent::PreToolUse, call)?;
+        self.expect(verdict != Verdict::Rewritten, || {
+            format!("the hook rewrote the `{tool}` call, which the script cannot follow")
+        })?;
+        let refused = verdict == Verdict::Refused;
         self.expect(refused == blocked, || {
             format!("the `{tool}` call was refused: {refused}")
         })?;
@@ -317,7 +339,7 @@ impl Session<'_> {
     fn done_with(&self, tool: &str, tool_input: &Value, response: &Value) -> Result<(), Error> {
         let input =
             json!({ "tool_name": tool, "tool_input": tool_input, "tool_response": response });
-        self.hook("post-tool-use", object(input))?;
+        self.hook(HookEvent::PostToolUse, object(input))?;
         Ok(())
     }
 
@@ -368,7 +390,7 @@ impl Session<'_> {
         header: &str,
         options: &[String],
         answer: Option<&str>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<u8>, Error> {
         let options: Vec<Value> = options
             .iter()
             .map(|label| json!({ "label": label, "description": label }))
@@ -382,13 +404,15 @@ impl Session<'_> {
         self.permitted("AskUserQuestion", &call, false)?;
         let answer = match answer {
             Some(answer) => answer.to_owned(),
-            None => self
-                .typed
-                .line(None)
-                .ok_or_else(|| self.failed("the pane's input ended"))?,
+            None => match self.typed.line(None) {
+                None => return Err(self.failed("the pane's input ended")),
+                Some(Line::Exit) => return self.end(0).map(Some),
+                Some(Line::Text(text)) => text,
+            },
         };
         let answers = Map::from_iter([(question.to_owned(), Value::String(answer))]);
-        self.done_with("AskUserQuestion", &call, &json!({ "answers": answers }))
+        self.done_with("AskUserQuestion", &call, &json!({ "answers": answers }))?;
+        Ok(None)
     }
 
     fn failed(&self, why: impl Into<String>) -> Error {
@@ -419,11 +443,19 @@ fn object(value: Value) -> Map<String, Value> {
     }
 }
 
-/// Whether a hook that exited with 0 refused in its JSON: a denied tool call or a blocked stop.
-fn refuses(stdout: &str) -> bool {
-    serde_json::from_str::<Value>(stdout.trim()).is_ok_and(|reply| {
-        reply["decision"] == "block" || reply["hookSpecificOutput"]["permissionDecision"] == "deny"
-    })
+/// What a hook that exited with 0 said in its JSON: a denied tool call or a blocked stop, a replaced tool input, or neither.
+fn verdict(stdout: &str) -> Verdict {
+    let Ok(reply) = serde_json::from_str::<Value>(stdout.trim()) else {
+        return Verdict::Allowed;
+    };
+    let specific = &reply["hookSpecificOutput"];
+    if reply["decision"] == "block" || specific["permissionDecision"] == "deny" {
+        Verdict::Refused
+    } else if specific["updatedInput"].is_null() {
+        Verdict::Allowed
+    } else {
+        Verdict::Rewritten
+    }
 }
 
 /// The argv as the one command line a `Bash` call holds.
@@ -442,4 +474,109 @@ fn command_line(argv: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a failed fixture fails the test")]
+mod tests {
+    use super::*;
+    use crate::test_tmp::tempdir;
+
+    fn vars(home: &str, without: &str) -> Result<Env, Error> {
+        Env::from_vars(|name| {
+            (name != without).then(|| {
+                if name == ENV_HOME {
+                    home.into()
+                } else {
+                    "x".into()
+                }
+            })
+        })
+    }
+
+    #[test]
+    fn only_an_eval_home_with_every_variable_is_played_in() {
+        let home = "/c/target/headwork-eval/demo";
+        assert!(vars(home, "").is_ok(), "an eval home");
+        for other in [
+            "/home/u/.headwork",
+            "/c/target/headwork-dev/demo",
+            "/c/target/headwork-eval",
+        ] {
+            assert!(matches!(vars(other, ""), Err(Error::NotEval(_))), "{other}");
+        }
+        for name in [ENV_SESSION, ENV_PLUGIN_DIR, ENV_HOME, ENV_EXE] {
+            assert!(
+                matches!(vars(home, name), Err(Error::Unset(unset)) if unset == name),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_sessions_own_script_comes_before_the_default() {
+        let dir = tempdir();
+        let script = |name: &str, step: &str| {
+            let text = format!("[[session]]\nsteps = [{{ do = \"{step}\" }}]\n");
+            std::fs::write(dir.path().join(format!("{name}.toml")), text).unwrap();
+        };
+        assert!(
+            matches!(
+                find_script(dir.path(), "thing"),
+                Err(Error::NoScript { .. })
+            ),
+            "none yet"
+        );
+        script(DEFAULT_SCRIPT, "quiet");
+        let (name, found) = find_script(dir.path(), "thing").unwrap();
+        assert_eq!(
+            (name.as_str(), found.steps(0)),
+            ("thing", &[Step::Quiet][..]),
+            "counted per session"
+        );
+        script("thing", "crash");
+        let (_, found) = find_script(dir.path(), "thing").unwrap();
+        assert_eq!(found.steps(0), [Step::Crash { code: 1 }], "its own");
+    }
+
+    #[test]
+    fn each_launch_of_a_name_counts_on_from_the_last() {
+        let dir = tempdir();
+        for (name, before) in [("a", 0), ("a", 1), ("b", 0), ("a", 2)] {
+            assert_eq!(count_launch(dir.path(), name).unwrap(), before, "{name}");
+        }
+        std::fs::write(dir.path().join("a.launches"), "many").unwrap();
+        assert!(
+            count_launch(dir.path(), "a").is_err(),
+            "an unreadable count is not a first launch"
+        );
+    }
+
+    #[test]
+    fn a_hook_reply_is_read_as_allowed_rewritten_or_refused() {
+        for (reply, said) in [
+            ("", Verdict::Allowed),
+            (
+                r#"{"hookSpecificOutput":{"additionalContext":"x"}}"#,
+                Verdict::Allowed,
+            ),
+            (r#"{"decision":"block","reason":"x"}"#, Verdict::Refused),
+            (
+                r#"{"hookSpecificOutput":{"permissionDecision":"deny"}}"#,
+                Verdict::Refused,
+            ),
+            (
+                r#"{"hookSpecificOutput":{"updatedInput":{"command":"x"}}}"#,
+                Verdict::Rewritten,
+            ),
+        ] {
+            assert_eq!(verdict(reply), said, "{reply}");
+        }
+    }
+
+    #[test]
+    fn a_command_line_quotes_what_a_shell_would_split() {
+        let argv = ["git", "commit", "-m", "a b", "it's", ""].map(str::to_owned);
+        assert_eq!(command_line(&argv), r"git commit -m 'a b' 'it'\''s' ''");
+    }
 }

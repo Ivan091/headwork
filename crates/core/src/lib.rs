@@ -14,6 +14,7 @@ pub mod exit_verdict;
 pub mod flags;
 pub mod gate;
 pub mod guard;
+pub mod hook_event;
 pub mod kanban;
 pub mod kill_plan;
 pub mod layout;

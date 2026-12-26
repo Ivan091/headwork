@@ -18,3 +18,8 @@ prefix for eval homes, no new config key) was taken as settled by the desk pick 
 - **The end-to-end test lives in `crates/headwork`**, since only that package's tests can name the built `headwork`. The
   test program is the fake too, started under the name `claude`, so no test depends on another package's binary being
   built. It has no harness and answers `--list` itself.
+- **`eval init` does not install it.** The binary is not a release asset, so the runner (#904) copies its build into
+  `<home>/bin`. `launch` does not refuse a home without it: the live tier (#906) wants the real `claude` there.
+- **`/exit` typed during a tool call ends the session.** The MCP server climbs the exit ladder before it writes the
+  answer to `done`, so a fake that only read the answer made it give up and end the session's process. Nor does the fake
+  wait for the server when it leaves.

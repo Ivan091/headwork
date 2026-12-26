@@ -117,3 +117,33 @@ fn model_id(alias: Option<&str>) -> String {
     }
     .to_owned()
 }
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a failed fixture fails the test")]
+mod tests {
+    use super::Transcript;
+    use crate::test_tmp::tempdir;
+    use headwork_core::usage::{parse_line, transcript_of};
+
+    #[test]
+    fn headwork_reads_each_response_and_its_tokens() {
+        let dir = tempdir();
+        let mut transcript = Transcript::new(dir.path(), "id-1", dir.path(), Some("opus"));
+        transcript.user("do it").unwrap();
+        transcript.assistant("one").unwrap();
+        transcript.assistant("two").unwrap();
+        let session = transcript_of(transcript.path()).unwrap().session_id;
+        assert_eq!(session, "id-1", "named after the session");
+        let text = std::fs::read_to_string(transcript.path()).unwrap();
+        let read: Vec<_> = text.lines().filter_map(parse_line).collect();
+        assert_eq!(read.len(), 2, "the responses: {text}");
+        assert_ne!(read[0].message_id, read[1].message_id, "counted apart");
+        assert_eq!(read[0].model, "claude-opus-5-6", "model");
+        assert_eq!(
+            (read[0].tokens.input, read[0].tokens.output),
+            (100, 50),
+            "tokens"
+        );
+        assert_eq!(read[0].tokens.cache_read, 1000, "cache read");
+    }
+}

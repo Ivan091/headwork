@@ -917,7 +917,8 @@ run fail, and `Repo::comment` adds a comment.
 
 `fake-claude` (`crates/eval`, `cargo build -p headwork-eval`) stands in for Claude Code. Installed as `<home>/bin/claude`
 (`claude.exe` on Windows), it is what `launch` starts over that home, since `launch` puts `bin` first on the session's
-`PATH`; no other home gets that prefix. It runs over an eval home only, and nothing installs it there by itself.
+`PATH`; no other home gets that prefix. It runs over an eval home only, and nothing installs it there by itself (`eval
+init` installs only `gh`): without it a spawn over the home starts the real `claude` found later on `PATH`, and pays for it.
 
 It reads `<home>/scripts/<session name>.toml`, the `-n` name it was started with, else `<home>/scripts/default.toml`. Each
 `[[session]]` is one launch of that name, in order, counted in `<name>.launches`; a launch past the last plays the last.
@@ -926,8 +927,7 @@ It reads `<home>/scripts/<session name>.toml`, the `-n` name it was started with
 [[session]]
 steps = [
     { do = "hook", event = "session-start" },
-    { do = "write", path = "answer.txt", content = "42\n" },
-    { do = "run", argv = ["git", "add", "answer.txt"] },
+    { do = "run", argv = ["git", "status"] },
     { do = "mcp", tool = "report", arguments = { status = "done", summary = "answered" } },
     { do = "mcp", tool = "done", arguments = { summary = "answered" } },
     { do = "exit" },
@@ -949,7 +949,10 @@ steps = [
 | `exit` | the `SessionEnd` hook, then exit | `code` (0) |
 
 A script that ends without `exit` or `crash` leaves the session idle until `/exit` is typed, as headwork does to close
-one. `blocked` and `fails` say what is meant to happen; anything else than the step says ends the program with code 70 and
+one; a typed `/exit` ends a session at a `wait`, an open `ask` or a running `mcp` call too. The fake fires `UserPromptSubmit` for each typed
+prompt and `Stop` before it waits at a `wait` or idle, ignoring what `Stop` answers; `SessionStart`, and a
+`UserPromptSubmit` for the first prompt, only when a `hook` step does. A `PreToolUse` hook that rewrites a call fails the
+step. Files a script writes must be committed or removed before `done`, else the close keeps the worktree. `blocked` and `fails` say what is meant to happen; anything else than the step says ends the program with code 70 and
 the reason in the pane's log (`<home>/host/process/logs/`). The transcript is `<home>/claude/projects/<folder>/<session>.jsonl`
 with a fixed token count per response, so usage and cost are counted.
 

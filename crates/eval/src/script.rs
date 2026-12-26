@@ -1,6 +1,7 @@
 //! The script of a task: what each of its sessions does, one after another.
 
-use serde::Deserialize;
+use headwork_core::hook_event::HookEvent;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 /// What a task's sessions do: the first launch plays the first `[[session]]`, the next one the second, and a launch past
@@ -25,8 +26,9 @@ struct Session {
 pub enum Step {
     /// Runs `headwork hook <event>` with Claude's JSON on standard input.
     Hook {
-        /// The event as `headwork hook` names it, such as `session-start`.
-        event: String,
+        /// The event, such as `session-start`.
+        #[serde(deserialize_with = "event")]
+        event: HookEvent,
         /// Fields added to the JSON.
         #[serde(default)]
         input: Map<String, Value>,
@@ -110,6 +112,12 @@ pub enum Step {
     },
 }
 
+fn event<'de, D: Deserializer<'de>>(from: D) -> Result<HookEvent, D::Error> {
+    String::deserialize(from)?
+        .parse()
+        .map_err(serde::de::Error::custom)
+}
+
 const fn crashed() -> u8 {
     1
 }
@@ -161,6 +169,7 @@ mod tests {
             "[[session]]\nsteps = [{ do = \"dance\" }]\n",
             "[[session]]\nsteps = [{ do = \"sleep\", seconds = 1, minutes = 1 }]\n",
             "steps = []\n",
+            "[[session]]\nsteps = [{ do = \"hook\", event = \"stpo\" }]\n",
         ] {
             assert!(Script::parse(text).is_err(), "{text}");
         }

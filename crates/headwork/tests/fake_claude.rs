@@ -11,18 +11,22 @@
 mod common;
 
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 use headwork_adapters::forge::Forge;
+use headwork_adapters::host::process::ProcessHost;
+use headwork_adapters::host::{Key, TerminalHost as _};
 use headwork_adapters::runtime::{ENV_ROLE, ENV_SESSION};
 use headwork_adapters::spawn::Logged;
 use headwork_core::TaskState;
+use headwork_store::{EventFilter, Store, TaskId, all_models};
 
 const HEADWORK: &str = env!("CARGO_BIN_EXE_headwork");
 
-const TEST: &str = "a_scripted_task_reports_is_done_exits_and_closes";
+const CLOSES: &str = "a_scripted_task_reports_is_done_exits_and_closes";
+const TYPED: &str = "typed_lines_answer_prompt_and_end_a_session";
 
 const SCRIPT: &str = r#"
 [[session]]
@@ -31,10 +35,24 @@ steps = [
     { do = "write", path = "notes.txt", content = "scripted\n" },
     { do = "run", argv = ["git", "add", "notes.txt"] },
     { do = "run", argv = ["git", "rm", "-f", "-q", "notes.txt"] },
+    { do = "run", argv = ["git", "rev-parse", "no-such-ref"], fails = true },
+    { do = "run", argv = ["headwork", "spawn", "app", "other", "brief.md"], blocked = true },
     { do = "ask", question = "Go on?", header = "Scope", options = ["Yes", "No"], answer = "Yes" },
     { do = "mcp", tool = "report", arguments = { status = "done", summary = "scripted" } },
     { do = "mcp", tool = "done", arguments = { summary = "scripted" } },
     { do = "exit" },
+]
+"#;
+
+const TYPED_SCRIPT: &str = r#"
+[[session]]
+steps = [
+    { do = "hook", event = "session-start" },
+    { do = "ask", question = "Go on?", header = "Scope", options = ["Yes", "No"] },
+    { do = "wait", seconds = 90 },
+    { do = "ask", question = "Again?", header = "Scope", options = ["Yes", "No"] },
+    { do = "say", text = "not reached" },
+    { do = "crash", code = 9 },
 ]
 "#;
 
@@ -74,7 +92,8 @@ fn screens(home: &Path) -> String {
         .collect()
 }
 
-fn a_scripted_task_closes() {
+/// A task spawned over a new eval home whose sessions play `script`; the home goes with the returned folder.
+fn spawned(script: &str) -> (common::TestDir, PathBuf, Store, TaskId) {
     let checkout = common::tempdir();
     common::new_repo(checkout.path());
     let decoy = checkout.path().join("decoy");
@@ -111,7 +130,7 @@ fn a_scripted_task_closes() {
     )
     .unwrap();
     std::fs::create_dir(home.join("scripts")).unwrap();
-    std::fs::write(home.join("scripts/default.toml"), SCRIPT).unwrap();
+    std::fs::write(home.join("scripts/default.toml"), script).unwrap();
     let brief = home.join("brief.md");
     std::fs::write(&brief, "# Task\n\nDo it.\n").unwrap();
 
@@ -122,27 +141,117 @@ fn a_scripted_task_closes() {
         &["spawn", "app", "thing", &brief.display().to_string()],
     );
 
-    let store = headwork_store::Store::open(&home.join("state.db")).unwrap();
+    let store = Store::open(&home.join("state.db")).unwrap();
     let id = store.find_task("app-thing").unwrap().unwrap().id;
+    (checkout, home, store, id)
+}
+
+fn wait_for(home: &Path, what: &str, met: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(120);
-    while store.task(id).unwrap().state != TaskState::Closed {
+    while !met() {
         assert!(
             Instant::now() < deadline,
-            "the task is {} and the panes showed:\n{}",
-            store.task(id).unwrap().state,
-            screens(&home)
+            "no {what}; the panes showed:\n{}",
+            screens(home)
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+fn events(store: &Store, task: TaskId) -> Vec<(String, String)> {
+    let filter = EventFilter {
+        task: Some(task),
+        limit: 500,
+    };
+    store
+        .events(filter)
+        .unwrap()
+        .into_iter()
+        .map(|event| (event.kind, event.data.to_string()))
+        .collect()
+}
+
+fn count(store: &Store, task: TaskId, kind: &str, holding: &str) -> usize {
+    events(store, task)
+        .iter()
+        .filter(|(own, data)| own == kind && data.contains(holding))
+        .count()
+}
+
+fn a_scripted_task_closes() {
+    let (checkout, home, store, id) = spawned(SCRIPT);
+    let checkout = checkout.path();
+    wait_for(&home, "closed task", || {
+        store.task(id).unwrap().state == TaskState::Closed
+    });
+    for kind in ["rules-injected", "ask-opened", "ask-answered"] {
+        assert_ne!(
+            count(&store, id, kind, ""),
+            0,
+            "{kind}: {:?}",
+            events(&store, id)
+        );
+    }
+    let used = all_models(&store.usage_task_tokens().unwrap().own(id));
     assert!(
-        std::fs::read_dir(home.join("claude/projects"))
-            .unwrap()
-            .next()
-            .is_some(),
-        "the session left a transcript"
+        used.output > 0,
+        "the transcript was counted: {used:?} {:?}\n{}",
+        events(&store, id),
+        screens(&home)
+    );
+    let refused = Path::new(env!("CARGO_TARGET_TMPDIR")).join("refused-kills.log");
+    let refused = std::fs::read_to_string(refused).unwrap_or_default();
+    let folder = checkout.file_name().unwrap().to_string_lossy();
+    assert!(
+        !refused.contains(folder.as_ref()),
+        "the close left the session to end by itself: {refused}"
+    );
+    assert!(
+        !screens(&home).contains("fake claude:"),
+        "{}",
+        screens(&home)
     );
 }
 
+fn typed_lines_drive_a_session() {
+    let (_checkout, home, store, id) = spawned(TYPED_SCRIPT);
+    let host = ProcessHost::new(home.join("host/process"), Box::new(|_| Ok(())));
+    let surface = host.panes().unwrap().into_iter().next().unwrap().surface;
+    let type_line = |text: &str| {
+        host.send_text(&surface, text).unwrap();
+        host.send_key(&surface, Key::Enter).unwrap();
+    };
+    let asked = |times| count(&store, id, "ask-opened", "") == times;
+    wait_for(&home, "first ask", || asked(1));
+    type_line("Yes");
+    wait_for(&home, "answer", || {
+        count(&store, id, "ask-answered", "Yes") == 1
+    });
+    type_line("carry on");
+    wait_for(&home, "second ask", || asked(2));
+    host.send_key(&surface, Key::Escape).unwrap();
+    host.send_key(&surface, Key::Ctrl('u')).unwrap();
+    type_line("/exit");
+    wait_for(&home, "end of the program", || {
+        !host.panes().unwrap().iter().any(|pane| pane.running)
+    });
+    assert_eq!(
+        count(&store, id, "ask-answered", "/exit"),
+        0,
+        "`/exit` is no answer: {:?}",
+        events(&store, id)
+    );
+    assert!(
+        !screens(&home).contains("not reached"),
+        "{}",
+        screens(&home)
+    );
+    assert!(
+        !screens(&home).contains("fake claude:"),
+        "{}",
+        screens(&home)
+    );
+}
 fn main() -> ExitCode {
     let mut args = std::env::args();
     let program = args.next().unwrap_or_default();
@@ -154,16 +263,35 @@ fn main() -> ExitCode {
     }
     let args: Vec<String> = args.collect();
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
+    let tests: [(&str, fn()); 2] = [
+        (CLOSES, a_scripted_task_closes),
+        (TYPED, typed_lines_drive_a_session),
+    ];
     if has("--list") {
         if !has("--ignored") {
             let mut out = std::io::stdout().lock();
-            writeln!(out, "{TEST}: test").unwrap();
+            for (name, _) in tests {
+                writeln!(out, "{name}: test").unwrap();
+            }
         }
         return ExitCode::SUCCESS;
     }
+    let exact = has("--exact");
     let filters: Vec<&String> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
-    if filters.is_empty() || filters.iter().any(|filter| TEST.contains(filter.as_str())) {
-        a_scripted_task_closes();
+    let wanted = |name: &str| {
+        filters.is_empty()
+            || filters.iter().any(|filter| {
+                if exact {
+                    *filter == name
+                } else {
+                    name.contains(filter.as_str())
+                }
+            })
+    };
+    for (name, test) in tests {
+        if wanted(name) {
+            test();
+        }
     }
     ExitCode::SUCCESS
 }

@@ -10,6 +10,8 @@ mod input;
 mod mcp;
 mod script;
 mod session;
+#[cfg(test)]
+mod test_tmp;
 mod transcript;
 
 use std::io::Write as _;

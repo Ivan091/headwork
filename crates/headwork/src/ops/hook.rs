@@ -10,7 +10,6 @@ use headwork_adapters::spawn::Logged;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -57,53 +56,7 @@ use super::{Env, slashed};
 use crate::home::Home;
 use headwork_core::proposals::{is_ask_options, is_proposals_header, shown_numbers};
 
-/// The hook events headwork handles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HookEvent {
-    /// The session started, resumed, cleared or compacted.
-    SessionStart,
-    /// A prompt arrived: from the user, a schedule or another session.
-    UserPromptSubmit,
-    /// A tool is about to run.
-    PreToolUse,
-    /// A tool ran.
-    PostToolUse,
-    /// The turn is ending.
-    Stop,
-    /// The session ended.
-    SessionEnd,
-}
-
-impl HookEvent {
-    /// Claude's name of the event.
-    #[must_use]
-    pub const fn claude_name(self) -> &'static str {
-        match self {
-            Self::SessionStart => "SessionStart",
-            Self::UserPromptSubmit => "UserPromptSubmit",
-            Self::PreToolUse => "PreToolUse",
-            Self::PostToolUse => "PostToolUse",
-            Self::Stop => "Stop",
-            Self::SessionEnd => "SessionEnd",
-        }
-    }
-}
-
-impl FromStr for HookEvent {
-    type Err = anyhow::Error;
-
-    fn from_str(text: &str) -> Result<Self> {
-        Ok(match text {
-            "session-start" | "SessionStart" => Self::SessionStart,
-            "user-prompt-submit" | "UserPromptSubmit" => Self::UserPromptSubmit,
-            "pre-tool-use" | "PreToolUse" => Self::PreToolUse,
-            "post-tool-use" | "PostToolUse" => Self::PostToolUse,
-            "stop" | "Stop" => Self::Stop,
-            "session-end" | "SessionEnd" => Self::SessionEnd,
-            other => anyhow::bail!("unknown hook event `{other}`"),
-        })
-    }
-}
+pub use headwork_core::hook_event::HookEvent;
 
 /// The event of a heavy Bash line the hook wrapped in the cpu gate, with its `old` and `new` command.
 pub const EVENT_HEAVY_REWRITTEN: &str = "heavy-rewritten";
