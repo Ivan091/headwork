@@ -1897,7 +1897,7 @@ impl std::error::Error for FailedAtLaunch {}
 ///
 /// # Errors
 ///
-/// As [`spawn_on_item`], which leaves the item as it was; and [`FailedAtLaunch`], whose item the end of the task blocked as
+/// As `spawn_on_item`, which leaves the item as it was; and [`FailedAtLaunch`], whose item the end of the task blocked as
 /// `task_lost`. Anything later is the task's own to settle.
 pub fn spawn_linked(
     store: &mut Store,
