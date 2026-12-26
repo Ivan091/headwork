@@ -8901,7 +8901,9 @@ fn later(w: &World, minutes: u32) {
 
 mod quiet_stage {
     use super::*;
+    use headwork_core::backlog::{BacklogActor, BacklogDraft, BacklogOwner, MoveVia, Target};
     use headwork_core::{ChecksState, Mergeable, PrFacts};
+    use headwork_store::BacklogMove;
 
     const IDLE_SCREEN: &str = "────\n> \n────\n  ? for shortcuts";
     const BUSY_SCREEN: &str = "✻ Thinking… (esc to interrupt)\n────\n> \n────";
@@ -8915,6 +8917,137 @@ mod quiet_stage {
         let surface = stuck_surface(w, &session);
         w.host.set_screen(&surface, IDLE_SCREEN);
         (task, session, surface)
+    }
+
+    const NEXT_CYCLE: &str = "headwork: start the next cycle of your loop";
+
+    fn make_loop(w: &mut World, task: &Task) {
+        make_keep(w, task);
+        sql_for(
+            w,
+            &format!(
+                "UPDATE tasks SET loop_goal = 'fewer spawns' WHERE id = {}",
+                task.id.0
+            ),
+        );
+        let limits = w.config.loop_limits;
+        if w.store
+            .loop_turn(task.id, limits)
+            .is_ok_and(|turn| turn.is_some())
+        {
+            return;
+        }
+        let draft = BacklogDraft {
+            owner: BacklogOwner::Agent,
+            ..BacklogDraft::from_line("demo", "Improve")
+        };
+        let item = w.store.add_backlog_item(&draft, Actor::User).unwrap().id;
+        let link = BacklogMove {
+            link: Some(task.id),
+            ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                .with_via(MoveVia::Spawn)
+        };
+        w.store.move_backlog_item(item, &link).unwrap();
+        let turn = w.store.loop_turn(task.id, limits).unwrap();
+        assert!(turn.is_some(), "a loop");
+    }
+
+    #[test]
+    fn an_idle_loop_is_told_to_start_its_next_cycle_also_after_a_merged_one() {
+        for state in ["working", "merged"] {
+            let mut w = world();
+            let (task, _, surface) = quiet_session(&mut w, "sand");
+            make_loop(&mut w, &task);
+            if state == "merged" {
+                open_pr(&mut w, &task, ChecksState::Passing, Mergeable::Mergeable);
+                sql_for(&w, "UPDATE prs SET state = 'merged'");
+                set_state(&w, &task, state);
+            }
+            after(&mut w, 21);
+            run_tick(&mut w);
+            let lines = typed(&w, &surface);
+            assert_eq!(lines.len(), 1, "{state}: {lines:?}");
+            assert!(lines[0].starts_with(NEXT_CYCLE), "{state}: {lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_loop_takes_a_finished_review_only_from_its_open_cycle() {
+        for (requested, line) in [
+            ("-2 hours", "cycle 1 of your loop"),
+            ("+0 seconds", "review 1 finished"),
+        ] {
+            let mut w = world();
+            let (task, _, surface) = quiet_session(&mut w, "sand");
+            make_loop(&mut w, &task);
+            sql_for(
+                &w,
+                &format!(
+                    "INSERT INTO loop_cycles (task_id, item_id, n, started_at, pick, why)
+                     SELECT {0}, (SELECT id FROM backlog_items ORDER BY id DESC LIMIT 1), 1, \
+                            strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour'), 'p', 'w'",
+                    task.id.0
+                ),
+            );
+            sql_for(
+                &w,
+                &format!(
+                    "INSERT INTO reviews (task_id, flow, level, state, requested_at) \
+                     VALUES ({}, 'code', 1, 'done', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '{requested}'))",
+                    task.id.0
+                ),
+            );
+            open_pr(&mut w, &task, ChecksState::Passing, Mergeable::Mergeable);
+            after(&mut w, 21);
+            run_tick(&mut w);
+            let lines = typed(&w, &surface);
+            assert_eq!(lines.len(), 1, "{requested}: {lines:?}");
+            assert!(lines[0].contains(line), "{requested}: {lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_loop_told_three_times_with_no_cycle_moving_gets_no_further_line() {
+        let mut w = world();
+        let (task, _, surface) = quiet_session(&mut w, "sand");
+        make_loop(&mut w, &task);
+        sql_for(
+            &w,
+            &format!(
+                "INSERT INTO events (at, actor, task_id, type, data)
+                 SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'tick', {}, 'nudge', '{{\"cause\":\"next-cycle\"}}'
+                 FROM (VALUES (1), (2), (3))",
+                task.id.0
+            ),
+        );
+        after(&mut w, 21);
+        run_tick(&mut w);
+        let lines = typed(&w, &surface);
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    #[test]
+    fn no_next_cycle_line_for_a_plain_standing_task_a_pause_or_an_open_pull_request() {
+        for case in ["standing", "paused", "open-pr"] {
+            let mut w = world();
+            let (task, _, surface) = quiet_session(&mut w, "sand");
+            if case == "standing" {
+                make_keep(&w, &task);
+            } else {
+                make_loop(&mut w, &task);
+            }
+            match case {
+                "paused" => {
+                    headwork::ops::dispatch::pause(&mut w.store, None, Actor::User).unwrap();
+                }
+                "open-pr" => open_pr(&mut w, &task, ChecksState::Passing, Mergeable::Mergeable),
+                _ => {}
+            }
+            after(&mut w, 21);
+            run_tick(&mut w);
+            let lines = typed(&w, &surface);
+            assert!(lines.is_empty(), "{case}: {lines:?}");
+        }
     }
 
     #[test]

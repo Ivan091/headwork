@@ -24,8 +24,8 @@ use headwork::ops::identity::Identity;
 use headwork::ops::mcp::Server;
 use headwork::ops::rules::{
     ASK_BEFORE_CLOSE_HEADING, CLOSE_WHEN_CLEAN_HEADING, CLOSING_HEADING, CONTEXT_LIMIT,
-    EXPLORER_PART_HEADING, EXPLORER_RULES, MERGE_WHEN_CLEAN_HEADING, PLAIN_LEAD_HEADING, RuleFiles,
-    WORKER_RULES, platform_words,
+    EXPLORER_PART_HEADING, EXPLORER_RULES, LOOP_HEADING, MERGE_WHEN_CLEAN_HEADING,
+    PLAIN_LEAD_HEADING, RuleFiles, WORKER_RULES, platform_words,
 };
 use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
 use headwork::ops::standing::ReleaseVia;
@@ -33,6 +33,7 @@ use headwork::ops::waiting::FakeSlots;
 use headwork_adapters::git::{FakeGit, PrInfo, PrState};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::{SidebarStatus, SidebarTask};
+use headwork_core::backlog::LoopSpec;
 use headwork_core::digest::DecidedBy;
 use headwork_core::review::{Level, ReviewTrigger};
 use headwork_core::usage::{Tokens, UsageLine};
@@ -552,6 +553,46 @@ fn a_keep_task_gets_no_closing_section() {
     assert!(!text.contains(CLOSING_HEADING), "{text}");
     assert!(!text.contains("close demo-sand"), "{text}");
     assert!(text.contains("## Standing session"), "{text}");
+}
+
+const LOOP_GOAL: &str = "fewer process spawns per tick";
+
+fn set_loop_goal(w: &World) {
+    rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute(
+            "UPDATE tasks SET loop_goal = ?2, loop_metric = 'bash count.sh' WHERE id = ?1",
+            rusqlite::params![w.task.id.0, LOOP_GOAL],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_keep_task_with_a_loop_goal_gets_the_loop_section() {
+    let mut w = world("", true);
+    set_loop_goal(&w);
+    let text = context(&w.start());
+    assert!(text.contains(LOOP_HEADING), "{text}");
+    assert!(
+        text.contains(&format!(
+            "Goal: {LOOP_GOAL}\nMetric, lower is better: `bash count.sh`"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("{loop}"), "{text}");
+}
+
+#[test]
+fn a_task_without_a_kept_loop_has_no_loop_section() {
+    for (keep, looped) in [(true, false), (false, true)] {
+        let mut w = world("", keep);
+        if looped {
+            set_loop_goal(&w);
+        }
+        let text = context(&w.start());
+        assert!(!text.contains(LOOP_HEADING), "{keep} {looped}: {text}");
+        assert!(!text.contains("{loop}"), "{keep} {looped}: {text}");
+    }
 }
 
 #[test]
@@ -1763,6 +1804,18 @@ fn unknown_sessions_are_left_alone() {
 
 const SIZE_MARGIN_PERCENT: usize = 3;
 
+/// The rules of a loop's size case hold the loop section and not the lead's scope, so the size measured is no pointer's.
+fn assert_loop_rules(label: &str, text: &str) {
+    if !label.ends_with(" loop") {
+        return;
+    }
+    assert!(text.contains("## Improvement loop"), "{label}: {text}");
+    assert!(
+        !text.contains("You are the lead of this task"),
+        "{label}: {text}"
+    );
+}
+
 const EXPLORE_HOOKS: &str = "brief_writable = [\"@DIR@\", \"C:/\", \"/\", \"\\\\\"]";
 
 #[test]
@@ -1775,6 +1828,8 @@ fn every_role_text_stays_three_percent_under_the_hook_limit() {
         ("worker", "", "task", false, false, false, false),
         ("worker merge auto", "", "task", false, false, false, true),
         ("lead", LEADS, "task", false, false, false, false),
+        ("worker loop", "", "task", false, false, false, true),
+        ("lead loop", LEADS, "task", false, false, false, true),
         ("lead merge auto", LEADS, "task", false, false, false, true),
         ("review", "", "review", false, false, false, false),
         (
@@ -1825,6 +1880,12 @@ fn every_role_text_stays_three_percent_under_the_hook_limit() {
         if auto {
             task.merge = MergeMode::Auto;
         }
+        if label.ends_with(" loop") {
+            task.keep = true;
+            let goal = "a goal of the length a user writes on a ticket ".repeat(4);
+            let metric = Some("bash scripts/count.sh".to_owned());
+            task.loop_spec = Some(LoopSpec::new(&goal, None, metric).unwrap());
+        }
         let card = headwork::ops::rules::Card {
             task: &task,
             dir: live_dir,
@@ -1833,6 +1894,7 @@ fn every_role_text_stays_three_percent_under_the_hook_limit() {
             analyzer,
         };
         let text = files.render(Role::Worker, &w.config, live_exe, Some(&card));
+        assert_loop_rules(label, &text);
         sizes.push((label.to_owned(), text.len()));
     }
     let limit = CONTEXT_LIMIT * (100 - SIZE_MARGIN_PERCENT) / 100;

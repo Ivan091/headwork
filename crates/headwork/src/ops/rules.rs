@@ -6,7 +6,8 @@
 //! `{stray}`, `{kill}` and `{tick_install}` take the words of the OS headwork runs on ([`Platform`]).
 //! A role file headwork wrote is recorded by hash in `.managed` and refreshed while it still matches; any other copy is an
 //! override and stays.
-//! A keep task's rules lose their "Closing yourself" section and gain "Standing session", which other tasks lose.
+//! A keep task's rules lose their "Closing yourself" section and gain "Standing session", which other tasks lose. A keep
+//! task with a loop also gains "Improvement loop", with `{loop}` filled with its goal and metric.
 //!
 //! Leads (`docs/leads.md`): a lead's rules are `worker.md` and `lead.md`; a lead's and a part's `worker.md` lose the
 //! "When your brief makes you a lead" section, which is the convention for plain workers. `{parent}` is a part's
@@ -66,6 +67,19 @@ pub const CLOSING_HEADING: &str = "## Closing yourself";
 
 /// The heading of the section only a keep task's rules keep.
 pub const STANDING_HEADING: &str = "## Standing session";
+
+/// The heading of `lead.md`'s section on the lead as the user's counterpart; a loop leaves it out, since it picks its own
+/// work and confirms no scope.
+pub const LEAD_HEADING: &str = "## You are the lead of this task";
+
+/// The heading of `lead.md`'s section on parts and their review levels; a loop leaves it out.
+pub const PARTS_HEADING: &str = "## Silent or confirm, and review";
+
+/// The most characters of a loop's goal its rules show.
+const GOAL_SHOWN: usize = 500;
+
+/// The heading of the section only the rules of a keep task with a loop keep.
+pub const LOOP_HEADING: &str = "## Improvement loop";
 
 /// The heading of `worker.md`'s section for a plain worker that leads by convention; a lead and a part leave it out.
 pub const PLAIN_LEAD_HEADING: &str = "## When your brief makes you a lead";
@@ -398,6 +412,10 @@ impl RuleFiles {
                 if !keep {
                     worker = without_section(&worker, STANDING_HEADING);
                 }
+                let loops = keep && card.is_some_and(|card| card.task.loop_spec.is_some());
+                if !loops {
+                    worker = without_section(&worker, LOOP_HEADING);
+                }
                 let explores = card.is_some_and(|card| card.task.kind == EXPLORE_KIND);
                 if explores || !matches!(shape, TaskShape::Plain) {
                     worker = without_section(&worker, PLAIN_LEAD_HEADING);
@@ -416,6 +434,10 @@ impl RuleFiles {
                     }
                     if keep || !asks {
                         lead = without_section(&lead, ASK_BEFORE_CLOSE_HEADING);
+                    }
+                    if loops {
+                        lead = without_section(&lead, LEAD_HEADING);
+                        lead = without_section(&lead, PARTS_HEADING);
                     }
                     parts.push(lead);
                 }
@@ -589,8 +611,29 @@ fn fill(text: &str, config: &Config, exe: &Path, card: Option<&Card<'_>>) -> Str
             .replace(&slot("dir"), &slashed(card.dir))
             .replace(&slot("deliver"), &deliver)
             .replace(&slot("close"), &format!("\"{exe_text}\" close {name}"));
+        if let Some(spec) = &task.loop_spec {
+            let metric = spec.metric().map_or_else(String::new, |command| {
+                format!(
+                    "
+Metric, lower is better: `{command}`"
+                )
+            });
+            out = out.replace(
+                &slot("loop"),
+                &format!("Goal: {}{metric}", shown_goal(spec.goal())),
+            );
+        }
     }
     out
+}
+
+/// `goal`, cut after [`GOAL_SHOWN`] characters so a long one cannot push the rules over [`CONTEXT_LIMIT`].
+fn shown_goal(goal: &str) -> String {
+    let mut shown: String = goal.chars().take(GOAL_SHOWN).collect();
+    if shown.len() < goal.len() {
+        shown.push_str("... (`loop_cycle` `start` answers with the whole goal)");
+    }
+    shown
 }
 
 /// Fills the placeholders that name system programs with `platform`'s words.

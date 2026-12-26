@@ -117,6 +117,14 @@ impl StuckCause {
                 format!("PR #{number} is open"),
                 "merge it, or ask for the merge".to_owned(),
             ),
+            Self::NextCycle => (
+                "the loop's next cycle may start".to_owned(),
+                "start it with loop_cycle".to_owned(),
+            ),
+            Self::CycleOpen(n) => (
+                format!("cycle {n} of its loop is open and nothing runs"),
+                "carry on, and end it with loop_cycle".to_owned(),
+            ),
             Self::NothingPending => (
                 "ended its turn with nothing pending".to_owned(),
                 "tell it what to do, or close it".to_owned(),

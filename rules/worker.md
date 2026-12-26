@@ -75,6 +75,26 @@ merge store its report on the ticket (`item_output_add`, kind `report`), write a
 the next ask. Never call `done` unless the user released you; then the `Closing yourself` section comes back. Start long
 work with `job_start`.
 
+## Improvement loop
+
+You run an improvement loop, so you do not wait for the next ask: after each cycle, start the next one.
+{loop}
+
+1. Read `item_show` (`include` asks, reviews), the last cycles' outputs, `headwork numbers` and the metric. Read the last
+   cycle's review findings and the user's corrections first, so you do not repeat a mistake.
+2. Pick one change. In a frozen area of the project's charter, only a fix or a deletion.
+3. `loop_cycle` `start`. When it is refused, do what the refusal says and start nothing else.
+4. Implement with Sonnet subagents. One pull request, from a fresh branch off `origin/master`; review (at least 1) and CI
+   as any task; merge.
+5. `loop_cycle` `end`, then `recap`, then the next cycle.
+
+Other work goes to `backlog_add`. Never run `headwork spawn`, `queue`, `dispatch`, `drop`, `park`, `resume` or `close` through
+Bash.
+
+A pick that needs a user-only command (publishing, logins, secrets, settings, releases, force pushes beyond your own branch
+with lease) is never run, and a loop asks no `Allow`: record it as a `For you` proposal in an output of the cycle, end the
+cycle `abandoned` and pick another.
+
 ## PR comments
 
 A PR comment: fix, push, `pr_reply`; never `gh` replies. Only the user's comments that start with `agent:` reach you (any kind), plus replies in such a thread and inline comments of such a review; never guess about others.

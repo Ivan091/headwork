@@ -12,6 +12,7 @@ use headwork_core::loop_cycle::{
     StartRefusal, check_end, check_start, cycle_line, cycle_title, lost_pr_note, lost_pr_question,
     open_pr_of, same_pr,
 };
+use headwork_core::quiet::LoopTurn;
 use headwork_core::{Actor, PullState, TaskState};
 use rusqlite::{Connection, Row, Transaction, params};
 use serde::Serialize;
@@ -595,6 +596,76 @@ impl Store {
     ) -> Result<Option<StartRefusal>, StoreError> {
         let loaded = load_loop(&self.conn, task)?;
         Ok(decide(&self.conn, &loaded, limits)?.err())
+    }
+
+    /// Where the loop of `task` stands for a session that went quiet; `None` for a task with no loop or a released one. A stop
+    /// that no refused start recorded yet counts as [`LoopTurn::Next`], so the session calls `start` and gets its ask.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn loop_turn(
+        &self,
+        task: TaskId,
+        limits: LoopConfig,
+    ) -> Result<Option<LoopTurn>, StoreError> {
+        let loaded = match load_loop(&self.conn, task) {
+            Ok(loaded) if loaded.task.keep => loaded,
+            Ok(_) | Err(StoreError::NotALoop(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let turn = match decide(&self.conn, &loaded, limits)? {
+            Ok(_) => LoopTurn::Next,
+            Err(StartRefusal::Stopped(_)) if standing(&loaded.cycles).is_none() => LoopTurn::Next,
+            Err(StartRefusal::CycleOpen(n)) => LoopTurn::Open(n),
+            Err(_) => LoopTurn::Held,
+        };
+        let settled = matches!(
+            own_block(&self.conn, Some(task), loaded.item, &loaded.cycles)?,
+            Some(OwnBlock::Settled)
+        );
+        Ok(Some(
+            if !settled && blocked_now(&self.conn, loaded.item)?.is_some() {
+                LoopTurn::Held
+            } else {
+                turn
+            },
+        ))
+    }
+
+    /// Whether `review` was requested while the open cycle of the loop of `task` ran; `false` with no open cycle, and `true` for a
+    /// task with no loop.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn review_in_open_cycle(&self, task: TaskId, review: i64) -> Result<bool, StoreError> {
+        let item = match self.loop_item(task) {
+            Ok(item) => item,
+            Err(StoreError::NotALoop(_)) => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM reviews r JOIN loop_cycles c ON c.item_id = ?2
+              WHERE r.id = ?1 AND c.ended_at IS NULL AND r.requested_at >= c.started_at)",
+            params![review, item],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// How many loop lines the tick typed into `task` since a cycle of it last started or ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn loop_lines_since_cycle(&self, task: TaskId) -> Result<u32, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM events
+             WHERE task_id = ?1 AND type = ?2 AND json_extract(data, '$.cause') IN ('next-cycle', 'cycle-open')
+               AND id > coalesce((SELECT max(id) FROM events WHERE task_id = ?1 AND type = ?3), 0)",
+            params![task.0, crate::EVENT_NUDGE, EVENT_LOOP_CYCLE],
+            |row| row.get(0),
+        )?)
     }
 
     /// The recorded stop of the loop of `task` that the user did not answer yet.

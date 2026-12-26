@@ -2,10 +2,10 @@
 //! parts, jobs, background work and reviews are judged once (`docs/decisions/2026-12-24-stop-gate-reads-the-quiet-table.md`).
 
 use anyhow::Result;
-use headwork_core::PullState;
 use headwork_core::quiet::{ReviewView, StuckFacts};
 use headwork_core::reap::Proc;
 use headwork_core::slots::WaitFacts;
+use headwork_core::{PullState, ReviewState};
 use headwork_store::{RecordedPr, Store, Task};
 
 use super::wake;
@@ -64,6 +64,17 @@ pub(super) fn stuck_facts(
         has_part: review.part_id.is_some(),
         as_reviewer,
     });
+    let review = match review {
+        Some(view)
+            if task.keep
+                && task.loop_spec.is_some()
+                && is_result(view)
+                && !store.review_in_open_cycle(id, view.id)? =>
+        {
+            None
+        }
+        other => other,
+    };
     Ok(StuckFacts {
         open_ask: store.open_ask_for_task(id)?,
         own_job: seen.busy.running_job,
@@ -83,5 +94,11 @@ pub(super) fn stuck_facts(
             .dependency_merged_while_quiet(id, session)?
             .map(|dependency| store.task(dependency).map(|task| task.name.to_string()))
             .transpose()?,
+        loop_turn: None,
     })
+}
+
+/// Whether the review is over, so that its lead reads a result: a loop takes one only from its open cycle.
+const fn is_result(review: ReviewView) -> bool {
+    !review.as_reviewer && matches!(review.state, ReviewState::Done | ReviewState::Failed)
 }

@@ -8,13 +8,15 @@ the one line is typed, when the user is told, and the line. A test fails when th
 | Cause | Group | Told | Line |
 |---|---|---|---|
 | nothing-pending | act | line 20 min, push 40 min, again 6 h; never for a keep task; no line for a part | you stopped with nothing running and no ask open: carry on, ask with AskUserQuestion, or call done |
+| next-cycle | act | line 20 min, push 40 min, again 6 h | start the next cycle of your loop: pick one change and call loop_cycle with action start |
+| cycle-open | act | line 20 min, push 40 min, again 6 h | cycle {n} of your loop is still open: carry on, and call loop_cycle with action end when it is over |
 | pr-open | act | line 20 min, push 40 min, again 6 h; never for a keep task; no line for a part | merge auto: you stopped with nothing running and no ask open: PR #{n} is open, so once no review is open run headwork wait --checks {n} --merge in the background, or the project's deliver script<br>merge ask: you stopped with nothing running and no ask open: PR #{n} is open, so wait for headwork wait --checks {n} in the background, then ask with the Merge header |
 | pr-conflicting | act | line 20 min, push 40 min, again 6 h | PR #{n} conflicts with its base: rebase onto the default branch (git fetch, git rebase) and push with --force-with-lease |
 | pr-checks-failing | act | line 20 min, push 40 min, again 6 h | PR #{n} has failing checks: read them with gh pr checks, fix and push |
 | pr-merged | act | line 20 min, push 40 min, again 6 h | PR #{n} merged: report and call done<br>keep task: PR #{n} merged: store its report, write a recap and wait |
 | review-never-started | act | line 20 min, push 40 min, again 6 h | review {id} was requested and never started: start it with review_start, or ask the user to end it (headwork review end {id} --note why) |
 | review-findings | act | line 20 min, push 40 min, again 6 h; waits while a live part works | your reviewer waits on your answers to review {id}: fix or dispute the findings, then call review_resolve |
-| review-finished | act | line 20 min, push 40 min, again 6 h; waits while a live part works | review {id} finished: read its result, then report and call done |
+| review-finished | act | line 20 min, push 40 min, again 6 h; waits while a live part works | review {id} finished: read its result, then report and call done<br>keep task: review {id} finished: read its result and carry on |
 | review-failed | act | line 20 min, push 40 min, again 6 h; waits while a live part works | review {id} failed and was cancelled: request a new review with review_start, or report without one |
 | job-ended | act | line 20 min, push 40 min, again 6 h | job {id} ended ({how}): read its log with job_status and carry on |
 | dependency-merged | act | line 20 min, push 40 min, again 6 h | {name} merged: rebase onto the default branch (git fetch, git rebase) and push with --force-with-lease |
@@ -48,14 +50,16 @@ back. A `keep` task gives up its place only while nothing but gated jobs runs. N
 
 ## The line and the push
 
-- The line goes only into the empty idle prompt (`watch::idle_prompt`) of a `working` or `in_review` task with no ask open and no
-  `session-waiting` mark. The store is read again right before typing; anything that changed since the look stops the line. It
+- The line goes only into the empty idle prompt (`watch::idle_prompt`) of a `working` or `in_review` task, or of a `merged` loop
+  whose next or open cycle waits, with no ask open and no `session-waiting` mark. The store is read again right before typing; anything that changed since the look stops the line. It
   counts as typed even when Enter then fails, which is a `tick-error` (`quiet-line:<session>`); a pane that refuses the text is
   tried again. A session with no pane or one that cannot be read gets no line, but the push. The event is `nudge` (older builds also wrote `quiet-nudge`).
 - The push names the task, the cause and the next action, and is logged as `quiet-push`. It goes out whatever `[notify] push`
   says. While the host cannot be run no session with a pane is judged and a push that falls due goes out once it runs again; a
   push the host does not take is not repeated before the next one is due.
-- A `merged` task and one that hangs in `closing` get the push and no line. A `closing` task keeps its place.
+- A `merged` task and one that hangs in `closing` get the push and no line, except the two loop lines of a `merged` loop. A
+  `closing` task keeps its place.
+- A loop that was not released never gets the `pr-merged` line: its merged pull requests end cycles, not the task.
 
 ## The times beside it
 

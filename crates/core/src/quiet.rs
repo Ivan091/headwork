@@ -46,6 +46,17 @@ pub struct ReviewView {
     pub as_reviewer: bool,
 }
 
+/// Where the session of a loop that was not released stands between its cycles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopTurn {
+    /// The next cycle may start.
+    Next,
+    /// The cycle with this number never ended.
+    Open(u32),
+    /// Something holds the next cycle: the pause, the machine, a limit, a stop, an open pull request or a block.
+    Held,
+}
+
 /// What the tick knows about a quiet session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StuckFacts {
@@ -75,6 +86,8 @@ pub struct StuckFacts {
     pub open_pr_checks: Option<ChecksState>,
     /// Whether that open pull request merged cleanly when the tick last looked.
     pub open_pr_mergeable: Option<Mergeable>,
+    /// Set only for the session of a loop: its merged pull requests end cycles, not the task.
+    pub loop_turn: Option<LoopTurn>,
 }
 
 /// Why a session sits quiet.
@@ -126,6 +139,10 @@ pub enum StuckCause {
     PrChecksFailing(i64),
     /// A pull request of the task is open: its checks and review run.
     PrOpen(i64),
+    /// The loop's next cycle may start.
+    NextCycle,
+    /// The loop's cycle with this number is still open and nothing runs.
+    CycleOpen(u32),
     /// Nothing pending explains it.
     NothingPending,
 }
@@ -148,9 +165,14 @@ impl StuckCause {
         if facts.background_wait {
             return Self::BackgroundWait;
         }
+        let settled = if facts.loop_turn.is_some() {
+            facts.open_pr.is_none()
+        } else {
+            facts.merged_pr.is_some()
+        };
         let review = facts
             .review
-            .and_then(|review| Self::of_review(review, facts.merged_pr.is_some()));
+            .and_then(|review| Self::of_review(review, settled));
         let waiting = matches!(
             review,
             Some(Self::ReviewRunning(_) | Self::ReviewerWaitsOnLead(_))
@@ -167,7 +189,9 @@ impl StuckCause {
         if facts.live_part {
             return Self::LivePart;
         }
-        if let Some(number) = facts.merged_pr {
+        if let Some(number) = facts.merged_pr
+            && facts.loop_turn.is_none()
+        {
             return Self::PrMerged(number);
         }
         if let Some((job, failed)) = facts.ended_job {
@@ -186,9 +210,16 @@ impl StuckCause {
             if facts.open_pr_checks == Some(ChecksState::Failing) {
                 return Self::PrChecksFailing(number);
             }
+            if let Some(LoopTurn::Open(n)) = facts.loop_turn {
+                return Self::CycleOpen(n);
+            }
             return Self::PrOpen(number);
         }
-        Self::NothingPending
+        match facts.loop_turn {
+            Some(LoopTurn::Next) => Self::NextCycle,
+            Some(LoopTurn::Open(n)) => Self::CycleOpen(n),
+            Some(LoopTurn::Held) | None => Self::NothingPending,
+        }
     }
 
     fn of_review(review: ReviewView, merged: bool) -> Option<Self> {
@@ -232,16 +263,20 @@ impl StuckCause {
             Self::PrConflicting(_) => "pr-conflicting",
             Self::PrChecksFailing(_) => "pr-checks-failing",
             Self::PrOpen(_) => "pr-open",
+            Self::NextCycle => "next-cycle",
+            Self::CycleOpen(_) => "cycle-open",
             Self::NothingPending => "nothing-pending",
         }
     }
 
     /// One cause of every kind, in the order of the table.
     #[must_use]
-    pub const fn rows() -> [Self; 19] {
+    pub const fn rows() -> [Self; 21] {
         let name = String::new;
         [
             Self::NothingPending,
+            Self::NextCycle,
+            Self::CycleOpen(0),
             Self::PrOpen(0),
             Self::PrConflicting(0),
             Self::PrChecksFailing(0),
@@ -277,6 +312,8 @@ impl StuckCause {
     pub const fn group(&self) -> Group {
         match self {
             Self::NothingPending
+            | Self::NextCycle
+            | Self::CycleOpen(_)
             | Self::PrOpen(_)
             | Self::PrConflicting(_)
             | Self::PrChecksFailing(_)
@@ -339,6 +376,12 @@ impl StuckCause {
             Self::NothingPending => {
                 "you stopped with nothing running and no ask open: carry on, ask with AskUserQuestion, or call done"
             }
+            Self::NextCycle => {
+                "start the next cycle of your loop: pick one change and call loop_cycle with action start"
+            }
+            Self::CycleOpen(_) => {
+                "cycle {n} of your loop is still open: carry on, and call loop_cycle with action end when it is over"
+            }
             Self::PrOpen(_) => match merge {
                 MergeMode::Auto => {
                     "you stopped with nothing running and no ask open: PR #{n} is open, so once no review is open run \
@@ -365,6 +408,7 @@ impl StuckCause {
             Self::ReviewFindingsWait(_) => {
                 "your reviewer waits on your answers to review {id}: fix or dispute the findings, then call review_resolve"
             }
+            Self::ReviewFinished(_) if keep => "review {id} finished: read its result and carry on",
             Self::ReviewFinished(_) => {
                 "review {id} finished: read its result, then report and call done"
             }
@@ -405,6 +449,7 @@ impl StuckCause {
             | Self::PrConflicting(number)
             | Self::PrChecksFailing(number)
             | Self::PrMerged(number) => template.replace("{n}", &number.to_string()),
+            Self::CycleOpen(n) => template.replace("{n}", &n.to_string()),
             Self::ReviewNeverStarted(id)
             | Self::ReviewFindingsWait(id)
             | Self::ReviewFinished(id)
@@ -422,6 +467,7 @@ impl StuckCause {
             | Self::LivePart
             | Self::ReviewRunning(_)
             | Self::ReviewerWaitsOnLead(_)
+            | Self::NextCycle
             | Self::NothingPending => template.to_owned(),
         };
         Some(format!("headwork: {text}."))
@@ -594,8 +640,8 @@ pub fn is_terminal_reply(prompt: &str) -> bool {
 /// The step due for a quiet worker, if any.
 ///
 /// The user is told before a line that is also due, and whether or not the line could be typed. Lines go only to tasks
-/// that are `working` or `in_review`; the user also hears of a `merged` one and of one whose `closing` hangs. A part gets
-/// no line for a stall with nothing pending or an open pull request.
+/// that are `working` or `in_review`, and to a `merged` loop whose next or open cycle waits; the user also hears of a
+/// `merged` one and of one whose `closing` hangs. A part gets no line for a stall with nothing pending or an open pull request.
 #[must_use]
 pub fn next_step(worker: &QuietWorker<'_>) -> Option<Step> {
     let cause = worker.cause;
@@ -620,7 +666,9 @@ pub fn next_step(worker: &QuietWorker<'_>) -> Option<Step> {
         && !worker.line_typed
         && worker.can_type
         && worker.stalled_s >= LINE_AFTER_S
-        && matches!(worker.state, TaskState::Working | TaskState::InReview)
+        && (matches!(worker.state, TaskState::Working | TaskState::InReview)
+            || worker.state == TaskState::Merged
+                && matches!(cause, StuckCause::NextCycle | StuckCause::CycleOpen(_)))
         && !(worker.part && cause.quiet_without_work());
     line.then_some(Step::Nudge)
 }
@@ -832,6 +880,8 @@ mod tests {
             words(Group::Act),
             [
                 "nothing-pending",
+                "next-cycle",
+                "cycle-open",
                 "pr-open",
                 "pr-conflicting",
                 "pr-checks-failing",
@@ -987,6 +1037,84 @@ mod tests {
             let told = typed || matches!(state, TaskState::Merged | TaskState::Closing);
             assert_eq!(at(LINE_AFTER_S), typed.then_some(Step::Nudge), "{state}");
             assert_eq!(at(ASK_AFTER_S), told.then_some(Step::AskUser), "{state}");
+        }
+    }
+
+    #[test]
+    fn a_loop_turn_names_the_cause_when_nothing_else_does() {
+        for (turn, cause) in [
+            (LoopTurn::Next, StuckCause::NextCycle),
+            (LoopTurn::Open(3), StuckCause::CycleOpen(3)),
+            (LoopTurn::Held, StuckCause::NothingPending),
+        ] {
+            let facts = StuckFacts {
+                loop_turn: Some(turn),
+                ..StuckFacts::default()
+            };
+            assert_eq!(StuckCause::of(&facts), cause, "{turn:?}");
+            let merged = StuckFacts {
+                merged_pr: Some(4),
+                ..facts.clone()
+            };
+            assert_eq!(StuckCause::of(&merged), cause, "{turn:?} after a merge");
+            let open = StuckFacts {
+                open_pr: Some(9),
+                ..facts
+            };
+            let expected = match turn {
+                LoopTurn::Open(n) => StuckCause::CycleOpen(n),
+                LoopTurn::Next | LoopTurn::Held => StuckCause::PrOpen(9),
+            };
+            assert_eq!(StuckCause::of(&open), expected, "{turn:?} with an open PR");
+        }
+        let plain = StuckFacts {
+            merged_pr: Some(4),
+            ..StuckFacts::default()
+        };
+        assert_eq!(StuckCause::of(&plain), StuckCause::PrMerged(4));
+    }
+
+    #[test]
+    fn an_earlier_merge_settles_no_review_of_a_loop() {
+        let done = StuckFacts {
+            review: Some(ReviewView {
+                id: 7,
+                state: ReviewState::Done,
+                has_part: true,
+                as_reviewer: false,
+            }),
+            loop_turn: Some(LoopTurn::Next),
+            ..StuckFacts::default()
+        };
+        let open = StuckFacts {
+            merged_pr: Some(4),
+            open_pr: Some(9),
+            loop_turn: Some(LoopTurn::Open(2)),
+            ..done
+        };
+        assert_eq!(StuckCause::of(&open), StuckCause::ReviewFinished(7));
+        let merged = StuckFacts {
+            open_pr: None,
+            ..open
+        };
+        assert_eq!(
+            StuckCause::of(&merged),
+            StuckCause::CycleOpen(2),
+            "its pull request merged"
+        );
+    }
+
+    #[test]
+    fn a_merged_task_is_typed_only_the_two_loop_lines() {
+        for cause in StuckCause::rows() {
+            let step = next_step(&QuietWorker {
+                stalled_s: LINE_AFTER_S,
+                state: TaskState::Merged,
+                keep: true,
+                ..worker(&cause)
+            });
+            let loops = matches!(cause, StuckCause::NextCycle | StuckCause::CycleOpen(_));
+            assert_eq!(step, loops.then_some(Step::Nudge), "{}", cause.word());
         }
     }
 

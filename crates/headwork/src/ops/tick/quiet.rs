@@ -25,6 +25,10 @@ const EVENT_QUIET_PUSH: &str = "quiet-push";
 /// The word of a finding older builds raised for a freed place; the stage clears those still open.
 const RETIRED_IDLE_SLOT: &str = "idle-slot";
 
+/// The most loop lines typed while no cycle starts or ends; after them the user is only told, so a start or an end that
+/// keeps failing is not asked for forever.
+const LOOP_LINES: u32 = 3;
+
 /// Quiet seconds after which a session with only gated jobs gives up its place.
 const fn gated_free_after_s(state: TaskState) -> u64 {
     if matches!(state, TaskState::InReview) {
@@ -208,12 +212,14 @@ impl Run<'_, '_> {
         now: u64,
         procs: &dyn Fn() -> Vec<Proc>,
     ) -> Result<()> {
+        let spent = matches!(look.cause, StuckCause::NextCycle | StuckCause::CycleOpen(_))
+            && self.store.loop_lines_since_cycle(look.task.id)? >= LOOP_LINES;
         let step = next_step(&QuietWorker {
             cause: &look.cause,
             stalled_s: stall.age_s(now),
             line_typed: stall.line_at_s.is_some(),
             told_ago_s: stall.told_ago_s(now),
-            can_type: screen.is_some_and(idle_prompt) && !look.held_by_user,
+            can_type: screen.is_some_and(idle_prompt) && !look.held_by_user && !spent,
             state: look.task.state,
             keep: look.task.keep,
             part: look.task.shape.is_part(),
@@ -247,8 +253,11 @@ impl Run<'_, '_> {
             host_merged: &[],
         };
         let slots = self.t.slots;
-        let facts =
+        let mut facts =
             cause::stuck_facts(self.store, &task, &session.id, seen, &|| slots.processes())?;
+        if task.loop_spec.is_some() {
+            facts.loop_turn = self.store.loop_turn(id, self.env().config.loop_limits)?;
+        }
         Ok(Some(Look {
             task,
             session: session.id.clone(),
