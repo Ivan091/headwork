@@ -1707,6 +1707,9 @@ struct SpawnArgs {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = headwork::ops::gh_shim::intercept() {
+        return code;
+    }
     headwork_adapters::std_handles::keep_from_children();
     if let Some(code) = forward_if_launcher() {
         return code;
@@ -1738,8 +1741,9 @@ fn wait_command(args: &WaitArgs, out: &mut impl Write) -> Result<ExitCode> {
             return Ok(ExitCode::from(EXIT_CANNOT_TELL));
         }
     };
-    let mut store = match Home::locate().and_then(|home| home.open_store()) {
-        Ok(store) => store,
+    let opened = Home::locate().and_then(|home| Ok((home.open_store()?, git_host(&home))));
+    let (mut store, git) = match opened {
+        Ok(opened) => opened,
         Err(error) => {
             writeln!(err, "headwork wait: cannot tell: {error:#}")?;
             return Ok(ExitCode::from(EXIT_CANNOT_TELL));
@@ -1762,7 +1766,7 @@ fn wait_command(args: &WaitArgs, out: &mut impl Write) -> Result<ExitCode> {
         .and_then(|dir| {
             wait::run(
                 &mut store,
-                &Gh::default(),
+                git.as_ref(),
                 &dir,
                 &options,
                 registration.as_ref(),
@@ -2413,7 +2417,12 @@ fn dev_command(action: DevAction, out: &mut impl Write) -> Result<ExitCode> {
 fn eval_command(action: EvalAction, out: &mut impl Write) -> Result<ExitCode> {
     let EvalAction::Init { name, force, json } = action;
     let here = std::env::current_dir().context("reading the current directory")?;
-    let made = headwork::ops::eval::init(&headwork::ops::dev::checkout_root(&here)?, &name, force)?;
+    let made = headwork::ops::eval::init(
+        &headwork::ops::dev::checkout_root(&here)?,
+        &name,
+        force,
+        &std::env::current_exe().context("finding the headwork program")?,
+    )?;
     if json {
         json_out(out, &made)?;
     } else {
@@ -2496,9 +2505,9 @@ fn restart_command(
         }
     }
     let report = standalone(home, Actor::User, |store, env| {
-        let git = Gh::default();
+        let git = git_host(env.home);
         let tools = headwork::ops::restart::Tools {
-            git: &git,
+            git: git.as_ref(),
             scheduler: &Schtasks,
             processes: &headwork::ops::restart::SystemProcesses,
         };
@@ -4184,11 +4193,12 @@ fn answer_hook(
         exe: &exe,
     };
     let prs = git_host(&home);
+    let probe = git_probe(&home);
     let env = HookEnv {
         home: &home,
         config: &config,
         host: host.as_ref(),
-        git: git_probe(&home),
+        git: probe.as_ref(),
         prs: prs.as_ref(),
         exe: &exe,
         temp: &temp,
@@ -4208,13 +4218,13 @@ struct RuleProbe<'a> {
 }
 
 /// The git facts the hooks and `rule test` decide with, by the home's class.
-const fn git_probe(home: &Home) -> &'static dyn GitProbe {
+fn git_probe(home: &Home) -> Box<dyn GitProbe> {
     if home.is_sandbox() {
-        &OfflineGit
+        Box::new(OfflineGit)
     } else if home.is_eval() {
-        &EvalGit
+        Box::new(EvalGit::of_home(home.root()))
     } else {
-        &Git
+        Box::new(Git)
     }
 }
 
@@ -4243,7 +4253,7 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
         home: &home,
         config: &config,
         host: host.as_ref(),
-        git: git_probe(&home),
+        git: &*git_probe(&home),
         prs: prs.as_ref(),
         exe: &exe,
         temp: &temp,
@@ -5327,7 +5337,7 @@ mod git_probe_tests {
         let parent = Path::new("target");
         let eval = Home::at(Some(parent.join("headwork-eval/probe-test"))).unwrap();
         let asked = git_probe(&eval).pr_merged(url).unwrap_err();
-        assert!(asked.contains("asks no git host"), "{asked}");
+        assert!(asked.contains("no other host is asked"), "{asked}");
         let sandbox = Home::at(Some(parent.join("headwork-dev/probe-test"))).unwrap();
         let asked = git_probe(&sandbox).pr_merged(url).unwrap_err();
         assert!(asked.contains("asks no git host"), "{asked}");

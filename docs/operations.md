@@ -879,20 +879,39 @@ export HEADWORK_HOME=<checkout>/target/headwork-eval/case-1
 
 | What | Over an eval home |
 |---|---|
-| Commands | what a sandbox runs (`dev` and `eval` run anywhere), and `spawn`, `launch`, `hook`, `mcp`, `mcp-missing`, `close`, `answer`, `reap`, `backlog start`, `finish`, `self-exit`, `exited`; the rest is refused (`sandboxed::runs_over_eval`) |
+| Commands | what a sandbox runs (`dev` and `eval` run anywhere), and `spawn`, `launch`, `hook`, `mcp`, `mcp-missing`, `close`, `answer`, `reap`, `wait`, `backlog start`, `finish`, `self-exit`, `exited`; the rest is refused (`sandboxed::runs_over_eval`) |
 | Paths | arguments, and the paths of `spawn`, `item_output_add` and `helper_tab`, lie inside the home; `--home` may name only an eval home |
 | Projects | main checkout with a repository of its own, worktrees, remotes and `extra_writable` inside the home; built-in or `scripts/worktree.sh` worktree commands; no `done_check`. Checked each time the config loads (`confine.rs`); a refusal names the way out |
 | Recorded worktrees | inside the home, checked each time the store opens. One a worker makes outside is logged (`worktree-outside-home`) and never recorded |
 | Hooks | a tool call that cannot be judged, also because the home is refused, is blocked (exit 2) |
 | Terminal host | Zellij in the one session `hw-eval-<name>`, whatever `zellij_sessions` says; a command naming another session is refused (`OnlySession`). A home under `target/tmp` with no `host_bin` gets the fake host. With `[machine] host = "process"` it gets the process host instead |
 | Ending processes | only a pid the store recorded with its start time; `reap` also what such a process started. The rest it lists as left running and logs (`reap-out-of-reach`) |
-| Git host | none yet (#901): no pull request is known and GitHub is never asked |
+| Git host | the home's own forge (below); GitHub is never asked |
 | Tick | leaves out `tick::MACHINE_STAGES`: gate slots, updates, desks, migration notes, installed builds (a sandbox too) |
 | MCP tools | only `ops::sandbox::EVAL_TOOLS`, for workers and the console alike; tests hold it to the commands |
 | Claude's files | `<home>/.claude.json` and `<home>/claude` |
 
 The caller's role is read from the home's store, as in an ordinary home. A worker session may not point `HEADWORK_HOME` at an
 eval home from Bash: the guard opens only sandbox homes.
+
+### The local forge
+
+`<home>/forge/<name>/` holds one repository: a bare `origin.git` (default branch `master`), `ci.json` (the CI command),
+`pulls/<number>/pr.json` and `comments.json`, `checks/<commit>.json` and its log, and `refused.log`. The runner makes one
+with `Forge::create` (`headwork_adapters::forge`) and clones it into `projects/`; `Repo::fail_next_ci` makes the next CI
+run fail, and `Repo::comment` adds a comment.
+
+- **`gh`.** `eval init` copies `headwork` to `<home>/bin/gh`; started under that name it knows only `pr create`, `view`,
+  `list`, `checks`, `merge`, `comment` and `run view <commit> --log-failed`, with `--json` shaped like gh's and `--jq`
+  field paths. Any other command, flag, field or `--jq` form fails and is noted in the repository's `refused.log`, or in
+  `<home>/forge/refused.log` outside a checkout. Putting `bin` first on a session's `PATH` comes with the fake claude (#903).
+- **CI.** The origin's `post-receive` hook runs the command in a checkout of each pushed branch but `master`. Checks are
+  pending while it runs and the push returns when it ends (at most 10 minutes). A commit CI has not reached is pending,
+  and one whose run was killed has failed; push a new commit to run it again.
+- **Merging.** `--merge` makes a merge commit, `--rebase` only fast-forwards. A draft, a conflict and checks that are
+  pending or failing are refused, as a protected branch refuses them.
+- **Reading.** headwork reads the same files (`LocalGit`); pull requests are `https://eval.invalid/eval/<name>/pull/<n>`
+  and every one and every comment belongs to `eval-user`.
 
 ## PR comments with no live session
 

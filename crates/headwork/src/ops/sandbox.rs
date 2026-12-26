@@ -11,6 +11,8 @@ use anyhow::Result;
 use super::hook::{Git, GitProbe};
 use super::refusal::Refusal;
 use crate::home::Home;
+use headwork_adapters::forge::LocalGit;
+use headwork_adapters::git::{GitHost as _, PrState};
 
 /// Refuses `what` over a sandbox home: it would start or end something outside the store (a pane, a process, a
 /// worktree).
@@ -150,9 +152,21 @@ pub fn refuse_path(home: &Home, what: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The git facts of an eval home's hooks: git in its own checkouts, and no git host to ask.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct EvalGit;
+/// The git facts of an eval home's hooks: git in its own checkouts, and its local forge as the only git host.
+#[derive(Debug, Clone)]
+pub struct EvalGit {
+    forge: LocalGit,
+}
+
+impl EvalGit {
+    /// The git facts over the eval home at `home`.
+    #[must_use]
+    pub fn of_home(home: &Path) -> Self {
+        Self {
+            forge: LocalGit::of_home(home),
+        }
+    }
+}
 
 impl GitProbe for EvalGit {
     fn branch(&self, dir: &str) -> Option<String> {
@@ -163,8 +177,11 @@ impl GitProbe for EvalGit {
         Git.remotes(dir)
     }
 
-    fn pr_merged(&self, _url: &str) -> Result<bool, String> {
-        Err("an eval home asks no git host".to_owned())
+    fn pr_merged(&self, url: &str) -> Result<bool, String> {
+        self.forge
+            .pr_by_url(url)
+            .map(|pr| pr.is_some_and(|pr| pr.state == PrState::Merged))
+            .map_err(|error| error.to_string())
     }
 }
 
