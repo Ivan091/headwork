@@ -13,7 +13,10 @@ Milestone 5 is the tick (`ops/tick.rs`, pure decisions in
 `core/src/watch.rs`, its memory in migration 0004). Every path that ends a live `claude` climbs the exit ladder first
 and kills only after its last step, so Claude Code archives the Remote Control session and it leaves the Claude app's
 list (`docs/decisions/2026-11-27-exit-every-end-path.md`): the steps are `core/src/exit.rs`, the typing and waiting
-`ops/exit.rs` (several sessions in one pass), each step waits up to `exit_grace_s` (0 asks nothing). From
+`ops/exit.rs` (several sessions in one pass), each step waits up to `exit_grace_s` (0 asks nothing). While it waits,
+from 1 s after the step and about once a second, it reads each pane still running, and a pane showing Claude Code's
+"Background work is running" dialog with "Exit and stop tasks" selected gets one Enter for that step
+(`core/src/watch.rs` `exit_confirm`, `docs/decisions/2026-12-26-answer-background-work-dialog.md`). From
 outside (`close`, the tick's spawn timeout, merged grace and leftover processes, park's workers, resume's restored panes,
 a `finish` that meets a live `claude`): Escape, Ctrl+U and `/exit` twice, then Ctrl+C twice (an open `AskUserQuestion`
 dialog would take a bare Enter as an answer, and a running turn would hold `/exit` back). The session's own (`done`
@@ -23,7 +26,8 @@ same. A self-close through `headwork close <own name>` runs inside its own Bash 
 closing and starts a detached `headwork self-exit --task <id> --session <id> --after <its pid>` (hidden; every build
 keeps accepting it) that waits for the command to be gone, climbs the ladder and ends `claude` only if it stays; the
 launcher's hand-off finishes the close as before, and the command exits 0. Its caller runs no queue (the finisher
-does). Events: `exit-asked` (`attempt`, `step`, `mode`), `exit-ignored`, `exit-unasked`, `closer`. A close
+does). Events: `exit-asked` (`attempt`, `step`, `mode`), `exit-confirmed` (the same), `exit-ignored` (and `screen`, the
+pane's last 15 non-blank lines, at most 2000 characters; recaps leave it out), `exit-unasked`, `closer`. A close
 that finds the claim held waits up to two minutes for that finisher and reports how it ended. A closed task's waiting
 asks are superseded, at close and by the tick. An ask whose session ended or is gone is superseded with the reason `session-lost` (no loss in the digest): by `ops/lost.rs` when it marks the loss (the question goes into the interrupted recap as `- ask this again after the resume: ...`), by `resume_task` before the new session starts, and by a tick sweep (`Store::supersede_dead_session_asks`, dead sessions that are not the task's newest; topic asks stay). `headwork answer` refuses an ask of a live or starting session and takes one of an ended or gone session, saying the session is gone. The stuck finding, the digest and `ask-stale` skip such asks; the close guard `has_waiting_ask` stays strict. A running task whose session ended or whose launcher is gone
 becomes `interrupted` through `ops/lost.rs`, called by the `SessionEnd` hook, `board` and the tick alike.
