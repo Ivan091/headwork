@@ -2424,7 +2424,10 @@ mod half_removed {
     const SHARE_READ: u32 = 1;
 
     fn closing_with_files() -> (World, Task, PathBuf) {
-        let mut w = world();
+        closing_with_files_in(world())
+    }
+
+    fn closing_with_files_in(mut w: World) -> (World, Task, PathBuf) {
         let main = w.dir.path().join("demo");
         for (name, text) in [
             (".gitignore", "o.bin\n"),
@@ -2555,6 +2558,23 @@ mod half_removed {
             SystemTime::UNIX_EPOCH + Duration::from_millis(last_try * 1000 + 500),
         );
         assert_saved_work_is_kept(&mut w, &task, &held);
+    }
+
+    #[test]
+    fn a_held_file_after_a_failed_remove_script_only_delays_the_close() {
+        let mut w = world();
+        let text = w.config_text.replace(
+            "worktree_remove = \"builtin\"",
+            "worktree_remove = \"echo not merged >&2; exit 1\"",
+        );
+        w.config.projects = Config::parse_tuned(&text, "test").unwrap().projects;
+        let (mut w, task, dir) = closing_with_files_in(w);
+        tick_while_holding(&mut w, &task, &dir.join("m.txt"));
+        end_the_backoff(&w);
+        run_tick(&mut w);
+        assert_eq!(state(&w, &task), TaskState::Closed, "closed");
+        assert!(!dir.exists(), "deleted");
+        assert_eq!(worktree_state(&w, &task), "removed", "removed");
     }
 
     #[test]

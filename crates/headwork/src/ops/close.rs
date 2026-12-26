@@ -19,7 +19,7 @@ use anyhow::{Context, Result, bail};
 use headwork_adapters::git::GitHost;
 use headwork_adapters::host::{SurfaceId, TerminalHost, WorkspaceId};
 use headwork_adapters::proc;
-use headwork_adapters::worktree::BranchEnd;
+use headwork_adapters::worktree::{BranchEnd, WorktreeError, Worktrees, delete_rest, retried};
 use headwork_core::config::{REVIEW_KIND, TaskVars, WorktreeCommand};
 use headwork_core::exit::ExitMode;
 use headwork_core::guard::DEFAULT_BRANCHES;
@@ -27,7 +27,7 @@ use headwork_core::lifecycle::{
     CleanupFacts, CloseCause, CloseFacts, CloseGo, FinishFacts, MergeSource, PrEnd, Trigger,
     WorktreeEnd,
 };
-use headwork_core::removal::{HALF_REMOVED, RemovalDecision, RemovalFailure, classify, decide};
+use headwork_core::removal::{RemovalDecision, RemovalFailure, classify, decide};
 use headwork_core::{Actor, Config, JobMove, SessionState, TaskShape, TaskState};
 use headwork_store::{
     RemovalAttempts, SessionRow, Store, StoreError, Task, TaskId, UsageTotal, WorktreeRow,
@@ -1414,6 +1414,9 @@ pub(super) fn remove_worktree(
     let refusal = match result {
         Ok(()) if !Path::new(&worktree.path).exists() => None,
         Ok(()) => Some("the remove command left the folder in place".to_owned()),
+        Err(half @ WorktreeError::HalfRemoved { .. }) => {
+            return record_half_removed(store, env, id, &half, started);
+        }
         Err(error) => Some(error.to_string()),
     };
     let Some(error) = refusal else {
@@ -1423,31 +1426,54 @@ pub(super) fn remove_worktree(
     };
     let not_a_worktree = classify(&error) == RemovalFailure::NotAWorktree;
     if not_a_worktree || !worktrees.is_registered(Path::new(&worktree.path))? {
-        let end = if !not_a_worktree && matches!(command, WorktreeCommand::Builtin) {
-            finish_removal(store, env, id, &worktree.path, started)?
-        } else {
-            remove_stray_folder(store, env, id, &worktree.path)?
-        };
+        let end = remove_stray_folder(store, env, id, &worktree.path)?;
         if matches!(end, WorktreeEnd::Removed) {
             delete_empty_branches(store, env, &task, &branches)?;
         }
         return Ok(end);
     }
-    let script = matches!(command, WorktreeCommand::Command(_));
-    if script && worktrees.remove_if_pristine(&vars)? && !Path::new(&worktree.path).exists() {
-        store.append_event(
-            env.actor,
-            Some(id),
-            None,
-            "worktree-removed-pristine",
-            &serde_json::json!({ "script_error": error }),
-        )?;
-        store.set_worktree_state(id, "removed", env.actor)?;
-        delete_empty_branches(store, env, &task, &branches)?;
-        return Ok(WorktreeEnd::Removed);
+    if matches!(command, WorktreeCommand::Command(_)) {
+        match remove_pristine(store, env, id, &worktrees, &vars, &error)? {
+            Some(WorktreeEnd::Removed) => {
+                delete_empty_branches(store, env, &task, &branches)?;
+                return Ok(WorktreeEnd::Removed);
+            }
+            Some(end) => return Ok(end),
+            None => {}
+        }
     }
     refuse_removal(store, env, id, &error)?;
     Ok(WorktreeEnd::Present)
+}
+
+/// The fallback after a failed remove script: `git worktree remove` of a worktree that holds no work. `None` when the
+/// script's refusal stands.
+fn remove_pristine(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: TaskId,
+    worktrees: &Worktrees,
+    vars: &TaskVars<'_>,
+    script_error: &str,
+) -> Result<Option<WorktreeEnd>> {
+    let started = seconds_since_1970();
+    match worktrees.remove_if_pristine(vars) {
+        Ok(true) if !Path::new(vars.worktree).exists() => {}
+        Ok(_) => return Ok(None),
+        Err(half @ WorktreeError::HalfRemoved { .. }) => {
+            return record_half_removed(store, env, id, &half, started).map(Some);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    store.append_event(
+        env.actor,
+        Some(id),
+        None,
+        "worktree-removed-pristine",
+        &serde_json::json!({ "script_error": script_error }),
+    )?;
+    store.set_worktree_state(id, "removed", env.actor)?;
+    Ok(Some(WorktreeEnd::Removed))
 }
 
 /// Logs a refused removal and counts it, so the next attempt backs off.
@@ -1571,6 +1597,18 @@ fn leave_to_the_user(
     Ok(WorktreeEnd::Present)
 }
 
+/// Records a removal git left halfway at `started`, when the attempt began, so a later try finishes it.
+fn record_half_removed(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: TaskId,
+    error: &WorktreeError,
+    started: u64,
+) -> Result<WorktreeEnd> {
+    store.record_removal_failure_since(id, &error.to_string(), started, env.actor)?;
+    Ok(WorktreeEnd::Present)
+}
+
 /// Deletes what `git worktree remove` left when it stopped halfway: git had approved the removal, after its own check
 /// or because it was forced. A failure is recorded at `started`, when this attempt began.
 fn finish_removal(
@@ -1580,16 +1618,12 @@ fn finish_removal(
     path: &str,
     started: u64,
 ) -> Result<WorktreeEnd> {
-    match retried(|| std::fs::remove_dir_all(path)) {
+    match delete_rest(path) {
         Ok(()) => {
             store.set_worktree_state(id, "removed", env.actor)?;
             Ok(WorktreeEnd::Removed)
         }
-        Err(error) => {
-            let error = format!("{HALF_REMOVED}: {path}: {error}");
-            store.record_removal_failure_since(id, &error, started, env.actor)?;
-            Ok(WorktreeEnd::Present)
-        }
+        Err(error) => record_half_removed(store, env, id, &error, started),
     }
 }
 
@@ -1675,30 +1709,9 @@ fn leave_folder(env: &Env<'_>, folder: &Path) {
     }
 }
 
-const EMPTY_DIR_TRIES: u32 = 5;
-
 /// Deletes an empty folder, [`retried`].
 fn remove_empty_dir(folder: &Path) -> std::io::Result<()> {
     retried(|| std::fs::remove_dir(folder))
-}
-
-/// Runs a deletion, retrying with a doubling wait while something briefly holds a file (a scanner, a shell that is
-/// leaving); what is already gone counts as deleted.
-fn retried(delete: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
-    let mut wait = Duration::from_millis(100);
-    let mut tries = 1;
-    loop {
-        match delete() {
-            Ok(()) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) if tries >= EMPTY_DIR_TRIES => return Err(error),
-            Err(_) => {
-                std::thread::sleep(wait);
-                wait *= 2;
-                tries += 1;
-            }
-        }
-    }
 }
 
 /// The branches a task's worktree leaves behind: the stored one, and the one checked out in the folder when the worker

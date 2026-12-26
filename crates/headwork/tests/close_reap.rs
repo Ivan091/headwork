@@ -784,6 +784,154 @@ fn a_helper_worktree_with_work_stays_and_never_holds_up_the_close() {
     );
 }
 
+#[cfg(windows)]
+mod held_helpers {
+    use std::fs::File;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use headwork::ops::helpers::remove_all;
+
+    const SHARE_READ: u32 = 1;
+
+    /// A working task with a helper headwork made and one the worker made itself.
+    fn two_helpers() -> (World, Task, [PathBuf; 2]) {
+        two_helpers_in(world())
+    }
+
+    fn two_helpers_in(mut w: World) -> (World, Task, [PathBuf; 2]) {
+        for name in ["a.txt", "m.txt", "z.txt"] {
+            std::fs::write(w.main.join(name), name).unwrap();
+        }
+        git(&w.main, &["add", "."]);
+        git(&w.main, &["commit", "-q", "-m", "files"]);
+        let (task, _) = spawn_task(&mut w, "sand", false, false);
+        let env = env!(w);
+        add_helper(&mut w.store, &env, &task, "sand-part").unwrap();
+        let made = w.dir.path().join("demo-sand-part");
+        let by_hand = w.dir.path().join("demo-by-hand");
+        git(
+            &w.main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "by-hand",
+                by_hand.to_str().unwrap(),
+            ],
+        );
+        let path = by_hand.display().to_string().replace('\\', "/");
+        w.store
+            .record_self_made_worktree(task.id, &path, "by-hand", Actor::Worker)
+            .unwrap();
+        (w, task, [made, by_hand])
+    }
+
+    fn hold(dir: &Path) -> File {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ)
+            .open(dir.join("m.txt"))
+            .unwrap()
+    }
+
+    /// Drops the handle shortly after git has forgotten the worktree, so during the retries that follow.
+    fn release_after_git(handle: File, admin: PathBuf) -> JoinHandle<()> {
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            while admin.exists() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(60),
+                    "git never forgot the worktree"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            drop(handle);
+        })
+    }
+
+    fn helper_states(w: &World, dir: &Path) -> Vec<String> {
+        w.store
+            .recorded_worktrees()
+            .unwrap()
+            .into_iter()
+            .filter(|(_, row, _)| headwork_adapters::worktree::same_path(Path::new(&row.path), dir))
+            .map(|(_, row, _)| row.state)
+            .collect()
+    }
+
+    #[test]
+    fn a_held_file_after_a_failed_remove_script_leaves_the_made_helper_for_the_user() {
+        let (mut w, task, [made, by_hand]) = two_helpers_in(world_removing("exit 1"));
+        let handle = hold(&made);
+        let env = env!(w);
+        remove_all(&mut w.store, &env, task.id).unwrap();
+        drop(handle);
+        let refused = all_events(&w.store, "helper-worktree-refused");
+        let error = refused[0]["error"].as_str().unwrap();
+        assert!(
+            error.starts_with(headwork_core::removal::HALF_REMOVED),
+            "{error}"
+        );
+        assert!(error.ends_with("; remove the rest by hand"), "{error}");
+        assert_eq!(helper_states(&w, &made), ["kept"]);
+        assert!(!by_hand.exists(), "the self-made one went");
+    }
+
+    #[test]
+    fn a_held_file_leaves_each_helper_for_the_user_and_the_task_closes() {
+        let (mut w, task, helpers) = two_helpers();
+        let handles = [hold(&helpers[0]), hold(&helpers[1])];
+        let env = env!(w);
+        let report = close(&mut w.store, &env, task.id, None).unwrap();
+        drop(handles);
+        assert_eq!(report.state, TaskState::Closed, "{report:?}");
+        let refused = all_events(&w.store, "helper-worktree-refused");
+        assert_eq!(refused.len(), 2, "{refused:?}");
+        for event in &refused {
+            let error = event["error"].as_str().unwrap();
+            assert!(
+                error.starts_with(headwork_core::removal::HALF_REMOVED),
+                "{error}"
+            );
+            assert!(error.ends_with("; remove the rest by hand"), "{error}");
+        }
+        for dir in &helpers {
+            assert!(dir.join("m.txt").is_file(), "the held file stays");
+            assert!(!dir.join("a.txt").exists(), "half removed");
+            assert_eq!(helper_states(&w, dir), ["kept"]);
+        }
+    }
+
+    #[test]
+    fn a_file_released_during_the_retries_lets_each_helper_go() {
+        let (mut w, task, helpers) = two_helpers();
+        let releasers = helpers.each_ref().map(|dir| {
+            let admin = w.main.join(".git/worktrees").join(dir.file_name().unwrap());
+            assert!(admin.is_dir(), "{}", admin.display());
+            release_after_git(hold(dir), admin)
+        });
+        let env = env!(w);
+        let report = close(&mut w.store, &env, task.id, None).unwrap();
+        for releaser in releasers {
+            releaser.join().unwrap();
+        }
+        assert_eq!(report.state, TaskState::Closed, "{report:?}");
+        assert_eq!(
+            all_events(&w.store, "helper-worktree-refused"),
+            Vec::<serde_json::Value>::new()
+        );
+        for dir in &helpers {
+            assert!(!dir.exists(), "gone: {}", dir.display());
+            assert_eq!(helper_states(&w, dir), ["removed"], "{}", dir.display());
+        }
+    }
+}
+
 #[test]
 fn spawn_reuses_a_leftover_empty_branch_but_not_one_with_work() {
     let mut w = world();

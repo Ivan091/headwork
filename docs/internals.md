@@ -94,10 +94,13 @@ main checkout or its upstream contains, with nothing uncommitted, is deleted; an
 a finding; an ask an older build left is still carried out when answered;
 `close --force` and a user's `headwork clean` try at once (`RemovalMode::Now`), and a close still backing off skips
 its transition (`docs/decisions/2026-11-25-worktree-removal-backoff.md`).
-When the built-in `git worktree remove` stops halfway (a held file) and git no longer lists the worktree, headwork deletes
-the rest of the folder, never following links; what it cannot delete yet backs off like a transient failure, and a later try
-deletes only while no file left has changed since the last one began. What a project's own remove script leaves is never
-deleted this way (helper worktrees and the fallback after a failed script have no such step either). A folder
+Every built-in `git worktree remove` (a task's, a helper's, a review's, `headwork clean`'s, the fallback after a failed script)
+goes through one function in `adapters/src/worktree.rs`. When git stops halfway (a held file, or ended at its timeout), headwork deletes the rest of
+the folder, never following links, only if git listed the worktree just before the call and no longer lists it after the
+failure. For a task's worktree, what cannot be deleted yet backs off like a transient failure, and a later try deletes only
+while no file left has changed since the last one began. A helper worktree is not tried again: it is logged
+`helper-worktree-refused` for removal by hand, recorded `kept`, and the close goes on. What a project's own remove script leaves is never
+deleted this way (`docs/decisions/2026-12-26-one-half-removal-for-every-worktree.md`). A folder
 git does not list that holds files is never deleted otherwise: it is kept and the close finishes. One holding only a `.git`
 file whose `gitdir:` target is gone counts as empty (`docs/decisions/2026-12-26-half-removed-worktrees.md`).
 The `ask-push` rule counts a `PushNotification` recorded at `PreToolUse` (event `tool-pre`) only for a short grace
