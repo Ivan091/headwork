@@ -19,6 +19,10 @@ use super::user::{Delivery, ScriptedUser};
 use super::{BIN_DIR, PROJECTS_DIR, end_recorded, score};
 use crate::home::Home;
 
+/// A case tests the lifecycle, not the machine: without these a small volume, such as the memory one the gate keeps its
+/// test folders on, pauses the queue that an epic's children start from.
+const NO_DISK_PAUSE: &str = "[watch]\ndisk_warn_gb = 0\ndisk_stop_gb = 0\n";
+
 /// The project the case's repository becomes.
 pub(super) const PROJECT: &str = "app";
 
@@ -245,7 +249,7 @@ fn start(setup: &Setup, case: &Case, name: &str, home: &Path) -> Result<Vec<i64>
     write(
         &home.join("config.toml"),
         &format!(
-            "[machine]\nhost = \"process\"\n\n[project.{PROJECT}]\nmain = \"{}\"\nallowed_repos = [\"eval/{PROJECT}\"]\n",
+            "[machine]\nhost = \"process\"\n\n{NO_DISK_PAUSE}\n[project.{PROJECT}]\nmain = \"{}\"\nallowed_repos = [\"eval/{PROJECT}\"]\n",
             super::super::slashed(&main)
         ),
     )?;

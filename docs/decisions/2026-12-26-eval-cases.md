@@ -30,3 +30,5 @@ Item #905, the last child of the evaluation suite (#899) before the live tier. U
   once took over 4 s (`overlap`, run 3 of a repeat loop). Claude Code carries on after such an exit, so the fake does too;
   over an eval home a late `pre-tool-use` blocks the call instead (exit 2), so the fake asks again, three times in all.
   Any other hook failure still ends the run.
+- **The eval home's disk thresholds are 0.** The gate keeps `target/tmp` on a tmpfs with less free than `disk_stop_gb`, so
+  the tick paused the queue and `epic`, the one case whose tasks start from it, never began its children on Linux.
