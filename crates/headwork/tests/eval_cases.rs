@@ -57,6 +57,18 @@ fn every_case_folder_is_listed() {
     assert_eq!(folders, CASES.map(str::to_owned).into(), "evals/cases");
 }
 
+fn every_sheet_ends_by_marking_an_unlisted_ask() {
+    for case in CASES {
+        let sheet: toml::Table = toml::from_str(
+            &std::fs::read_to_string(cases().join(case).join("answers.toml")).unwrap(),
+        )
+        .unwrap();
+        let last = sheet["answer"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["question"].as_str(), Some(""), "{case}");
+        assert_eq!(last["unexpected"].as_bool(), Some(true), "{case}");
+    }
+}
+
 fn every_hidden_test_fails_on_its_seed() {
     for case in CASES {
         let folder = cases().join(case);
@@ -81,6 +93,35 @@ fn every_hidden_test_fails_on_its_seed() {
     }
 }
 
+/// What the eval home `home` records of a failed run: its items and its last events, so a failure on a CI runner says
+/// what held it up.
+fn story(checkout: &Path, home: &str) -> String {
+    let asked: [&[&str]; 2] = [
+        &["backlog", "list", "--json", "--status", "all"],
+        &["log", "--json", "--limit", "300"],
+    ];
+    asked
+        .iter()
+        .map(|args| {
+            let output = Command::new(env!("CARGO_BIN_EXE_headwork"))
+                .args(*args)
+                .current_dir(checkout)
+                .env_remove("HEADWORK_SESSION")
+                .env_remove("HEADWORK_ROLE")
+                .env("HEADWORK_HOME", home)
+                .output_logged()
+                .unwrap();
+            format!(
+                "headwork {}:\n{}{}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn passes(case: &str) {
     let dir = common::tempdir();
     common::new_repo(dir.path());
@@ -91,7 +132,13 @@ fn passes(case: &str) {
     std::fs::create_dir(dir.path().join("claude-config")).unwrap();
     let output = eval_common::eval_run(dir.path(), &["--cases", case, "--json"]);
     let (found, said) = eval_common::report(dir.path(), case, &output);
-    assert_eq!(found["runs"][0]["passed"], true, "{said}");
+    let home = found["runs"][0]["home"].as_str().unwrap();
+    assert_eq!(
+        found["runs"][0]["passed"],
+        true,
+        "{said}\n{}",
+        story(dir.path(), home)
+    );
     assert!(output.status.success(), "{said}");
 }
 
@@ -99,6 +146,10 @@ fn main() -> ExitCode {
     let runs = CASES.map(|case| (case, move || passes(case)));
     let mut tests: Vec<(&str, &(dyn Fn() + Sync))> = vec![
         ("every_case_folder_is_listed", &every_case_folder_is_listed),
+        (
+            "every_sheet_ends_by_marking_an_unlisted_ask",
+            &every_sheet_ends_by_marking_an_unlisted_ask,
+        ),
         (
             "every_hidden_test_fails_on_its_seed",
             &every_hidden_test_fails_on_its_seed,

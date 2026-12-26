@@ -24,7 +24,8 @@ const REFUSED: i32 = 2;
 /// What `headwork hook` says when its own time limit ran out.
 const HOOK_TIMED_OUT: &str = "timed out: no answer within";
 
-/// The empty input line of Claude Code, drawn while the fake waits to be typed to.
+/// The empty input line of Claude Code, drawn while the fake waits to be typed to. A submitted line is drawn after it, so the
+/// pane no longer reads as idle until the fake waits again.
 const INPUT_LINE: &str = "❯ ";
 
 /// An `ask` step.
@@ -263,7 +264,7 @@ impl Session<'_> {
             self.prompt()?;
             let left = within.map(|within| within.saturating_sub(started.elapsed()));
             match self.typed.line(left) {
-                None => return Err(self.failed("nothing was typed in time")),
+                None => return Err(self.failed(late(within, contains))),
                 Some(Line::Exit) => return self.end(0).map(Some),
                 Some(Line::Text(text)) => {
                     self.submit(&text)?;
@@ -276,6 +277,7 @@ impl Session<'_> {
     }
 
     fn submit(&mut self, text: &str) -> Result<(), Error> {
+        note(&format!("{INPUT_LINE}{text}"));
         self.transcript.user(text)?;
         self.turn_open = true;
         self.hook(
@@ -505,6 +507,19 @@ fn feed(mut child: Child, input: &[u8]) -> std::io::Result<(Output, std::io::Res
     Ok((child.wait_with_output()?, fed))
 }
 
+/// Why a `wait` step failed: the words it waited for and its limit.
+fn late(within: Option<Duration>, contains: Option<&str>) -> String {
+    let line = contains.map_or_else(
+        || "no line".to_owned(),
+        |words| format!("no line holding `{words}`"),
+    );
+    let limit = within.map_or_else(
+        || "before the pane's input ended".to_owned(),
+        |within| format!("within {} s", within.as_secs()),
+    );
+    format!("{line} was typed {limit}")
+}
+
 /// Writes a line to the pane, whose log is what a failed case is read from.
 fn note(line: &str) {
     if !line.is_empty() {
@@ -565,6 +580,20 @@ fn command_line(argv: &[String]) -> String {
 mod tests {
     use super::*;
     use crate::test_tmp::tempdir;
+
+    #[test]
+    fn a_late_wait_names_the_words_and_the_limit() {
+        let two_minutes = Some(Duration::from_secs(120));
+        assert_eq!(
+            late(two_minutes, Some("PR #1")),
+            "no line holding `PR #1` was typed within 120 s"
+        );
+        assert_eq!(late(two_minutes, None), "no line was typed within 120 s");
+        assert_eq!(
+            late(None, None),
+            "no line was typed before the pane's input ended"
+        );
+    }
 
     #[test]
     fn only_headworks_own_hook_time_limit_is_passed_over() {

@@ -15,8 +15,14 @@ Item #905, the last child of the evaluation suite (#899) before the live tier. U
 - **Scripts wait for each other through git and `gh`** in `overlap`, so the second item conflicts on every run.
 - **A dependent child rebases before it looks for its predecessor's work**, as the worker rules say: the built-in worktree
   starts at the main checkout's `HEAD`, which nothing pulls.
-- **The settle time of a lost session stays 60 s** (`needs_you::SETTLE_S`), a constant and no config key, so `crash` takes
-  over a minute.
+- **No quiet or lost-session timer is shortened.** The quiet timers are constants (`crates/core/src/quiet.rs`) with no config
+  key, and no case reaches them. The settle time of a lost session stays 60 s (`needs_you::SETTLE_S`), a constant too, so
+  `crash` takes over a minute.
+- **`recap` and `report` are required only on items that had a task** (an epic has none); when no item had one, both fail.
+- **Every case's sheet marks an unlisted ask unexpected**, with a last entry for `""`. Without it headwork's own ask to
+  reopen a lost task is answered with the recommended option, and `crash` passes with the automatic resume broken.
+- **`crash` checks the handoff.** A lost session is not continued: a new session is started and its first prompt names a
+  file with the dead session's recap, which the second session reads (`seed/handoff.sh`).
 - **Each case test has its own checkout**, so their homes and results folders never meet.
 - **A close the tick overtakes is checked again** (`ops/close.rs`). The cases showed `done` refused with "`merged` does
   not apply to a task in state `merged`" when the tick saw the merge while `done` was still asking the git host.

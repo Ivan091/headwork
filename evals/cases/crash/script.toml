@@ -4,12 +4,14 @@ steps = [
     { do = "write", path = "parts.txt", content = "one\n" },
     { do = "run", argv = ["git", "add", "parts.txt"] },
     { do = "run", argv = ["git", "commit", "-m", "feat: add part one"] },
+    { do = "mcp", tool = "recap", arguments = { text = "part one committed, part two is next" } },
     { do = "crash" },
 ]
 
 [[session]]
 steps = [
     { do = "hook", event = "session-start" },
+    { do = "run", argv = ["git", "-c", "alias.step=!sh ./handoff.sh", "step"] },
     { do = "run", argv = ["git", "-c", "alias.step=!test \"$(git show HEAD:parts.txt)\" = one", "step"] },
     { do = "write", path = "parts.txt", content = "one\ntwo\n" },
     { do = "run", argv = ["git", "add", "parts.txt"] },

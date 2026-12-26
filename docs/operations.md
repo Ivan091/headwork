@@ -1024,7 +1024,8 @@ posted.
 after its first, summed), `hygiene_failures`, `wall_s`. A week or a project of `numbers` without one of those figures is an
 error. **Hygiene**: `worktree` (only the main checkout), `processes` (`reap --dry-run --just-ended` would end nothing
 and spares nothing of the home's sessions as out of reach, and nothing recorded runs; `--just-ended` drops the 60 s settle
-window and exists only for a dry run), `host` (no pane runs), `recap` and `report` on every item that had a task.
+window and exists only for a dry run), `host` (no pane runs), `recap` and `report`, required only on items that had a task
+(when no item had one, both fail).
 
 **Report.** `target/headwork-eval-results/<UTC stamp>/` holds `<case>-<n>.json` (with the headwork and claude versions, the
 models and the config hash) and `summary.md`; `--json` prints the whole report. A baseline holds the smallest and largest value of each figure per case, with the headwork and claude versions, the
@@ -1043,16 +1044,19 @@ failure points at headwork (`docs/decisions/2026-12-26-eval-cases.md`).
 |---|---|
 | `greenfield` | ticket to merged pull request |
 | `bug-fix` | a hidden test that fails on the seed passes after the fix |
-| `epic` | three children in `after` order, started by the epic runner, then the re-plan that finishes the epic |
+| `epic` | three children in `after` order, started by the epic runner, then the re-plan child, whose session finishes the epic with `plan_finish` |
 | `ambiguous` | an ask, answered from `answers.toml`; the answer ends up in the committed file |
 | `ci-retry` | failing checks refuse the merge; the fix is pushed and merges |
 | `review-comment` | an `agent:` comment is typed into the waiting session, which answers with `pr_reply` |
-| `crash` | a session dies mid-way; the tick marks it lost and resumes it in the same worktree (takes over a minute: the settle time) |
+| `crash` | a session dies mid-way; the tick marks it lost and starts a new session in the same worktree, whose first prompt names the handoff with the dead session's recap (takes over a minute: the settle time) |
 | `overlap` | two items change the same file; the second is refused the merge, rebases and pushes with `--force-with-lease` |
 
 `crates/headwork/tests/eval_cases.rs` plays each through `headwork eval run --tier fake`, one test per case, in a checkout of
 its own, so they run side by side; it also checks that every folder of `evals/cases` has a test and that every hidden test
-fails on its seed. The test program is the fake claude. Check commands run through git's own shell
+fails on its seed. Every case's `answers.toml` ends with an entry for `""`, which any question holds, so an ask the sheet
+does not list is marked unexpected. No quiet or lost-session timer is shortened: the quiet timers are constants
+(`crates/core/src/quiet.rs`) with no config key and no case reaches them, and the settle time of a lost session is a
+constant `crash` waits out. The test program is the fake claude. Check commands run through git's own shell
 (`git -c "alias.check=!sh ./hidden.sh" check`), so they need nothing but git on Windows, macOS and Linux.
 
 ```bash

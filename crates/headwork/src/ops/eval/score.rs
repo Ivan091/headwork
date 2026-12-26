@@ -47,17 +47,7 @@ pub(super) fn score(
         restarts,
         failed_steps,
     } = sessions(headwork, &ended.items)?;
-    let mut marks = ended.marks;
-    marks.extend(failed_steps.iter().map(|task| {
-        format!("a scripted step of task {task} failed: see the home's host/process/logs")
-    }));
-    if let Some(wanted) = case.spec.restarts
-        && wanted != restarts
-    {
-        marks.push(format!(
-            "{restarts} sessions restarted, the case expects {wanted}"
-        ));
-    }
+    let marks = marked(ended.marks, &failed_steps, restarts, case.spec.restarts);
     let hygiene = hygiene(headwork, home, &ended.items)?;
     let failures = hygiene.iter().filter(|check| !check.ok).count();
     let mut figures = Figures::new();
@@ -102,6 +92,27 @@ pub(super) fn score(
     };
     result.settle_passed();
     Ok(result)
+}
+
+/// The run's marks: the scripted user's, then one for each task with a failed step and one when the restarts are not the
+/// number the case wants.
+fn marked(
+    mut marks: Vec<String>,
+    failed_steps: &[String],
+    restarts: usize,
+    wanted: Option<usize>,
+) -> Vec<String> {
+    marks.extend(failed_steps.iter().map(|task| {
+        format!("a scripted step of task {task} failed: see the home's host/process/logs")
+    }));
+    if let Some(wanted) = wanted
+        && wanted != restarts
+    {
+        marks.push(format!(
+            "{restarts} sessions restarted, the case expects {wanted}"
+        ));
+    }
+    marks
 }
 
 fn count(n: usize) -> f64 {
@@ -423,7 +434,25 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_step_and_an_unwanted_number_of_restarts_are_marked() {
+        let user = || vec!["unexpected ask".to_owned()];
+        for wanted in [None, Some(1)] {
+            assert_eq!(marked(user(), &[], 1, wanted), user(), "{wanted:?}");
+        }
+        let failed = marked(user(), &["app-a".to_owned()], 0, None);
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        assert!(failed[1].contains("task app-a failed"), "{failed:?}");
+        for restarts in [0, 2] {
+            assert_eq!(
+                marked(Vec::new(), &[], restarts, Some(1)),
+                [format!("{restarts} sessions restarted, the case expects 1")]
+            );
+        }
+    }
+
+    #[test]
     fn only_an_exit_with_the_fakes_code_is_a_failed_step() {
+        assert_eq!(FAILED_STEP, i64::from(headwork_eval::FAILED), "the fake's");
         let exited = |code: i64| json!({ "type": "exited", "data": { "exit_code": code } });
         assert!(failed_step(&exited(FAILED_STEP)), "a failed step");
         assert!(!failed_step(&exited(1)), "a crash the script asks for");
