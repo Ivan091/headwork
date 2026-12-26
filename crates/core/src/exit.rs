@@ -15,8 +15,9 @@ pub const EXIT_COMMAND: &str = "/exit";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ExitMode {
-    /// The session closing itself, once its own tool call has returned: a plain `/exit` first, which waits for a turn
-    /// still running to end instead of cutting it off.
+    /// The session closing itself: a plain `/exit` first, which cuts off no turn still running. The MCP `done` asks
+    /// during its own call, where Claude acts on `/exit` at once; the detached closer of `headwork close` asks after its
+    /// command is gone.
     Own,
     /// Anyone else: the session may be mid-turn or in an open dialog, so every `/exit` comes after Escape and a
     /// cleared line.

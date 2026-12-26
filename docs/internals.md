@@ -17,7 +17,8 @@ list (`docs/decisions/2026-11-27-exit-every-end-path.md`): the steps are `core/s
 outside (`close`, the tick's spawn timeout, merged grace and leftover processes, park's workers, resume's restored panes,
 a `finish` that meets a live `claude`): Escape, Ctrl+U and `/exit` twice, then Ctrl+C twice (an open `AskUserQuestion`
 dialog would take a bare Enter as an answer, and a running turn would hold `/exit` back). The session's own (`done`
-after its answer is out, the detached closer): a plain `/exit` first, then the
+during its call, before the answer is written, since Claude acts on `/exit` during an MCP call at once; the detached
+closer, after its command is gone): a plain `/exit` first, then the
 same. A self-close through `headwork close <own name>` runs inside its own Bash call, so it only moves the task to
 closing and starts a detached `headwork self-exit --task <id> --session <id> --after <its pid>` (hidden; every build
 keeps accepting it) that waits for the command to be gone, climbs the ladder and ends `claude` only if it stays; the

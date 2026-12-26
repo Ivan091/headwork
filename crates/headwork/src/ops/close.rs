@@ -82,7 +82,8 @@ pub enum OwnExit {
     /// The `headwork close` command runs inside the session's own tool call, and `/exit` waits behind that call: a
     /// detached closer climbs the ladder once the command is gone.
     Detached,
-    /// The caller's answer is already out, as the MCP `done`'s is: the ladder runs here.
+    /// The ladder runs here, in the caller's process. The MCP `done` asks during its own call, before its answer is
+    /// written; the detached closer asks after the `headwork close` command is gone.
     Here,
 }
 
