@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use headwork_adapters::gate::Claim;
@@ -13,11 +14,96 @@ use headwork_core::{Actor, JobMove, JobState, ParkCause};
 use headwork_store::{JobRow, LOST_NOTE_PREFIX, NewJob, Store, Task, TaskId};
 use serde::Serialize;
 
-use super::Env;
+use super::{Env, job_hold};
 use crate::home::Home;
 
 /// What the lists, the resume summary and the recap say about a job its session stopped on purpose.
 pub const STOPPED_ON_PURPOSE: &str = "stopped on purpose, waiting for a start by hand";
+
+/// How the note of a job begins when a stop left processes of it running.
+const LEFT_RUNNING: &str = "still running after a stop: ";
+
+/// How long a stop waits for a job without a holder to be gone.
+const STOP_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a stop waits for a job's holder to leave: longer than it takes the holder to name what would not end.
+const HOLDER_WAIT: Duration = job_hold::GIVE_UP_AFTER.saturating_add(Duration::from_secs(5));
+
+/// The job's recorded pid while it still names the job's process.
+fn live_root(job: &JobRow) -> Option<u32> {
+    job.pid
+        .filter(|_| liveness(job).is_some_and(|now| now.is_alive()))
+}
+
+fn gone_within(wait: Duration, mut left: impl FnMut() -> bool) -> bool {
+    let until = Instant::now() + wait;
+    while left() {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// Ends every process of a job and waits until they are gone; returns the ones that would not go.
+///
+/// A job with a holder is asked to stop through it, which ends what no parent link reaches. Any other job ends as the
+/// tree of its recorded pid.
+fn end_all(job: &JobRow) -> Result<Option<String>> {
+    let Some(root) = live_root(job) else {
+        return Ok(None);
+    };
+    let log = Path::new(&job.log_path);
+    if job_hold::holder_pid(log) == Some(root) {
+        let request = job_hold::file(log, "stop");
+        std::fs::write(&request, "").with_context(|| format!("writing {}", request.display()))?;
+        if gone_within(HOLDER_WAIT, || live_root(job).is_some()) {
+            return Ok(None);
+        }
+        let named = std::fs::read_to_string(job_hold::file(log, "left")).unwrap_or_default();
+        return Ok(Some(if named.is_empty() {
+            job_hold::names(&[root])
+        } else {
+            named
+        }));
+    }
+    let tree = proc::tree_of(root);
+    proc::kill_tree(root)?;
+    let alive = || {
+        tree.iter()
+            .filter(|(pid, identity)| proc::liveness(*pid, Some(identity), &[]).is_alive())
+            .map(|(pid, identity)| format!("{} {pid}", identity.image))
+            .collect::<Vec<_>>()
+    };
+    gone_within(STOP_WAIT, || !alive().is_empty());
+    let left = alive();
+    Ok((!left.is_empty()).then(|| left.join(", ")))
+}
+
+/// Why `job` must not start: a process of an earlier run of it, or of a job with the same label and command line in
+/// the same folder, still runs.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn blocker(store: &Store, job: &JobRow) -> Result<Option<String>> {
+    let living: Vec<String> = store
+        .open_jobs(None)?
+        .into_iter()
+        .filter(|other| {
+            (&other.label, &other.argv, &other.cwd) == (&job.label, &job.argv, &job.cwd)
+        })
+        .filter_map(|other| Some(format!("job {}: process {}", other.id, live_root(&other)?)))
+        .collect();
+    Ok((!living.is_empty()).then(|| {
+        format!(
+            "job `{}` was not started, its earlier processes still run ({}); start it by its id once they are gone",
+            job.label,
+            living.join("; ")
+        )
+    }))
+}
 
 /// What a session says about a job it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,7 +355,7 @@ pub fn start(
             ..job.clone()
         },
     )?;
-    match restart(store, &row, &env.shell(), env.actor) {
+    match restart(store, &row, &env.shell(), env.exe, env.actor) {
         Ok(_) => store
             .job(row.id)?
             .with_context(|| format!("job {} vanished after it started", row.id)),
@@ -407,6 +493,7 @@ fn settle_gone(store: &mut Store, job: &JobRow, actor: Actor) -> Result<bool> {
 pub fn restart_lost(
     store: &mut Store,
     shell: &Path,
+    exe: &Path,
     actor: Actor,
 ) -> Result<Vec<(JobRow, String)>> {
     let lost = store
@@ -421,7 +508,7 @@ pub fn restart_lost(
             })
         })
         .collect();
-    restart_parked(store, lost, shell, actor)
+    restart_parked(store, lost, shell, exe, actor)
 }
 
 /// How the outcome of a job that runs again begins.
@@ -432,19 +519,29 @@ pub(super) const STARTED_AGAIN: &str = "started again";
 /// Returns each with what happened. A job that cannot
 /// start is recorded `failed`; a failure to record that is part of its outcome, so the other jobs are still reported.
 ///
+/// A job whose earlier processes still run (see [`blocker`]) stays `parked` for the next resume, no longer as lost,
+/// so the tick says it once.
+///
 /// # Errors
 ///
-/// Never fails today: a store error while recording a failed start is part of that job's outcome.
+/// Fails when the store fails; a failure to record a failed start is part of that job's outcome.
 pub fn restart_parked(
     store: &mut Store,
     mut jobs: Vec<JobRow>,
     shell: &Path,
+    exe: &Path,
     actor: Actor,
 ) -> Result<Vec<(JobRow, String)>> {
     jobs.sort_by_key(|job| (job.park_policy != ParkPolicy::Checkpoint, job.id));
     let mut out = Vec::new();
     for job in jobs {
-        let outcome = match restart(store, &job, shell, actor) {
+        if let Some(reason) = blocker(store, &job)? {
+            let held = JobMove::Parked(ParkCause::Park);
+            store.set_job_state(job.id, held, Some(&reason), actor)?;
+            out.push((job, reason));
+            continue;
+        }
+        let outcome = match restart(store, &job, shell, exe, actor) {
             Ok(pid) => format!("{STARTED_AGAIN} as process {pid}"),
             Err(error) => {
                 let mut text = format!("could not start again: {error:#}");
@@ -486,41 +583,42 @@ pub fn note_survivors(store: &mut Store, actor: Actor) -> Result<()> {
     Ok(())
 }
 
-/// Ends a job's process tree when the pid still names the job's process, and never a program that took its pid over.
+/// Ends every process of a job, and never a program that took its pid over.
 ///
-/// Returns why the process was left alone when it was: it had ended, or another program holds the pid.
+/// Returns what the job's note should say beyond the stop: that it had ended, another program holds the pid, or which
+/// processes would not go.
 ///
 /// # Errors
 ///
-/// Fails when the process cannot be ended.
+/// Fails when the processes cannot be ended.
 pub fn end_process(job: &JobRow) -> Result<Option<String>> {
-    let (Some(pid), Some(now)) = (job.pid, liveness(job)) else {
-        return Ok(None);
-    };
-    if now.is_alive() {
-        proc::kill_tree(pid)?;
-        Ok(None)
-    } else {
-        Ok(now.ended_note(pid))
-    }
+    let ended = job
+        .pid
+        .zip(liveness(job))
+        .and_then(|(pid, now)| now.ended_note(pid));
+    Ok(end_all(job)?
+        .map(|left| format!("{LEFT_RUNNING}{left}"))
+        .or(ended))
 }
 
-/// Ends a running job's process tree and records it as `parked` for `cause` (when it may restart) or `done`.
+/// Ends every process of a running job and, once all are gone, records it as `parked` for `cause` (when it may
+/// restart) or `done`.
 ///
-/// A job already `parked` has no process: only its cause and note change, so a stop by its session holds a job a park
-/// parked. A job whose pid another program took over is recorded `done` and nothing is signalled: its own process ended
-/// unseen, so there is nothing to park or restart.
+/// Returns the processes that would not go, as words for the user; the job then stays `running` with them in its
+/// note. A job already `parked` has no process: only its cause and note change, so a stop by its session holds a job
+/// a park parked. A job whose pid another program took over is recorded `done` and nothing is signalled: its own
+/// process ended unseen, so there is nothing to park or restart.
 ///
 /// # Errors
 ///
-/// Fails when the job is already over (`done` or `failed`), the process cannot be ended or the store fails.
+/// Fails when the job is already over (`done` or `failed`), a process cannot be ended or the store fails.
 pub fn stop(
     store: &mut Store,
     job: &JobRow,
     cause: ParkCause,
     note: &str,
     actor: Actor,
-) -> Result<()> {
+) -> Result<Option<String>> {
     ensure!(
         !matches!(job.state, JobState::Done | JobState::Failed),
         "job {} (`{}`) is already over ({})",
@@ -534,12 +632,16 @@ pub fn stop(
         match now {
             Liveness::Alive => {
                 store.set_job_state(job.id, JobMove::Stopping, None, actor)?;
-                proc::kill_tree(pid)?;
+                if let Some(left) = end_all(job)? {
+                    let left = format!("{LEFT_RUNNING}{left}");
+                    store.set_job_state(job.id, JobMove::Running, Some(&left), actor)?;
+                    return Ok(Some(left));
+                }
             }
             Liveness::Reused { .. } => {
                 let ended = now.ended_note(pid).unwrap_or_default();
                 store.set_job_state(job.id, JobMove::Done, Some(&ended), actor)?;
-                return Ok(());
+                return Ok(None);
             }
             Liveness::Gone => {}
         }
@@ -550,7 +652,7 @@ pub fn stop(
         JobMove::Done
     };
     store.set_job_state(job.id, to, Some(note), actor)?;
-    Ok(())
+    Ok(None)
 }
 
 /// Starts a parked job again by its id, whatever parked it, with its stored command line, folder, log and gate.
@@ -569,7 +671,7 @@ pub fn start_parked(store: &mut Store, env: &Env<'_>, id: i64) -> Result<JobRow>
         job.label,
         job.state
     );
-    restart(store, &job, &env.shell(), env.actor)?;
+    restart(store, &job, &env.shell(), env.exe, env.actor)?;
     store
         .job(id)?
         .with_context(|| format!("job {id} vanished after it started"))
@@ -630,9 +732,34 @@ pub fn program_for(program: &str, shell: &Path) -> PathBuf {
 /// The process that runs a job: the program itself, or `headwork gate run <class> -- <program>` for a gated job.
 ///
 /// Either way the job does not see `MSYS2_ARG_CONV_EXCL`, which a pane of an older Zellij server may carry.
-fn job_command(job: &JobRow, program: &str, args: &[String], shell: &Path) -> Command {
-    let mut command = job_process(job, program, args, shell);
+fn job_command(
+    job: &JobRow,
+    program: &str,
+    args: &[String],
+    shell: &Path,
+    holder: Option<&Path>,
+) -> Command {
+    let mut command = holder.map_or_else(
+        || job_process(job, program, args, shell),
+        |exe| held_process(job, program, args, shell, exe),
+    );
     command.env_remove(headwork_adapters::host::zellij::MSYS2_ARG_CONV_VAR);
+    command
+}
+
+/// `headwork job hold`, which runs the job as [`job_process`] would and holds everything it starts.
+fn held_process(job: &JobRow, program: &str, args: &[String], shell: &Path, exe: &Path) -> Command {
+    let mut command = Command::new(exe);
+    command.args(["job", "hold", "--log", &job.log_path]);
+    if let Some(class) = job.gate {
+        command.args(["--gate", class.as_str(), "--", program]);
+        if let Some(task) = job.task_id {
+            command.env(headwork_adapters::runtime::ENV_TASK, task.0.to_string());
+        }
+    } else {
+        command.arg("--").arg(program_for(program, shell));
+    }
+    command.args(args);
     command
 }
 
@@ -656,8 +783,17 @@ fn job_process(job: &JobRow, program: &str, args: &[String], shell: &Path) -> Co
 ///
 /// # Errors
 ///
-/// Fails when the folder is gone, the log cannot be opened, or the program does not start.
-pub fn restart(store: &mut Store, job: &JobRow, shell: &Path, actor: Actor) -> Result<u32> {
+/// Fails when the folder is gone, an earlier process of the job still runs (see [`blocker`]), the log cannot be
+/// opened, or the program does not start.
+///
+/// On Windows the job runs under `exe job hold` when `exe` is a file.
+pub fn restart(
+    store: &mut Store,
+    job: &JobRow,
+    shell: &Path,
+    exe: &Path,
+    actor: Actor,
+) -> Result<u32> {
     let Some((program, args)) = job.argv.split_first() else {
         bail!("job `{}` has no command line", job.label);
     };
@@ -667,12 +803,16 @@ pub fn restart(store: &mut Store, job: &JobRow, shell: &Path, actor: Actor) -> R
         job.cwd,
         job.label
     );
+    if let Some(reason) = blocker(store, job)? {
+        bail!(reason);
+    }
     rotate_log(Path::new(&job.log_path), LOG_LIMIT_BYTES, LOG_KEEP);
     let log = open_log(&job.log_path)?;
     let err = log
         .try_clone()
         .with_context(|| format!("opening {}", job.log_path))?;
-    let mut command = job_command(job, program, args, shell);
+    let holder = (cfg!(windows) && exe.is_file()).then_some(exe);
+    let mut command = job_command(job, program, args, shell, holder);
     command.current_dir(&job.cwd).stdin(Stdio::null());
     let (pid, _) = proc::spawn_detached_to(&mut command, log.into(), err.into())?;
     let identity = proc::identify(pid);
@@ -726,7 +866,7 @@ mod tests {
     fn a_gated_job_runs_through_headwork_gate_run_and_an_ungated_one_directly() {
         let shell = Path::new("bash");
         let args = ["test".to_owned()];
-        let gated = job_command(&row(Some(GateClass::Gpu)), "cargo", &args, shell);
+        let gated = job_command(&row(Some(GateClass::Gpu)), "cargo", &args, shell, None);
         assert_eq!(line(&gated), ["gate", "run", "gpu", "--", "cargo", "test"]);
         let task = gated
             .get_envs()
@@ -736,7 +876,7 @@ mod tests {
             task.map(|v| v.to_string_lossy().into_owned()),
             Some("7".to_owned())
         );
-        let plain = job_command(&row(None), "cargo", &args, shell);
+        let plain = job_command(&row(None), "cargo", &args, shell, None);
         assert_eq!(plain.get_program(), "cargo");
         assert_eq!(line(&plain), ["test"]);
     }
@@ -745,7 +885,7 @@ mod tests {
     fn a_job_does_not_see_the_msys2_switch() {
         let shell = Path::new("bash");
         for gate in [None, Some(GateClass::Gpu)] {
-            let command = job_command(&row(gate), "cargo", &[], shell);
+            let command = job_command(&row(gate), "cargo", &[], shell, None);
             let setting = command
                 .get_envs()
                 .find(|(key, _)| *key == "MSYS2_ARG_CONV_EXCL");

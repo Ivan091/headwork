@@ -43,6 +43,7 @@ pub mod install;
 pub mod installs;
 pub mod item_digest;
 pub mod items;
+pub mod job_hold;
 pub mod jobs;
 pub mod kanban;
 pub mod launch;

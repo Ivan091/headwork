@@ -545,7 +545,7 @@ fn restart_jobs(store: &mut Store, env: &Env<'_>) -> Result<(Vec<RestartedJob>, 
         .into_iter()
         .partition(|job| job.park_cause == Some(ParkCause::Stopped));
     let parked = parked.into_iter().filter(|job| job.restart).collect();
-    let restarted = jobs::restart_parked(store, parked, &env.shell(), env.actor)?
+    let restarted = jobs::restart_parked(store, parked, &env.shell(), env.exe, env.actor)?
         .into_iter()
         .map(|(job, outcome)| RestartedJob {
             label: job.label,

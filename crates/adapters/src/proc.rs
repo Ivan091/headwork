@@ -249,6 +249,40 @@ pub fn spawn_detached_to(
     Ok(started)
 }
 
+/// Whether `pid` may be a Zellij server, which no process kill ends.
+#[must_use]
+pub fn is_zellij_server(pid: u32) -> bool {
+    zellij_row(pid).is_some_and(|row| headwork_core::kill_plan::may_be_zellij_server(&row))
+}
+
+/// Records a process of a job of a test home as a program the test started, since Git Bash may have lost its link to
+/// the test; a job of any other home is left to the guard.
+pub(crate) fn record_job_process(jobs_dir: &Path, pid: u32) {
+    if crate::test_guard::tmp_root().is_some_and(|root| jobs_dir.starts_with(root)) {
+        crate::test_guard::record_spawn(pid);
+    }
+}
+
+/// `root` and its descendants with what tells each apart, by the parent links of Git Bash where Windows lost them.
+#[must_use]
+pub fn tree_of(root: u32) -> Vec<(u32, ProcessIdentity)> {
+    let table: Vec<Process> = snapshot()
+        .0
+        .into_iter()
+        .map(|process| Process {
+            pid: process.pid,
+            parent: process.parent,
+            image: process.image,
+            started: process.started,
+            argv: Vec::new(),
+        })
+        .collect();
+    headwork_core::kill_plan::descendants(&table, root)
+        .into_iter()
+        .filter_map(|process| Some((process.pid, identify(process.pid)?)))
+        .collect()
+}
+
 /// Ends the process `pid` and all its descendants.
 ///
 /// Returns `false` when no such process was running.
@@ -541,7 +575,7 @@ pub fn kill_one(pid: u32, expected: &ProcessIdentity) -> Result<bool, ProcError>
     if !headwork_core::process::judge(Some(expected), &[], identify(pid)).is_alive() {
         return Ok(false);
     }
-    if zellij_row(pid).is_some_and(|row| headwork_core::kill_plan::may_be_zellij_server(&row)) {
+    if is_zellij_server(pid) {
         crate::host_close_log::spared_server(Location::caller(), pid, pid);
         return Err(ProcError::ZellijServer { pid });
     }

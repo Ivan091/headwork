@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use headwork::home::Home;
 use headwork::ops::Env;
-use headwork::ops::jobs::{Registration, register};
+use headwork::ops::jobs::{Registration, register, start, stop};
 use headwork::ops::launch::{StartMode, claude_command, first_prompt};
 use headwork::ops::park::{ParkOptions, RecapSource, park};
 use headwork::ops::recap::mechanical;
@@ -30,7 +30,9 @@ use headwork_core::{
     Actor, AskKind, Config, JobMove, JobState, MachineMode, Model, ParkCause, PermissionMode,
     ProjectName, RecapKind, Slug, TaskRequest, TaskShape, TaskState, Trigger,
 };
-use headwork_store::{EVENT_TOOL, EventFilter, NewAsk, NewRecap, NewTask, PrSeen, Store, Task};
+use headwork_store::{
+    EVENT_TOOL, EventFilter, JobRow, NewAsk, NewRecap, NewTask, PrSeen, Store, Task,
+};
 
 const EXE: &str = "S:/bin/headwork.exe";
 const SLEEPER_ROLE: &str = "HEADWORK_PARK_ROLE";
@@ -3575,7 +3577,7 @@ fn a_lost_epic_child_keeps_the_keep_set_on_its_live_task() {
 
 fn stop_job(w: &mut World, id: i64, cause: ParkCause) {
     let row = w.store.job(id).unwrap().unwrap();
-    headwork::ops::jobs::stop(
+    stop(
         &mut w.store,
         &row,
         cause,
@@ -3613,6 +3615,9 @@ fn a_resume_leaves_a_job_stopped_on_purpose_and_starts_one_a_park_or_a_loss_park
     let held = rerun_job(&mut w, &sand, &session, "held");
     let parked = rerun_job(&mut w, &sand, &session, "parked");
     let lost = rerun_job(&mut w, &sand, &session, "lost");
+    let mut lost_process = w.children.pop().unwrap();
+    lost_process.kill().unwrap();
+    lost_process.wait().unwrap();
     stop_job(&mut w, held, ParkCause::Stopped);
     w.store
         .set_job_state(
@@ -4130,4 +4135,145 @@ fn a_queue_start_without_a_recap_passes_no_fresh_and_a_resume_names_the_newest_s
         )),
         "{resumed}"
     );
+}
+
+/// A script that runs itself again and leaves a grandchild no parent link reaches, writing a heartbeat.
+#[cfg(windows)]
+const SCRIPT: &str = r#"#!/usr/bin/env bash
+if [ -z "${COPIED:-}" ]; then
+    COPIED=1 exec bash "$0" "$1"
+fi
+( bash -c 'for i in $(seq 600); do echo beat >> "$0"; sleep 0.2; done' "$1" & )
+sleep 120
+"#;
+
+#[cfg(windows)]
+const HEADWORK: &str = std::env!("CARGO_BIN_EXE_headwork");
+
+#[cfg(windows)]
+macro_rules! built {
+    ($w:expr) => {
+        Env {
+            exe: Path::new(HEADWORK),
+            ..env!($w)
+        }
+    };
+}
+
+/// A job that runs the script through `headwork gate run`, started by the built program.
+#[cfg(windows)]
+fn start_dummy(w: &mut World, task: &Task, session: &str) -> anyhow::Result<JobRow> {
+    let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
+    let script = w.dir.path().join("worker.sh");
+    std::fs::write(&script, SCRIPT).unwrap();
+    let line = format!(
+        "HEADWORK_HOME='{}' HEADWORK_GATE_OFF=1 '{}' gate run cpu -- bash '{}' '{}'",
+        slashed(w.home.root()),
+        slashed(Path::new(HEADWORK)),
+        slashed(&script),
+        slashed(&w.dir.path().join("beats.txt")),
+    );
+    let registration = Registration {
+        label: "dummy".to_owned(),
+        argv: vec!["bash".to_owned(), "-c".to_owned(), line],
+        cwd: Some(slashed(w.dir.path())),
+        pid: None,
+        park_policy: Some(ParkPolicy::Rerun),
+        checkpoint_path: None,
+        restart: Some(true),
+        gate: None,
+    };
+    start(&mut w.store, &built!(w), task, session, &registration)
+}
+
+#[cfg(windows)]
+fn beat_bytes(w: &World) -> u64 {
+    std::fs::metadata(w.dir.path().join("beats.txt")).map_or(0, |meta| meta.len())
+}
+
+#[cfg(windows)]
+fn beating(w: &World) -> bool {
+    let before = beat_bytes(w);
+    std::thread::sleep(Duration::from_millis(1500));
+    beat_bytes(w) > before
+}
+
+#[cfg(windows)]
+fn wait_for_beats(w: &World) {
+    let before = beat_bytes(w);
+    let limit = Instant::now() + Duration::from_secs(60);
+    while beat_bytes(w) <= before {
+        assert!(Instant::now() < limit, "the job's grandchild never wrote");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn park_ends_an_orphaned_grandchild_and_resume_runs_one_copy() {
+    let mut w = world();
+    let (task, session, _) = w.working("train");
+    let job = start_dummy(&mut w, &task, &session).unwrap();
+    wait_for_beats(&w);
+
+    let report = park(&mut w.store, &built!(w), quick(500)).unwrap();
+    assert!(
+        report.jobs.iter().all(|job| !job.left_running),
+        "{report:?}"
+    );
+    assert!(!beating(&w), "the park ended the grandchild");
+    assert_eq!(
+        w.store.job(job.id).unwrap().unwrap().state,
+        JobState::Parked
+    );
+
+    let options = ResumeOptions {
+        logon: false,
+        wait_for_host: Duration::ZERO,
+        claude_dir: claude_dir_with(&w, &[]),
+    };
+    resume(&mut w.store, &built!(w), &options).unwrap();
+    wait_for_beats(&w);
+    assert_eq!(
+        w.store.job(job.id).unwrap().unwrap().state,
+        JobState::Running
+    );
+
+    park(&mut w.store, &built!(w), quick(500)).unwrap();
+    assert!(!beating(&w), "nothing is left");
+}
+
+#[test]
+#[cfg(windows)]
+fn no_second_copy_starts_while_the_first_one_lives() {
+    let mut w = world();
+    let (task, session, _) = w.working("train");
+    let job = start_dummy(&mut w, &task, &session).unwrap();
+    wait_for_beats(&w);
+
+    let second = start_dummy(&mut w, &task, &session);
+    let pid = job.pid.unwrap();
+    let identity = headwork_adapters::proc::identify(pid).unwrap();
+    headwork_adapters::proc::kill_one(pid, &identity).unwrap();
+    assert!(dead(pid), "the job's own process is gone");
+    let orphaned = beating(&w);
+
+    let refused = second.unwrap_err().to_string();
+    assert!(refused.contains("still run"), "{refused}");
+    assert!(
+        !orphaned,
+        "everything the job started ends with its own process"
+    );
+
+    let again = start_dummy(&mut w, &task, &session).unwrap();
+    wait_for_beats(&w);
+    stop(
+        &mut w.store,
+        &again,
+        ParkCause::Stopped,
+        "test",
+        Actor::User,
+    )
+    .unwrap();
+    assert!(!beating(&w), "the stop ended the grandchild");
 }

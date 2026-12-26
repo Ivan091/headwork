@@ -1700,13 +1700,15 @@ impl<'a> Server<'a> {
 
     fn job_stop(&mut self, task: &Task, args: &Value) -> Result<String> {
         let job = self.own_job(task, args)?;
-        jobs::stop(
+        if let Some(left) = jobs::stop(
             self.store,
             &job,
             ParkCause::Stopped,
             "stopped by its session",
             self.env.actor,
-        )?;
+        )? {
+            bail!("job {} (`{}`) is not stopped: {left}", job.id, job.label);
+        }
         to_text(&self.store.job(job.id)?)
     }
 

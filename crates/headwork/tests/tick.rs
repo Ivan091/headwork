@@ -10765,7 +10765,13 @@ fn a_lost_job_of_an_interrupted_task_waits_for_the_task() {
         )
         .unwrap();
     let shell = headwork_adapters::shell::default_shell();
-    let started = headwork::ops::jobs::restart_lost(&mut w.store, &shell, Actor::Tick).unwrap();
+    let started = headwork::ops::jobs::restart_lost(
+        &mut w.store,
+        &shell,
+        Path::new("no-headwork"),
+        Actor::Tick,
+    )
+    .unwrap();
     assert!(started.is_empty(), "{started:?}");
     assert!(w.store.job(job).unwrap().unwrap().is_lost());
 }

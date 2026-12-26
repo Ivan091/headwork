@@ -423,6 +423,12 @@ start, so a job that keeps dying does not loop. The command line runs unchanged:
 the epoch computed when the job is registered). A stored `not_before` field is the proper
 fix and is not built (`docs/decisions/2026-12-20-host-loss-restarts-jobs.md`).
 
+A job counts as stopped only when every process it started is gone. A park stops each job through its holder
+(`headwork job hold` in the process list, the job's recorded pid) and waits for it. When something will not go, the park
+is not "safe to restart": its notification and report name the job and the processes. End those processes, then park
+again or `headwork resume`. While a job's process lives, neither a resume, the tick nor `job_start` starts a second copy
+of it; they say so once and leave it `parked` (`docs/internals.md`).
+
 The orchestrator is gone, so park and resume handle workers and jobs only. See `docs/history/decisions.md` (2026-11-14, the root
 parks and resumes; 2026-11-21, an orchestrator running outside headwork) and `docs/decisions/2026-11-27-park-closes-orchestrator.md`
 for how it once worked. A `headwork resume` started inside a pane it is about to close goes on as a detached process.

@@ -2147,7 +2147,13 @@ fn a_lost_job_starts_again_but_one_a_park_stopped_does_not() {
         "park-stopped waits"
     );
     let shell = headwork_adapters::shell::default_shell();
-    let started = headwork::ops::jobs::restart_lost(&mut w.store, &shell, Actor::Tick).unwrap();
+    let started = headwork::ops::jobs::restart_lost(
+        &mut w.store,
+        &shell,
+        Path::new("no-headwork"),
+        Actor::Tick,
+    )
+    .unwrap();
     let ids: Vec<i64> = started.iter().map(|(job, _)| job.id).collect();
     assert_eq!(ids, [lost], "only the lost one: {started:?}");
     let row = w.store.job(lost).unwrap().unwrap();
@@ -2247,7 +2253,13 @@ fn lost_jobs_start_checkpoint_first_and_one_that_cannot_start_fails_without_hidi
     machine_loss(&w);
     headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
     let shell = headwork_adapters::shell::default_shell();
-    let started = headwork::ops::jobs::restart_lost(&mut w.store, &shell, Actor::Tick).unwrap();
+    let started = headwork::ops::jobs::restart_lost(
+        &mut w.store,
+        &shell,
+        Path::new("no-headwork"),
+        Actor::Tick,
+    )
+    .unwrap();
     let ids: Vec<i64> = started.iter().map(|(job, _)| job.id).collect();
     assert_eq!(
         ids,
