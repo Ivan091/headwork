@@ -455,7 +455,15 @@ fn a_session_that_never_starts_gets_three_tries_then_the_task_fails_and_the_user
     overdue_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Failed, "never a fourth try");
     assert_eq!(count(&w, "launch-retry"), 2, "two retries");
-    assert_eq!(told(&w, "demo-sand could not be started"), 1, "asked once");
+    assert_eq!(
+        told(
+            &w,
+            "demo-sand could not be started. What should headwork do? 1 "
+        ),
+        1,
+        "asked once: {:?}",
+        w.host.calls()
+    );
 }
 
 /// Moves the events of `kind` of the task's newest session `seconds` into the past.
@@ -6401,7 +6409,7 @@ fn a_retry_of_a_working_task_is_refused_and_a_paused_one_says_why() {
     let env = env_as!(w, Actor::User);
     let refused = headwork::ops::resume_backlog::retry(&mut w.store, &env, ids[0]).unwrap_err();
     assert!(
-        format!("{refused:#}").contains("not blocked by a lost or partial task"),
+        format!("{refused:#}").contains("task demo-sand already works on it"),
         "{refused:#}"
     );
     assert_eq!(state(&w, &working_task), TaskState::Working, "left alone");
@@ -8313,6 +8321,25 @@ mod comment_sessions {
         assert!(current.is_live(), "the item has a live task again");
         let routed = w.store.task_pr_comments(TaskId(current.id), None).unwrap();
         assert_eq!(routed.len(), 2, "both comments follow the item's live task");
+    }
+
+    #[test]
+    fn a_follow_up_that_cannot_start_is_not_made_anew_on_every_pass() {
+        let mut w = world();
+        closed_with_merged_pr(&mut w);
+        w.config.projects.values_mut().for_each(|project| {
+            project.worktree_new =
+                headwork_core::config::WorktreeCommand::Command("exit 3".to_owned());
+        });
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "first")]);
+        let before = count(&w, "task-created");
+        for _ in 0..3 {
+            run_tick(&mut w);
+        }
+        assert_eq!(count(&w, "task-created"), before + 1, "one task");
+        assert_eq!(count(&w, "pr-comment-followup"), 1, "one item");
+        assert!(items(&w)[0].draft.status.block().is_some(), "blocked");
     }
 
     #[test]
