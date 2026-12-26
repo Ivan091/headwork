@@ -677,3 +677,114 @@ fn a_full_in_progress_column_holds_the_analyzers_and_analyzers_hold_no_place() {
         "the analyzers hold no In progress place"
     );
 }
+
+/// Starts a task for an item of its own, then makes `then` happen in the store the moment the runner claims an idea; `$TASK` and
+/// `$ITEM` in it are the task and the claimed item.
+fn on_claim(w: &mut World, then: &str) {
+    let other = w.idea("Another item");
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    headwork::ops::backlog::start_now(&mut w.store, &env, other).unwrap();
+    let task = w.store.backlog_item(other).unwrap().task.unwrap().id;
+    let then = then
+        .replace("$TASK", &task.to_string())
+        .replace("$ITEM", "json_extract(NEW.data, '$.item')");
+    w.sql(&format!(
+        "CREATE TRIGGER on_claim AFTER INSERT ON events WHEN NEW.type = 'analysis-claimed' BEGIN {then}; END;"
+    ));
+}
+
+#[test]
+fn an_idea_another_start_took_after_the_claim_is_left_alone() {
+    let mut w = world("");
+    on_claim(
+        &mut w,
+        "UPDATE backlog_items SET status = 'in_progress', task_id = $TASK WHERE id = $ITEM",
+    );
+    let id = w.idea("Raced idea");
+    w.pump();
+    assert_eq!(w.events("analysis-claimed").len(), 1, "it was claimed");
+    assert!(w.events("analysis-started").is_empty(), "not started");
+    assert!(w.events("analysis-start-failed").is_empty(), "no failure");
+    assert!(w.events("analysis-runner-error").is_empty(), "no error");
+    assert_eq!(w.status(id), BacklogStatus::InProgress, "as it was taken");
+}
+
+#[test]
+fn an_analyzer_that_took_the_slot_after_the_claim_sends_the_idea_back_without_an_error() {
+    let mut w = world("");
+    on_claim(
+        &mut w,
+        "INSERT INTO events (at, actor, type, data) VALUES (NEW.at, 'user', 'backlog-moved',
+             json_object('item', 0, 'kind', 'analyze', 'task', $TASK))",
+    );
+    let id = w.idea("Capped idea");
+    w.pump();
+    assert_eq!(w.events("analysis-claimed").len(), 1, "it was claimed");
+    assert_eq!(w.events("analysis-claim-released").len(), 1, "given back");
+    assert!(w.events("analysis-started").is_empty(), "not started");
+    assert!(w.events("analysis-start-failed").is_empty(), "no failure");
+    assert!(w.events("analysis-runner-error").is_empty(), "no error");
+    assert_eq!(w.status(id), BacklogStatus::Backlog, "still an idea");
+    assert_eq!(
+        w.store.analyzers_holding().unwrap(),
+        1,
+        "only the other analyzer holds a slot"
+    );
+}
+
+#[test]
+fn the_cap_holds_for_headwork_and_not_for_the_user() {
+    let mut w = world("");
+    let ideas = ["One", "Two", "Three"].map(|text| w.idea(text));
+    let mut analyze = |actor: Actor, id: i64| {
+        let env = Env {
+            home: &w.home,
+            config: &w.config,
+            host: &w.host,
+            exe: Path::new(EXE),
+            actor,
+        };
+        headwork::ops::backlog::analyze(&mut w.store, &env, &[id], (None, false))
+            .unwrap()
+            .remove(0)
+            .refused
+    };
+    assert_eq!(analyze(Actor::User, ideas[0]), None, "the first");
+    let refused = analyze(Actor::Tick, ideas[1]).unwrap();
+    assert!(refused.contains("max_analyzers 1"), "{refused}");
+    assert_eq!(analyze(Actor::User, ideas[2]), None, "the user's own");
+}
+
+#[test]
+fn an_analyzer_that_fails_at_launch_blocks_its_idea_and_holds_the_project_for_an_hour() {
+    let mut w = world("");
+    w.config.projects.values_mut().for_each(|project| {
+        project.worktree_new = headwork_core::config::WorktreeCommand::Command("exit 3".to_owned());
+    });
+    let first = w.idea("First idea");
+    let second = w.idea("Second idea");
+    for _ in 0..3 {
+        w.pump();
+    }
+    assert!(w.status(first).block().is_some(), "{:?}", w.status(first));
+    assert_eq!(w.status(second), BacklogStatus::Backlog, "not tried");
+    let errors = w.events("analysis-runner-error");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let error = errors[0]["error"].as_str().unwrap();
+    assert!(
+        error.contains(&format!("backlog analyze {first}")),
+        "{error}"
+    );
+    assert!(w.events("analysis-runner-ok").is_empty(), "still failing");
+    w.sql(
+        "UPDATE events SET at = '2000-01-01T00:00:00.000Z' WHERE type = 'analysis-start-failed';",
+    );
+    w.pump();
+    assert!(w.status(second).block().is_some(), "tried an hour later");
+}

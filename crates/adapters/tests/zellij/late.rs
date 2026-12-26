@@ -113,6 +113,16 @@ fn a_late_new_tab_uses_the_tab_that_came_up_and_makes_no_second() {
             assert!(id.as_str().ends_with("#4") && created, "{title}: {id}");
             assert_eq!(recorder.asked("action new-tab"), 1, "{title}");
             assert!(recorder.attached.borrow().is_empty(), "{title}");
+            let calls = recorder.calls.borrow();
+            let left = calls
+                .iter()
+                .position(|call| call.starts_with("[client left]"));
+            let found = calls.iter().rposition(|call| call.contains("list-tabs"));
+            assert_eq!(left.is_some(), hidden, "{calls:?}");
+            assert!(
+                left.is_none() || left > found,
+                "the client stays until the tab is there: {calls:?}"
+            );
         }
     }
 }
@@ -228,4 +238,47 @@ fn keys_and_a_host_that_may_not_wait_ask_once() {
     let hook = host(&recorder, labels.path()).with_late_wait(Duration::ZERO);
     assert!(hook.surfaces(&ws()).is_err(), "late");
     assert_eq!(recorder.asked("list-panes"), 1, "a hook asks once");
+}
+
+#[test]
+fn a_hidden_client_listed_after_a_late_answer_is_used() {
+    let labels = common::tempdir();
+    let recorder = Recorder::answering(&[BOTH, &tabs(&[(0, 0, "other")]), CLIENTS_HEADER])
+        .then_failing(LATE_CLIENTS)
+        .then_answering(CLIENTS_ONE)
+        .then_answering("4\n")
+        .then_answering(&tabs(&[(0, 0, "other"), (4, 1, "alpha")]));
+    let (id, created) = open_tab(&projects(&recorder, labels.path())).unwrap();
+    assert_eq!((id.as_str(), created), ("proj#4", true), "the new tab");
+}
+
+#[test]
+fn a_session_whose_tabs_are_answered_late_is_kept() {
+    let labels = common::tempdir();
+    let recorder = Recorder::default().always_failing("Timeout listing tabs");
+    projects(&recorder, labels.path())
+        .close_workspace(&WorkspaceId("unlisted".to_owned()))
+        .unwrap();
+    assert_eq!(recorder.asked("kill-session"), 0, "it may hold more tabs");
+    assert_eq!(recorder.asked("delete-session"), 0, "it may hold more tabs");
+}
+
+#[test]
+fn a_late_run_is_sent_once_whatever_words_its_program_gets() {
+    for word in ["--version", "list-panes", "list-sessions"] {
+        let labels = common::tempdir();
+        let recorder = Recorder::default()
+            .then_failing(LATE_RUN)
+            .always_answering("[]");
+        let argv = ["tool".to_owned(), word.to_owned()];
+        let answer = host(&recorder, labels.path()).spawn(
+            &ws(),
+            Path::new("C:/Code"),
+            word,
+            &argv,
+            &Target::Tab,
+        );
+        assert!(answer.is_err(), "{word}: no pane came up");
+        assert_eq!(recorder.asked("-s hw run "), 1, "{word}");
+    }
 }

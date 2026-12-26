@@ -1145,10 +1145,8 @@ fn check_caps(
     {
         return Err(refused(item.id, reason));
     }
-    if let Some(max) = request.analyzer_cap
-        && let Some(reason) = crate::analyses::cap_refusal(conn, item.id, max)?
-    {
-        return Err(refused(item.id, reason));
+    if let Some(max) = request.analyzer_cap {
+        crate::analyses::check_cap(conn, item.id, max)?;
     }
     Ok(())
 }

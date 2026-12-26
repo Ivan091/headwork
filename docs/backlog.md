@@ -973,7 +973,7 @@ item. There is no `partial` escape. The merged-grace case never holds in practic
 in Review, or blocks it `task_lost` for a re-analysis, as below. Without the plugin a session has no MCP tools, so no
 `analysis_finish`: the guard does not hold there, the analyzer closes with `headwork close` and its end puts the item in
 Review. Its rules, baked into the brief at the spawn, are already the analyzer's section: the spawn request carries
-`Explored::Analysis` (`ops::spawn::SpawnRequest::epic`), because the analyze move links the task only after the spawn.
+`Explored::Analysis` (`ops::spawn::SpawnRequest::epic`), recorded on the task in the transaction that creates and links it.
 
 #### Proposals at the grill
 
@@ -1047,7 +1047,7 @@ it as "its analyzer was lost; re-analyze it" (`NotRespawned::Reanalyze`).
 
 **Retry** (`ops::resume_backlog::retry`, `backlog retry`) is the user's respawn of
 an analyzed plain top-level item blocked `task_lost` or `partial`, or of an item `in_progress` with no live task (stranded): the resume's own respawn (brief from the stored plan,
-"Before the restart" handoff, undo of a half-spawned task, `count_respawn`), without the resume's respawn cap or its rule
+"Before the restart" handoff, `count_respawn`), without the resume's respawn cap or its rule
 for a dropped task (the user's retry overrides a drop), counted all the same. Who may be retried is the pure guard
 `core::backlog::retry_refusal`: it refuses an item neither blocked by a lost or partial task nor stranded, a blocked epic's child (its runner
 respawns it), an epic, an item whose lost task was its analyzer (re-analyze it) and an item never analyzed whose lost task's brief file is gone. A stranded item may be an epic's child: its runner never picks an item in progress up again, so the retry respawns it. A stranded item is refused while a live task holds its runner name, or for ten minutes after a runner claimed it, so it never gets a second task. An item never analyzed (a task spawned straight from a brief with `spawn --backlog`) is retried from that brief: with no stored plan, `item_plan` reads the lost task's `brief_path`. Start is `ops::backlog::start_or_approve`: the unblock above for an analysis under review, else
@@ -1234,10 +1234,12 @@ still an idea, that no fresh claim holds it, and that fewer than `max_analyzers`
 `analysis-claimed` (`item`). The claim holds its slot until the analyzer's `analyze` move links it, or for 10 minutes
 (`ANALYSIS_CLAIM_HOLD_S`) when none does, so two pumps at once never start more than the cap. The start checks the cap again in the
 transaction that links the analyzer (`BacklogMove::analyzer_cap`), so an analysis the user starts after the claim counts too; a start that
-lost its slot or its item that way is left without an error. A start that fails after
+lost its slot that way gives its claim back (`analysis-claim-released`), and one that lost its item is left, both without an error. A start that fails after
 its claim logs `analysis-start-failed` (`item`, `error`): that frees the slot at once, the idea waits an hour
 (`ANALYSIS_RETRY_AFTER_S`) before it is tried again, and the pass goes on with the next idea, so one idea that cannot
-start never holds up the others. The guard lets headwork make the `analyze` move only from `backlog` and only for an
+start never holds up the others. An analyzer whose folder cannot be made is different, since its task exists and is `failed`: the
+idea is blocked `task_lost` and waits for the user (`backlog analyze`), and the runner starts no other idea of that project for an hour, so a broken
+worktree command does not block them all. The guard lets headwork make the `analyze` move only from `backlog` and only for an
 item never analyzed (section 15, Guard rows), so the once-only rule holds in core as well as in the store's query. The runner always acts as headwork (`Actor::Tick`), whoever ran the pump.
 
 Events:

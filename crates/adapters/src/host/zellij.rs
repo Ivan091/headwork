@@ -287,6 +287,16 @@ pub const EVENT_SESSION_CLOSED: &str = "host-session-closed";
 pub struct Client {
     child: Option<std::process::Child>,
     _pty: Option<PtyClient>,
+    on_end: Option<OnEnd>,
+}
+
+/// What a [`Client::watched`] runs when it ends.
+struct OnEnd(Box<dyn FnOnce()>);
+
+impl std::fmt::Debug for OnEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OnEnd")
+    }
 }
 
 impl Client {
@@ -296,6 +306,17 @@ impl Client {
         Self {
             child: None,
             _pty: None,
+            on_end: None,
+        }
+    }
+
+    /// A client with no process of its own that runs `on_end` when it ends, for a runner that records when that is.
+    #[must_use]
+    pub fn watched(on_end: impl FnOnce() + 'static) -> Self {
+        Self {
+            child: None,
+            _pty: None,
+            on_end: Some(OnEnd(Box::new(on_end))),
         }
     }
 }
@@ -305,6 +326,9 @@ impl Drop for Client {
         if let Some(child) = &mut self.child {
             drop(child.kill());
             drop(child.wait());
+        }
+        if let Some(OnEnd(on_end)) = self.on_end.take() {
+            on_end();
         }
     }
 }
@@ -923,6 +947,7 @@ impl Runner for Cli {
         Ok(Client {
             child: Some(child),
             _pty: None,
+            on_end: None,
         })
     }
 
@@ -931,6 +956,7 @@ impl Runner for Cli {
         Ok(Client {
             child: None,
             _pty: Some(self.pty_client(session)?),
+            on_end: None,
         })
     }
 
@@ -973,6 +999,7 @@ impl Runner for Cli {
         Ok(Client {
             child: Some(child),
             _pty: None,
+            on_end: None,
         })
     }
 
@@ -995,6 +1022,7 @@ impl Runner for Cli {
         Ok(Client {
             child: None,
             _pty: Some(self.pty_running(&args, Some(cwd))?),
+            on_end: None,
         })
     }
 
@@ -1817,9 +1845,20 @@ struct PassSnapshot {
     unread: std::collections::HashMap<String, Unread>,
 }
 
-/// Whether a Zellij command only asks, so it may be sent again after a late answer.
+/// Whether a Zellij command only asks, so it may be sent again after a late answer. Told by the command word alone: a program
+/// that `run` starts, or a tab's title, may hold any other word.
 fn only_asks(args: &[&str]) -> bool {
-    reads_only(args) && !args.contains(&"send-keys")
+    matches!(
+        args,
+        ["--version" | "list-sessions", ..]
+            | [
+                "-s",
+                _,
+                "action",
+                "list-panes" | "list-tabs" | "list-clients" | "dump-screen",
+                ..
+            ]
+    )
 }
 
 /// Whether a Zellij command always prints JSON, so that no output is no answer.

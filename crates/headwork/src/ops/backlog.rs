@@ -1530,7 +1530,12 @@ pub fn analyze(
     Ok(results)
 }
 
-fn analyze_one(
+/// [`analyze`] of one item.
+///
+/// # Errors
+///
+/// Why no analyzer was started.
+pub(crate) fn analyze_one(
     store: &mut Store,
     env: &Env<'_>,
     id: i64,
@@ -1871,6 +1876,7 @@ pub struct FailedAtLaunch {
     pub pumped: Vec<Pumped>,
     name: String,
     item: i64,
+    via: MoveVia,
     why: String,
 }
 
@@ -1879,9 +1885,14 @@ impl std::fmt::Display for FailedAtLaunch {
         let Self {
             name, item, why, ..
         } = self;
+        let again = if self.via == MoveVia::Analyze {
+            "analyze"
+        } else {
+            "retry"
+        };
         write!(
             f,
-            "task {name} failed at launch: {why}; #{item} is blocked until it is started again (`backlog retry {item}`)"
+            "task {name} failed at launch: {why}; #{item} is blocked until it is started again (`backlog {again} {item}`)"
         )
     }
 }
@@ -1930,6 +1941,7 @@ pub(crate) fn spawn_started(
     id: i64,
     start: BacklogMove<'_>,
 ) -> Result<LinkedSpawn> {
+    let via = start.via;
     let (task, pumped) = spawn_on_item(store, env, request, id, start)?;
     if task.state == TaskState::Failed {
         let name = task.name.to_string();
@@ -1943,6 +1955,7 @@ pub(crate) fn spawn_started(
             pumped,
             name,
             item: id,
+            via,
             why,
         }
         .into());

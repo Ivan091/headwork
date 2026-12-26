@@ -192,7 +192,12 @@ fn candidate(
             }
         }
         Err(_) if has_live_task(store, item.id)? => {}
-        Err(error) => fail(store, env, item.id, &error, failed),
+        Err(error) => {
+            if let Some(failed) = error.downcast_ref::<FailedAtLaunch>() {
+                out.extend(failed.pumped.iter().cloned());
+            }
+            fail(store, env, item.id, &error, failed);
+        }
     }
     Ok(true)
 }

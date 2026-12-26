@@ -718,6 +718,7 @@ const fn store_status(error: &StoreError) -> u16 {
         | StoreError::UnknownTask(_)
         | StoreError::UnknownBacklogItem(_)
         | StoreError::BacklogRefused { .. }
+        | StoreError::AnalyzersFull { .. }
         | StoreError::BacklogAddRefused(_)
         | StoreError::ParkRefused(_)
         | StoreError::NotQueued(_)

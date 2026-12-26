@@ -13,7 +13,7 @@ pub(crate) const TIMED_OUT: &str = "<timed out>";
 pub(crate) struct Recorder {
     pub(crate) answers: RefCell<VecDeque<Result<String, String>>>,
     pub(crate) then_always: Option<Result<String, String>>,
-    pub(crate) calls: RefCell<Vec<String>>,
+    pub(crate) calls: std::rc::Rc<RefCell<Vec<String>>>,
     pub(crate) attached: RefCell<Vec<String>>,
     pub(crate) no_hidden_client: bool,
     pub(crate) touch_error: Option<String>,
@@ -64,7 +64,7 @@ impl Recorder {
         self.calls
             .borrow()
             .iter()
-            .filter(|call| !call.starts_with("[touch]"))
+            .filter(|call| !call.starts_with("[touch]") && !call.starts_with("[client left]"))
             .cloned()
             .collect()
     }
@@ -115,7 +115,9 @@ impl Runner for &Recorder {
         if self.no_hidden_client {
             return Err(HostError::Missing("no hidden client here".to_owned()));
         }
-        Ok(Client::none())
+        let calls = std::rc::Rc::clone(&self.calls);
+        let left = format!("[client left] {session}");
+        Ok(Client::watched(move || calls.borrow_mut().push(left)))
     }
 
     fn attach_with_layout(

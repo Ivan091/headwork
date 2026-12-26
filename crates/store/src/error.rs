@@ -159,6 +159,16 @@ pub enum StoreError {
         /// Why.
         reason: String,
     },
+    /// The analysis runner's start of an item was refused: as many other analyzers as `[dispatch] max_analyzers` hold a slot.
+    #[error("backlog item {id}: {others} other analyzers hold a slot, max_analyzers {max}")]
+    AnalyzersFull {
+        /// The item.
+        id: i64,
+        /// The analyzers that hold a slot, without the item's own claim.
+        others: u32,
+        /// The cap.
+        max: u32,
+    },
     /// The status guard refused a new item.
     #[error("backlog add: {0}")]
     BacklogAddRefused(String),

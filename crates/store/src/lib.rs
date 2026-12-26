@@ -56,9 +56,9 @@ use headwork_core::{Actor, MachineMode};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
 pub use analyses::{
-    AnalysisClaim, CLAIM_HOLD_S as ANALYSIS_CLAIM_HOLD_S, EVENT_ANALYSIS_CLAIMED,
-    EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK, EVENT_ANALYSIS_START_FAILED,
-    RETRY_AFTER_S as ANALYSIS_RETRY_AFTER_S,
+    AnalysisClaim, CLAIM_HOLD_S as ANALYSIS_CLAIM_HOLD_S, EVENT_ANALYSIS_CLAIM_RELEASED,
+    EVENT_ANALYSIS_CLAIMED, EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK,
+    EVENT_ANALYSIS_START_FAILED, RETRY_AFTER_S as ANALYSIS_RETRY_AFTER_S,
 };
 pub use backlog::{
     AnalysisFinish, BacklogEdit, BacklogFilter, BacklogMove, DeskPlan, DeskPlanRequest,

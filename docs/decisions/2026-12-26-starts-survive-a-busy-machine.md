@@ -16,17 +16,22 @@ later. The user accepted the four proposals of the analysis on 2026-12-26.
   and its start counts. The user's own analysis is never held back by the cap.
 - **A late answer is not a failure.** A question is asked again for up to 15 s; what a late command should have made is looked
   for and never asked for twice; and a late answer never leads to a session of its own (`docs/zellij.md`, "Late answers").
+- **A hook asks once.** Claude Code ends a hook after 15 s and drops its answer, so the host of a hook does not wait for a late one.
 - **A start gets three tries that wait 2, 4 and 8 minutes**, counted from the last sign of life: the session recorded, an answer of
   the host, or the launcher started. The workspace the host names counts as an answer too and is logged as
   `session-workspace`, since the calls before the pane alone took most of the 120 s that night. The processor's load is not looked at.
 
 This replaces "one retry of a start" of `2026-12-25-one-way-to-open-a-task.md`, whose other rules stand: one retry of the same length
-met the same busy machine and failed the same way, and the longest late start in the log (133 s) fits only a longer wait.
+met the same busy machine and failed the same way, and the longest late start in the log (133 s) fits only a longer wait. It
+also ends what `2026-11-28-epic-runner.md` and `2026-11-29-night-list.md` say about a task that
+runs without its link, a half-made task and the link made later: none of them can happen now.
 
 ## What gets worse
 
 - A start that can never work is reported after about 14 minutes instead of 4. A worktree that cannot be made still fails
   at once.
 - A start by hand whose folder cannot be made leaves its item blocked `task_lost`, no longer in the backlog, because it is linked by
-  then.
+  then. The same holds for an idea the analysis runner starts, which was tried again an hour later before: it now waits for the
+  user. So that a broken worktree command does not block every idea of a project, the runner starts no other one there for an
+  hour after such a failure.
 - An unreadable session costs a pass of the tick up to 15 s, once.

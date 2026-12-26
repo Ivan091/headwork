@@ -1193,3 +1193,38 @@ fn a_loop_task_counts_against_the_standing_cap() {
     );
     assert!(w.store.backlog_item(id).unwrap().task.is_none(), "no task");
 }
+
+#[test]
+fn an_item_another_start_took_after_the_claim_is_left_to_its_task() {
+    let mut w = world(ITEMS);
+    let first = w.flagged("Started work", true);
+    w.pump();
+    let task = w.store.backlog_item(first).unwrap().task.unwrap().id;
+    w.sql(&format!(
+        "CREATE TRIGGER on_claim AFTER INSERT ON events WHEN NEW.type = 'backlog-moved'
+             AND json_extract(NEW.data, '$.reason') = 'item claim'
+         BEGIN UPDATE backlog_items SET task_id = {task} WHERE id = json_extract(NEW.data, '$.item'); END;"
+    ));
+    let id = w.flagged("Raced work", true);
+    w.pump();
+    assert_eq!(w.status(id), BacklogStatus::InProgress, "not blocked");
+    assert!(w.events("item-start-failed").is_empty(), "no failure");
+    assert!(w.events("item-runner-error").is_empty(), "no error");
+}
+
+#[test]
+fn a_task_that_fails_at_launch_blocks_its_item_once_and_keeps_its_queue_line() {
+    let mut w = world(ITEMS);
+    w.config.projects.values_mut().for_each(|project| {
+        project.worktree_new = headwork_core::config::WorktreeCommand::Command("exit 3".to_owned());
+    });
+    let id = w.flagged("Folderless work", true);
+    let lines = w.pump();
+    assert_eq!(lines.len(), 1, "the failure is shown: {lines:?}");
+    assert_eq!(w.events("item-start-failed").len(), 1, "logged");
+    assert!(w.events("item-runner-error").is_empty(), "blocked once");
+    assert_eq!(
+        w.status(id).block().map(|block| block.reason),
+        Some(BlockReason::TaskLost)
+    );
+}

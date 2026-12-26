@@ -1,6 +1,6 @@
 //! A review whose reviewer part is gone for good (`docs/review-flows.md`, "When the reviewer part dies").
 //!
-//! A reviewer part is a session like any other: the tick starts it once more when it did not start, and reopens it once when
+//! A reviewer part is a session like any other: the tick tries its start again when it did not start, and reopens it once when
 //! it was lost. This module only sees where that ended. A part that is `failed`, or interrupted and not reopened again,
 //! fails its review, and the lead is told. A part whose session runs without the headwork tools (a failed `mcp-probe`) can
 //! review nothing, so its session is ended and counts as lost.

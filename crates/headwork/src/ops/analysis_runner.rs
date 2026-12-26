@@ -19,16 +19,20 @@
 //! [`ANALYSIS_RETRY_AFTER_S`](headwork_store::ANALYSIS_RETRY_AFTER_S) seconds, and the pass goes on with the next
 //! idea, so one idea that cannot start never holds up the others. Its error is logged once as
 //! `analysis-runner-error`; `analysis-runner-ok` follows only a pass that tried every idea, with none waiting out a failed start.
+//! An analyzer whose folder cannot be made has a task, which failed: its idea is blocked `task_lost` for the user, and no other idea
+//! of the project starts for the same hour.
 
 use std::collections::BTreeSet;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use headwork_core::Actor;
 use headwork_core::backlog::{BacklogItem, block_note_from_error};
 use headwork_core::config::Config;
-use headwork_store::{AnalysisClaim, EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK, Store};
+use headwork_store::{
+    AnalysisClaim, EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK, Store, StoreError,
+};
 
-use super::backlog::{Started, analyze, has_live_task, planned_item_project};
+use super::backlog::{Started, analyze_one, has_live_task, planned_item_project};
 use super::kanban;
 use super::spawn::Pumped;
 use crate::ops::Env;
@@ -166,7 +170,11 @@ fn candidate(
     };
     let spawned = match start(store, env, item.id) {
         Ok(spawned) => spawned,
-        Err(_) if lost_the_slot(store, env, item.id)? => return Ok(None),
+        Err(_) if has_live_task(store, item.id)? => return Ok(None),
+        Err(error) if is_full(&error) => {
+            store.release_analysis_claim(item.id, env.actor)?;
+            return Ok(None);
+        }
         Err(error) => {
             let note = block_note_from_error(&format!("{error:#}"));
             store.analysis_start_failed(item.id, &note, env.actor)?;
@@ -193,24 +201,15 @@ fn candidate(
     Ok(Some(spawned.queue))
 }
 
-/// Whether another start took item `id` or its slot since the claim: a task works on it, or more analyzers than the cap hold a
-/// slot with the claim counted. That is no failure; the claim of an item nobody took runs out by itself.
-fn lost_the_slot(store: &Store, env: &Env<'_>, id: i64) -> Result<bool> {
-    Ok(has_live_task(store, id)? || store.analyzers_holding()? > env.config.dispatch.max_analyzers)
+/// Whether a start was refused because other analyzers took the last slot after its claim, which is no failure.
+fn is_full(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<StoreError>(),
+        Some(StoreError::AnalyzersFull { .. })
+    )
 }
 
 /// Starts the analyzer of item `id` as `backlog analyze` does.
 fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Started> {
-    let result = analyze(store, env, &[id], (None, false))?
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow!("no analyze result for #{id}"))?;
-    result.spawned.ok_or_else(|| {
-        anyhow!(
-            "{}",
-            result
-                .refused
-                .unwrap_or_else(|| "refused with no reason".to_owned())
-        )
-    })
+    analyze_one(store, env, id, (None, false))
 }

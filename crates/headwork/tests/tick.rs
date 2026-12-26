@@ -499,6 +499,24 @@ fn a_slow_open_does_not_use_up_the_wait_of_a_start() {
 }
 
 #[test]
+fn a_workspace_the_host_named_is_a_sign_of_life() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    let session = newest_session(&w, &task).id;
+    sql_for(
+        &w,
+        &format!("DELETE FROM events WHERE session_id = '{session}' AND type = 'session-placed'"),
+    );
+    age_sign(&w, &task, "session-recorded", 130);
+    age_sign(&w, &task, "session-workspace", 10);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 0, "the pane is being asked for");
+    age_sign(&w, &task, "session-workspace", 121);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 1, "silent for too long");
+}
+
+#[test]
 fn an_error_of_the_host_starts_the_wait_anew() {
     let mut w = world();
     w.host.answer_spawn_late();

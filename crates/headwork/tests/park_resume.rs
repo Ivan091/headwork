@@ -2597,19 +2597,15 @@ fn a_respawn_whose_task_fails_to_start_is_counted_and_not_respawned_again() {
         "the end of the failed task blocked its item: {:?}",
         report.backlog
     );
+    assert!(
+        report.backlog.blocked.iter().any(|entry| entry.item == item
+            && matches!(entry.why, headwork_core::backlog::NotRespawned::Failed(_))),
+        "listed as failed: {:?}",
+        report.backlog
+    );
     let second = resume_report(&mut w, &[]);
     assert!(second.backlog.respawned.is_empty(), "{:?}", second.backlog);
-    assert_eq!(w.store.backlog_respawns(item).unwrap(), 1);
-    assert!(
-        second
-            .backlog
-            .blocked
-            .iter()
-            .any(|entry| entry.item == item
-                && entry.why == headwork_core::backlog::NotRespawned::Spent),
-        "{:?}",
-        second.backlog
-    );
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 1, "once");
 }
 
 #[test]

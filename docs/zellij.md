@@ -139,7 +139,7 @@ Windows:
    is closed first, so no stray session stays). With no client attached it runs under a hidden
    client (`Runner::hidden_client`: on Windows `zellij attach <project>` with `CREATE_NO_WINDOW`, also outside the caller's
    Job Object; elsewhere the same attach under a pty of 500 by 200, as the touch uses, whose output is read and cursor
-   queries answered), waited for in `list-clients` for at most 5 s and ended right after. The printed id must then be in
+   queries answered), waited for in `list-clients` for at most 5 s (15 s while the answers are late) and ended once the tab is there. The printed id must then be in
    `list-tabs`, else a tab of that title is looked for; one retry, never after a late answer (see "Late answers"), then
 5. the fallback: a session of its own named after `title` (today's path), with a note (`take_notes`, stored as
    `host-session-reset`). The desk and the console take the same path through `ensure_control_tab` (session
@@ -431,7 +431,7 @@ otherwise.
 | Change | What broke | What fixed it | Covered by |
 |---|---|---|---|
 | trial, #483 | `dump-screen` glues soft-wrapped rows, so an idle Claude pane read as `Absent` or as a `Draft` of an old prompt and PR comment lines were never typed | `read_screen` cuts lines at `pane_content_columns` (`screen_rows`, wide characters counted twice) and takes the cursor from the listing (`viewport_screen`) | `glued_rows_are_cut_at_the_pane_width_counting_wide_characters_twice`, `an_idle_claude_pane_reads_as_idle_once_its_rows_are_cut_apart`, `read_screen_takes_the_width_and_cursor_from_the_listing` |
-| item 105, #491 (item 808 settled it) | `zellij run` right after a client attached or left printed no pane id, so a launch found no pane, and the failed launch left its `claude` running | `started` falls back to the newest pane with the label as title (`found_by_title`, `RUN_LOOKUPS` x `RUN_LOOKUP_PAUSE`); `launch.rs` `end_orphan` and the tick's `starts` stage end what a failed launch left; an analysis returns its item to the backlog once its start failed twice | `a_run_that_printed_no_pane_id_is_found_by_its_title`; `an_unconfirmed_analysis_holds_the_item_until_its_start_times_out_and_can_be_retried` (`crates/headwork/tests/actions.rs`) |
+| item 105, #491 (item 808 settled it) | `zellij run` right after a client attached or left printed no pane id, so a launch found no pane, and the failed launch left its `claude` running | `started` falls back to the newest pane with the label as title (`new_pane`, looked for during `RUN_LOOKUP`, 2 s); `launch.rs` `end_orphan` and the tick's `starts` stage end what a failed launch left; an analysis returns its item to the backlog once every try of its start failed | `a_run_that_printed_no_pane_id_is_found_by_its_title`; `an_unconfirmed_analysis_holds_the_item_until_its_start_times_out_and_can_be_retried` (`crates/headwork/tests/actions.rs`) |
 
 Item 808 rebased #491 onto master after #492 to #503 had landed, found none of its three changes covered there, and merged
 it whole (`af6b718a`).
