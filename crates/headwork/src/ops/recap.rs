@@ -67,7 +67,11 @@ fn cut(text: &str) -> String {
 fn event_lines(events: &[EventRecord]) -> String {
     let mut text = String::new();
     for event in events {
-        let detail = cut(&event.data.to_string());
+        let mut data = event.data.clone();
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("screen");
+        }
+        let detail = cut(&data.to_string());
         let detail = if detail == "null" || detail == "{}" {
             String::new()
         } else {

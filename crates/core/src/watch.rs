@@ -153,6 +153,88 @@ const BUSY_SCREEN_LINES: [&str; 5] = [
     "enter to confirm",
 ];
 
+/// The heading, the option Claude Code preselects and the footer of its "Background work is running" dialog, which
+/// `/exit` opens while a background shell or a monitor still runs.
+const EXIT_DIALOG_HEADING: &str = "Background work is running";
+const EXIT_DIALOG_CHOICE: &str = "1. Exit and stop tasks";
+const EXIT_DIALOG_FOOTER: &str = "enter to confirm";
+
+/// How many non-blank lines from the bottom of a screen may hold the dialog's footer.
+const EXIT_FOOTER_WINDOW: usize = 3;
+
+/// How many non-blank lines above its footer the dialog's heading may stand: the listed work takes a line each.
+const EXIT_DIALOG_WINDOW: usize = 30;
+
+/// Whether the bottom of a screen shows Claude Code's "Background work is running" dialog with "Exit and stop tasks"
+/// selected, so that Enter ends the session.
+///
+/// The heading, the prompt marker on that option and the footer must all stand in the last lines, with no input line
+/// after the footer: the same words higher up in a transcript do not count. Nothing above an earlier footer counts, and
+/// the last marked line under the heading must be that option, so a quoted copy above another dialog gives false. Rows
+/// the host glued together do count.
+#[must_use]
+pub fn exit_confirm(screen: &str) -> bool {
+    let lines: Vec<&str> = screen
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let Some(footer) = lines.iter().rposition(|line| is_exit_footer(line)) else {
+        return false;
+    };
+    let below = lines.get(footer.saturating_add(1)..).unwrap_or_default();
+    if below.len() >= EXIT_FOOTER_WINDOW || below.iter().any(|line| prompt_rest(line).is_some()) {
+        return false;
+    }
+    let above = lines
+        .get(footer.saturating_sub(EXIT_DIALOG_WINDOW)..footer)
+        .unwrap_or_default();
+    let own = above
+        .iter()
+        .rposition(|line| is_exit_footer(line))
+        .map_or(0, |earlier| earlier.saturating_add(1));
+    let dialog = lines
+        .get(footer.saturating_sub(above.len()).saturating_add(own)..=footer)
+        .unwrap_or_default();
+    dialog
+        .iter()
+        .rposition(|line| line.contains(EXIT_DIALOG_HEADING))
+        .is_some_and(|heading| {
+            dialog
+                .iter()
+                .skip(heading)
+                .rfind(|line| line.contains('❯') || prompt_rest(line).is_some())
+                .is_some_and(|marked| {
+                    PROMPT_MARKERS
+                        .iter()
+                        .any(|marker| marked.contains(&format!("{marker} {EXIT_DIALOG_CHOICE}")))
+                })
+        })
+}
+
+fn is_exit_footer(line: &str) -> bool {
+    line.to_lowercase().contains(EXIT_DIALOG_FOOTER)
+}
+
+/// How many non-blank lines, and at most how many characters, [`pane_tail`] keeps.
+const TAIL_LINES: usize = 15;
+const TAIL_CHARS: usize = 2000;
+
+/// The last non-blank lines of a screen, for the log of a step a session ignored; none for a blank screen.
+#[must_use]
+pub fn pane_tail(screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let tail = lines
+        .get(lines.len().saturating_sub(TAIL_LINES)..)
+        .unwrap_or_default()
+        .join("\n");
+    let cut = tail.chars().count().saturating_sub(TAIL_CHARS);
+    (!tail.is_empty()).then(|| tail.chars().skip(cut).collect())
+}
+
 /// Where a terminal's cursor sits on a [`Screen`]: a line of its text and a column (in characters) on that line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor {
@@ -715,5 +797,104 @@ an answer
             !idle_prompt(&Screen::plain("Do you want to proceed?\n❯ 1. Yes\n  2. No")),
             "dialog"
         );
+    }
+}
+
+#[cfg(test)]
+mod exit_dialog_tests {
+    use super::{exit_confirm, pane_tail};
+
+    fn dialog(work: &str, options: &str) -> String {
+        format!(
+            "> /exit\n▔▔▔▔▔▔▔▔\n  Background work is running\n  The following will stop when you exit:\n\
+             {work}\n\n{options}\n  enter to confirm · esc to cancel\n\n"
+        )
+    }
+
+    const SHELL: &str = "  shell · Sleep 600 seconds in background";
+    const OPTIONS: &str =
+        "  ❯ 1. Exit and stop tasks\n    2. Move to background and exit\n    3. Stay";
+
+    #[test]
+    fn only_the_open_dialog_with_exit_selected_is_recognized() {
+        let glued = [
+            "▔▔▔▔▔▔  Background work is running",
+            "  The following will stop when you exit:",
+            "  shell · x",
+            "  ❯ 1. Exit and stop tasks          2. Move to background and exit",
+            "    3. Stay",
+            "  enter to confirm · esc to cancel",
+        ]
+        .join("\n");
+        let quoted = format!(
+            "{}────────\n❯ \n────────\n  auto mode on",
+            dialog(SHELL, OPTIONS)
+        );
+        let several = [SHELL, SHELL, "  monitor · watch the log"].join("\n");
+        let question = "  Which one?\n  ❯ 1. Exit and stop tasks\n    2. Stay\n  Enter to select · Esc to cancel";
+        let trust = "  Is this a project you created or one you trust?\n  ❯ 1. Yes, I trust this folder\n  Enter to confirm";
+        let other =
+            "  Switch model?\n  ❯ 1. Yes, switch\n    2. No\n  Enter to confirm · Esc to cancel";
+        let above_another = format!("{}{other}", dialog(SHELL, OPTIONS));
+        let cut_above_another =
+            format!("  Background work is running\n  ❯ 1. Exit and stop tasks\n{other}");
+        let unmarked = format!("{}  Press Enter to confirm", dialog(SHELL, OPTIONS));
+        let table: [(&str, String, bool); 14] = [
+            ("a shell", dialog(SHELL, OPTIONS), true),
+            (
+                "a monitor",
+                dialog("  monitor · watch the log", OPTIONS),
+                true,
+            ),
+            ("several entries", dialog(&several, OPTIONS), true),
+            ("glued rows", glued, true),
+            (
+                "no option 2",
+                dialog(SHELL, "  ❯ 1. Exit and stop tasks\n    2. Stay"),
+                true,
+            ),
+            (
+                "Stay selected",
+                dialog(
+                    SHELL,
+                    "    1. Exit and stop tasks\n    2. Move to background and exit\n  ❯ 3. Stay",
+                ),
+                false,
+            ),
+            ("quoted above an input box", quoted, false),
+            (
+                "quoted far above",
+                format!("{}a\nb\nc\nd", dialog(SHELL, OPTIONS)),
+                false,
+            ),
+            ("a question", question.to_owned(), false),
+            ("the trust dialog", trust.to_owned(), false),
+            ("quoted above another dialog", above_another, false),
+            (
+                "quoted without its footer above another dialog",
+                cut_above_another,
+                false,
+            ),
+            ("quoted above an unmarked prompt", unmarked, false),
+            ("an empty screen", String::new(), false),
+        ];
+        for (case, screen, expected) in table {
+            assert_eq!(exit_confirm(&screen), expected, "{case}: {screen}");
+        }
+    }
+
+    #[test]
+    fn the_tail_keeps_the_last_non_blank_lines_within_its_length() {
+        let numbered: Vec<String> = (0..20).map(|n| format!("line {n}   ")).collect();
+        let tail = pane_tail(&numbered.join("\n\n")).unwrap_or_default();
+        assert_eq!(tail.lines().count(), 15, "{tail}");
+        assert!(
+            tail.starts_with("line 5\n") && tail.ends_with("line 19"),
+            "{tail}"
+        );
+        let long = pane_tail(&format!("{}end", "ż".repeat(5000))).unwrap_or_default();
+        assert_eq!(long.chars().count(), 2000, "cut by characters");
+        assert!(long.ends_with("end"), "the bottom stays");
+        assert_eq!(pane_tail(" \n\n"), None, "a blank screen");
     }
 }

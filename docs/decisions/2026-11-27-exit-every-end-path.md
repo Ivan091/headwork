@@ -46,3 +46,6 @@ Choices taken:
   ladder at resume.
 - Not covered: helper tabs (`helper_tab`) run whatever the worker asked for, usually no Remote
   Control session, and are closed as before.
+
+Since 2026-12-26 the wait after each step also answers the background work dialog
+(`2026-12-26-answer-background-work-dialog.md`).

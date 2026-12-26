@@ -1732,6 +1732,13 @@ fn the_exit_ladder_asks_several_sessions_in_one_pass_and_stops_for_those_that_le
         "one step for the session that left"
     );
     assert!(
+        !host
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("read-screen surf-quick ")),
+        "a session that leaves within the first second costs no screen read"
+    );
+    assert!(
         typed_into(host, "surf-gone").is_empty(),
         "nothing for one already gone"
     );
@@ -1745,6 +1752,134 @@ fn the_exit_ladder_asks_several_sessions_in_one_pass_and_stops_for_those_that_le
     assert!(
         took < std::time::Duration::from_secs(12),
         "one ladder of three 2 s graces, not one per session: {took:?}"
+    );
+}
+
+const EXIT_DIALOG: &str = "▔▔▔▔  Background work is running\n  The following will stop when you exit:\n  \
+                           shell · Sleep 600 seconds in background\n  ❯ 1. Exit and stop tasks\n    3. Stay\n  \
+                           enter to confirm · esc to cancel";
+
+fn enters(host: &FakeHost, surface: &str) -> usize {
+    let enter = format!("send-key {surface} Enter");
+    host.calls().iter().filter(|call| **call == enter).count()
+}
+
+#[test]
+fn the_exit_ladder_answers_the_background_work_dialog_and_leaves_other_screens_alone() {
+    for mode in [ExitMode::Own, ExitMode::Outside] {
+        let w = world_graced("builtin", "", 3);
+        let env = env!(w);
+        let host = &w.host;
+        for surface in ["surf-dialog", "surf-stuck"] {
+            host.set_screen(&SurfaceId(surface.to_owned()), EXIT_DIALOG);
+        }
+        host.set_screen(
+            &SurfaceId("surf-busy".to_owned()),
+            "working\n\nesc to interrupt",
+        );
+        host.fail_screen(&SurfaceId("surf-blind".to_owned()));
+        let targets = [
+            exit_target("surf-dialog", || enters(host, "surf-dialog") >= 2),
+            exit_target("surf-stuck", || false),
+            exit_target("surf-busy", || false),
+            exit_target("surf-blind", || false),
+        ];
+        let outcome = ask(&w.store, &env, mode, &targets).unwrap();
+        assert_eq!(
+            outcome,
+            [Asked::Left, Asked::Stayed, Asked::Stayed, Asked::Stayed],
+            "{mode:?}"
+        );
+        let first: &[&str] = match mode {
+            ExitMode::Own => &["/exit", "Enter"],
+            ExitMode::Outside => &OUTSIDE_STEP,
+        };
+        let mut confirmed = first.to_vec();
+        confirmed.push("Enter");
+        assert_eq!(
+            typed_into(host, "surf-dialog"),
+            confirmed,
+            "one Enter, no second step ({mode:?})"
+        );
+        let plain = typed_into(host, "surf-busy");
+        assert_eq!(
+            typed_into(host, "surf-blind"),
+            plain,
+            "an unreadable screen gets today's keys"
+        );
+        assert_eq!(
+            plain.last().map(String::as_str),
+            Some("Ctrl('c')"),
+            "{mode:?}"
+        );
+        assert_eq!(
+            enters(host, "surf-busy"),
+            2,
+            "only the ladder's own Enter ({mode:?})"
+        );
+        assert_eq!(
+            enters(host, "surf-stuck"),
+            2 + 3,
+            "one more Enter a step ({mode:?})"
+        );
+
+        let confirmations = all_events(&w.store, "exit-confirmed");
+        assert_eq!(
+            confirmations.len(),
+            4,
+            "one for the dialog that answered, three for the stuck one"
+        );
+        let asked = &all_events(&w.store, "exit-asked")[0];
+        assert!(
+            confirmations.iter().any(|data| data == asked),
+            "the fields of exit-asked: {confirmations:?}"
+        );
+        let screens: Vec<Option<String>> = all_events(&w.store, "exit-ignored")
+            .iter()
+            .map(|data| data["screen"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            screens.len(),
+            9,
+            "three steps of three sessions that stayed"
+        );
+        assert_eq!(
+            screens.iter().filter(|screen| screen.is_none()).count(),
+            3,
+            "none for the unreadable pane"
+        );
+        assert!(
+            screens
+                .iter()
+                .flatten()
+                .any(|screen| screen == "working\nesc to interrupt"),
+            "{screens:?}"
+        );
+    }
+}
+
+#[test]
+fn a_session_that_left_while_its_pane_was_read_gets_no_enter() {
+    let w = world_graced("builtin", "", 3);
+    let env = env!(w);
+    let host = &w.host;
+    let surface = SurfaceId("surf-late".to_owned());
+    host.set_screen(&surface, EXIT_DIALOG);
+    let left = std::rc::Rc::new(std::cell::Cell::new(false));
+    let leaves = std::rc::Rc::clone(&left);
+    host.during_next_read(move || leaves.set(true));
+    let outcome = ask(
+        &w.store,
+        &env,
+        ExitMode::Own,
+        &[exit_target("surf-late", || left.get())],
+    )
+    .unwrap();
+    assert_eq!(outcome, [Asked::Left], "it left during the read");
+    assert_eq!(
+        typed_into(host, "surf-late"),
+        ["/exit", "Enter"],
+        "no key after it left"
     );
 }
 
