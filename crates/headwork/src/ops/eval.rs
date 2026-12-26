@@ -24,6 +24,9 @@ const END_POLL: Duration = Duration::from_millis(50);
 /// The folder of an eval home its projects are put in.
 pub const PROJECTS_DIR: &str = "projects";
 
+/// The folder of an eval home its programs are installed in.
+pub const BIN_DIR: &str = "bin";
+
 /// What `eval init` made.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Initialized {
@@ -53,15 +56,16 @@ impl Initialized {
 
 /// Makes the eval home `<checkout>/target/headwork-eval/<name>`.
 ///
-/// It holds a config with no projects, a migrated empty store and an empty `projects` folder. `force` replaces a home of
-/// that name that holds anything, after ending the processes its store recorded.
+/// It holds a config with no projects, a migrated empty store, an empty `projects` folder and `bin/gh`, a copy of
+/// `program` (this `headwork`) that serves as the home's `gh`. `force` replaces a home of that name that holds
+/// anything, after ending the processes its store recorded.
 ///
 /// # Errors
 ///
 /// Fails when the name is not kebab-case, the folder is not an eval home (the checkout's `target` or `headwork-eval`
 /// resolves elsewhere), it holds anything and `force` is not given, a process its store recorded cannot be
 /// ended, or the config or store cannot be written.
-pub fn init(checkout: &Path, name: &str, force: bool) -> Result<Initialized> {
+pub fn init(checkout: &Path, name: &str, force: bool, program: &Path) -> Result<Initialized> {
     let name = Slug::new(name)
         .with_context(|| format!("`{name}` is not an eval home name: give a kebab-case one"))?;
     let path = checkout.join("target").join(EVAL_DIR).join(name.as_str());
@@ -75,6 +79,11 @@ pub fn init(checkout: &Path, name: &str, force: bool) -> Result<Initialized> {
     let projects = home.root().join(PROJECTS_DIR);
     std::fs::create_dir_all(&projects)
         .with_context(|| format!("creating {}", projects.display()))?;
+    let bin = home.root().join(BIN_DIR);
+    std::fs::create_dir_all(&bin).with_context(|| format!("creating {}", bin.display()))?;
+    let shim = bin.join(format!("gh{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(program, &shim)
+        .with_context(|| format!("installing the eval gh at {}", shim.display()))?;
     std::fs::write(home.config_path(), CONFIG)
         .with_context(|| format!("writing {}", home.config_path().display()))?;
     let config = home.load_config()?;

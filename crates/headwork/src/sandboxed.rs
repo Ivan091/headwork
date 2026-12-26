@@ -92,6 +92,7 @@ const fn runs_over_eval(command: &Command) -> bool {
             | Command::Close { .. }
             | Command::Answer { .. }
             | Command::Reap { .. }
+            | Command::Wait(_)
             | Command::Finish { .. }
             | Command::SelfExit { .. }
             | Command::Exited { .. }
@@ -401,7 +402,7 @@ mod tests {
             ("park", false),
             ("resume", false),
             ("restart", false),
-            ("wait --job 1", false),
+            ("wait --job 1", true),
             ("job forget 1 --reason r", false),
             ("backlog analyze 1", false),
             ("restore state-2026-12-01.db", false),

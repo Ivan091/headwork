@@ -33,6 +33,7 @@ pub mod feature_check;
 pub mod flags;
 pub mod flows;
 pub mod gate;
+pub mod gh_shim;
 pub mod helpers;
 mod hidden;
 pub mod holds;
@@ -117,6 +118,7 @@ pub mod windowless;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use headwork_adapters::forge::LocalGit;
 use headwork_adapters::git::{FakeGit, Gh, GitHost};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::zellij::{Cli as ZellijCli, OnlySession, Runner, Zellij};
@@ -310,11 +312,13 @@ pub fn host_cannot_run(error: &anyhow::Error) -> bool {
         .any(HostError::cannot_run)
 }
 
-/// The git host: `gh`, or over a sandbox or eval home a fake one in memory that knows no pull request, so nothing asks
-/// GitHub.
+/// The git host: `gh`; over an eval home its own local forge; over a sandbox home a fake one in memory that knows no
+/// pull request. Neither of the last two asks GitHub.
 #[must_use]
 pub fn git_host(home: &Home) -> Box<dyn GitHost> {
-    if home.is_confined() {
+    if home.is_eval() {
+        Box::new(LocalGit::of_home(home.root()))
+    } else if home.is_sandbox() {
         Box::new(FakeGit::new())
     } else {
         Box::new(Gh::default())
@@ -501,11 +505,12 @@ mod host_tests {
     }
 
     #[test]
-    fn an_eval_home_knows_no_pull_request_and_asks_no_one() {
+    fn an_eval_home_asks_only_its_own_forge() {
         let dir = crate::test_tmp::tempdir();
         let home = Home::at(Some(dir.path().join("target/headwork-eval/demo"))).unwrap();
         let found = git_host(&home).pr_by_url("https://github.com/Ivan091/headwork/pull/1");
-        assert!(matches!(found, Ok(None)), "{found:?}");
+        let refused = found.unwrap_err().to_string();
+        assert!(refused.contains("no other host is asked"), "{refused}");
     }
 
     #[test]
