@@ -4496,3 +4496,42 @@ fn a_gated_job_runs_through_the_gate_inside_its_holder() {
         "held=cpu"
     );
 }
+
+#[test]
+fn a_job_a_stop_gave_up_on_lives_while_a_process_it_named_does() {
+    let mut w = world();
+    let (sand, session, _) = w.working("sand");
+    let job = rerun_job(&mut w, &sand, &session, "train");
+    let mut root = w.children.pop().unwrap();
+    root.kill().unwrap();
+    root.wait().unwrap();
+    let survivor = w.sleeper();
+    let image = headwork_adapters::proc::identify(survivor).unwrap().image;
+    let note = format!("still running after a park's stop: {image} {survivor}");
+    w.store
+        .set_job_state(job, JobMove::Stopping, Some(&note), Actor::User)
+        .unwrap();
+
+    headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+    let row = w.store.job(job).unwrap().unwrap();
+    assert_eq!(row.state, JobState::Stopping, "the survivor lives");
+    assert!(headwork::ops::jobs::has_running_job(&w.store, sand.id).unwrap());
+    assert!(
+        headwork::ops::jobs::blocker(&w.store, &row)
+            .unwrap()
+            .is_some(),
+        "no second copy"
+    );
+    let left = stop(&mut w.store, &row, ParkCause::Park, "again", Actor::User).unwrap();
+    assert!(left.is_some(), "a stop does not record it over");
+
+    let mut child = w.children.pop().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+    let row = w.store.job(job).unwrap().unwrap();
+    assert_eq!(
+        (row.state, row.park_cause),
+        (JobState::Parked, Some(ParkCause::Lost))
+    );
+}

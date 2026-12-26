@@ -2459,12 +2459,7 @@ impl<'a> Server<'a> {
         if self.store.open_ask_of(session)?.is_some() {
             bail!("a question to the user is still open: wait for the answer before `done`");
         }
-        if let Some(job) = self
-            .store
-            .open_jobs(Some(task.id))?
-            .into_iter()
-            .find(|job| job.state == headwork_core::JobState::Running)
-        {
+        if let Some(job) = jobs::not_over(self.store, task.id)? {
             bail!(
                 "job `{}` of this task still runs: stop it with `job_stop` or wait for it before `done`",
                 job.label

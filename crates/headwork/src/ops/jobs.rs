@@ -59,6 +59,19 @@ fn live_root(job: &JobRow) -> Option<u32> {
         .filter(|_| liveness(job).is_some_and(|now| now.is_alive()))
 }
 
+/// A process of the job that still runs: its recorded pid, else one of those a stop that gave up named in its note.
+fn living(job: &JobRow) -> Option<u32> {
+    live_root(job).or_else(|| {
+        left_by(job)?;
+        let (_, named) = job.note.as_deref()?.split_once(": ")?;
+        named.split(", ").find_map(|process| {
+            let (image, pid) = process.rsplit_once(' ')?;
+            let pid = pid.parse().ok()?;
+            (proc::identify(pid)?.image == image).then_some(pid)
+        })
+    })
+}
+
 fn gone_within(wait: Duration, mut left: impl FnMut() -> bool) -> bool {
     let until = Instant::now() + wait;
     while left() {
@@ -118,7 +131,7 @@ pub fn blocker(store: &Store, job: &JobRow) -> Result<Option<String>> {
         .filter(|other| {
             (&other.label, &other.argv, &other.cwd) == (&job.label, &job.argv, &job.cwd)
         })
-        .filter_map(|other| Some(format!("job {}: process {}", other.id, live_root(&other)?)))
+        .filter_map(|other| Some(format!("job {}: process {}", other.id, living(&other)?)))
         .collect();
     Ok((!living.is_empty()).then(|| {
         format!(
@@ -407,6 +420,22 @@ pub fn has_running_job(store: &Store, task: TaskId) -> Result<bool> {
     Ok(running_job_id(store, task)?.is_some())
 }
 
+/// The oldest job of a task recorded as running, or that a stop gave up on: a task with one is not done.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn not_over(store: &Store, task: TaskId) -> Result<Option<JobRow>> {
+    Ok(unfinished(store, task)?
+        .into_iter()
+        .min_by_key(|job| job.id))
+}
+
+/// Whether an unfinished job still has a process, or has no process id to check.
+fn runs(job: &JobRow) -> bool {
+    liveness(job).is_none_or(|now| now.is_alive()) || living(job).is_some()
+}
+
 /// The jobs of a task that run, or that a stop gave up on.
 fn unfinished(store: &Store, task: TaskId) -> Result<Vec<JobRow>> {
     let mut jobs = store.jobs_in(JobState::Running, Some(task))?;
@@ -422,10 +451,7 @@ fn unfinished(store: &Store, task: TaskId) -> Result<Vec<JobRow>> {
 /// Fails when the store fails.
 pub fn running_job_gates(store: &Store, task: TaskId) -> Result<(bool, bool)> {
     let jobs = unfinished(store, task)?;
-    let mut live = jobs
-        .iter()
-        .filter(|job| liveness(job).is_none_or(|now| now.is_alive()))
-        .peekable();
+    let mut live = jobs.iter().filter(|job| runs(job)).peekable();
     let any = live.peek().is_some();
     Ok((any, live.any(|job| job.gate.is_none())))
 }
@@ -438,7 +464,7 @@ pub fn running_job_gates(store: &Store, task: TaskId) -> Result<(bool, bool)> {
 pub fn running_job_id(store: &Store, task: TaskId) -> Result<Option<i64>> {
     Ok(unfinished(store, task)?
         .iter()
-        .find(|job| liveness(job).is_none_or(|now| now.is_alive()))
+        .find(|job| runs(job))
         .map(|job| job.id))
 }
 
@@ -501,7 +527,7 @@ pub fn settle_left(store: &mut Store, actor: Actor) -> Result<()> {
 /// Records a job a stop gave up on, now that its processes are gone, as that stop asked. One a park stopped is
 /// `parked` as lost, so a resume or the tick starts it again.
 fn settle_stopped(store: &mut Store, job: &JobRow, cause: ParkCause, actor: Actor) -> Result<bool> {
-    if live_root(job).is_some() {
+    if living(job).is_some() {
         return Ok(false);
     }
     let (to, note) = if !job.restart {
@@ -697,6 +723,9 @@ pub fn stop(
         job.label,
         job.state
     );
+    if left_by(job).is_some() && live_root(job).is_none() && living(job).is_some() {
+        return Ok(job.note.clone());
+    }
     if job.state != JobState::Parked
         && let (Some(pid), Some(now)) = (job.pid, liveness(job))
     {
