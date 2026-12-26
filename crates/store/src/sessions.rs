@@ -1060,7 +1060,7 @@ impl Store {
             .query_row(
                 &format!(
                     "SELECT removal_failures, removal_last_error,
-                        CAST(strftime('%s', 'now') AS INTEGER) - removal_last_at
+                        CAST(strftime('%s', 'now') AS INTEGER) - removal_last_at, removal_last_at
                  FROM worktrees WHERE id = {NEWEST_WORKTREE}"
                 ),
                 params![task.0],
@@ -1069,17 +1069,19 @@ impl Store {
                         row.get::<_, i64>(0)?,
                         row.get::<_, Option<String>>(1)?,
                         row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((failures, last_error, since)) = row else {
+        let Some((failures, last_error, since, last_at)) = row else {
             return Ok(RemovalAttempts::default());
         };
         Ok(RemovalAttempts {
             failures: u32::try_from(failures).map_err(|_| StoreError::OutOfRange(failures))?,
             since_last_s: since.map(|n| u64::try_from(n).unwrap_or(0)),
             last_error,
+            last_at: last_at.and_then(|at| u64::try_from(at).ok()),
         })
     }
 
@@ -1095,6 +1097,33 @@ impl Store {
         error: &str,
         actor: Actor,
     ) -> Result<(), StoreError> {
+        self.record_refusal(task, error, None, actor)
+    }
+
+    /// [`Self::record_removal_failure`] for an attempt that started at `started`, in seconds since 1970: the time stored
+    /// is that one, so whatever changed while the attempt ran counts as changed since it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn record_removal_failure_since(
+        &mut self,
+        task: TaskId,
+        error: &str,
+        started: u64,
+        actor: Actor,
+    ) -> Result<(), StoreError> {
+        let started = i64::try_from(started).unwrap_or(i64::MAX);
+        self.record_refusal(task, error, Some(started), actor)
+    }
+
+    fn record_refusal(
+        &mut self,
+        task: TaskId,
+        error: &str,
+        at: Option<i64>,
+        actor: Actor,
+    ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         insert_event(
             &tx,
@@ -1107,10 +1136,10 @@ impl Store {
         tx.execute(
             &format!(
                 "UPDATE worktrees SET removal_failures = removal_failures + 1,
-                   removal_last_at = CAST(strftime('%s', 'now') AS INTEGER), removal_last_error = ?2
+                   removal_last_at = COALESCE(?3, CAST(strftime('%s', 'now') AS INTEGER)), removal_last_error = ?2
                  WHERE id = {NEWEST_WORKTREE}"
             ),
-            params![task.0, error],
+            params![task.0, error, at],
         )?;
         tx.commit()?;
         Ok(())

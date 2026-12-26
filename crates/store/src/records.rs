@@ -312,6 +312,8 @@ pub struct RemovalAttempts {
     pub since_last_s: Option<u64>,
     /// What the last failed attempt said.
     pub last_error: Option<String>,
+    /// When the last attempt failed, in seconds since 1970.
+    pub last_at: Option<u64>,
 }
 
 /// A task's worktree.

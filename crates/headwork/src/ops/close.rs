@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use headwork_adapters::git::GitHost;
@@ -27,7 +27,7 @@ use headwork_core::lifecycle::{
     CleanupFacts, CloseCause, CloseFacts, CloseGo, FinishFacts, MergeSource, PrEnd, Trigger,
     WorktreeEnd,
 };
-use headwork_core::removal::{RemovalDecision, RemovalFailure, classify, decide};
+use headwork_core::removal::{HALF_REMOVED, RemovalDecision, RemovalFailure, classify, decide};
 use headwork_core::{Actor, Config, JobMove, SessionState, TaskShape, TaskState};
 use headwork_store::{
     RemovalAttempts, SessionRow, Store, StoreError, Task, TaskId, UsageTotal, WorktreeRow,
@@ -1389,12 +1389,23 @@ pub(super) fn remove_worktree(
     let worktrees = env.worktrees(&task)?;
     leave_folder(env, Path::new(&worktree.path));
     if !worktrees.is_registered(Path::new(&worktree.path))? {
-        let end = remove_stray_folder(store, env, id, &worktree.path)?;
+        let folder = Path::new(&worktree.path);
+        let half_removed = status
+            .attempts
+            .last_error
+            .as_deref()
+            .is_some_and(|error| classify(error) == RemovalFailure::HalfRemoved);
+        let end = if half_removed && !counts_as_empty(folder) {
+            resume_removal(store, env, id, &worktree.path, status.attempts.last_at)?
+        } else {
+            remove_stray_folder(store, env, id, &worktree.path)?
+        };
         if matches!(end, WorktreeEnd::Removed) {
             delete_empty_branches(store, env, &task, &branches)?;
         }
         return Ok(end);
     }
+    let started = seconds_since_1970();
     let result = if mode == RemovalMode::Delete || task.kind == REVIEW_KIND {
         worktrees.remove_forced(command, &vars)
     } else {
@@ -1410,10 +1421,13 @@ pub(super) fn remove_worktree(
         delete_empty_branches(store, env, &task, &branches)?;
         return Ok(WorktreeEnd::Removed);
     };
-    if classify(&error) == RemovalFailure::NotAWorktree
-        || !worktrees.is_registered(Path::new(&worktree.path))?
-    {
-        let end = remove_stray_folder(store, env, id, &worktree.path)?;
+    let not_a_worktree = classify(&error) == RemovalFailure::NotAWorktree;
+    if not_a_worktree || !worktrees.is_registered(Path::new(&worktree.path))? {
+        let end = if !not_a_worktree && matches!(command, WorktreeCommand::Builtin) {
+            finish_removal(store, env, id, &worktree.path, started)?
+        } else {
+            remove_stray_folder(store, env, id, &worktree.path)?
+        };
         if matches!(end, WorktreeEnd::Removed) {
             delete_empty_branches(store, env, &task, &branches)?;
         }
@@ -1482,15 +1496,15 @@ pub(super) fn removal_status(store: &Store, id: TaskId) -> Result<Option<Removal
     let decision = if worktree.state != "present"
         || !Path::new(&worktree.path).exists()
         || is_empty_folder(Path::new(&worktree.path))
+        || (holds_only_a_dead_link(Path::new(&worktree.path)) && !backs_off(&attempts))
         || attempts.failures == 0
     {
         RemovalDecision::Try
     } else {
-        let error = attempts.last_error.as_deref().unwrap_or_default();
         decide(
             attempts.failures,
             attempts.since_last_s.unwrap_or(u64::MAX),
-            classify(error) == RemovalFailure::Transient,
+            backs_off(&attempts),
         )
     };
     Ok(Some(RemovalStatus {
@@ -1498,6 +1512,16 @@ pub(super) fn removal_status(store: &Store, id: TaskId) -> Result<Option<Removal
         attempts,
         decision,
     }))
+}
+
+fn backs_off(attempts: &RemovalAttempts) -> bool {
+    classify(attempts.last_error.as_deref().unwrap_or_default()).backs_off()
+}
+
+fn seconds_since_1970() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 /// Ends a task's folder that git no longer counts as a worktree: an empty one is deleted and recorded `removed`, one
@@ -1513,9 +1537,9 @@ fn remove_stray_folder(
         store.set_worktree_state(id, "removed", env.actor)?;
         return Ok(WorktreeEnd::Removed);
     }
-    if is_empty_folder(folder) {
+    if counts_as_empty(folder) {
         leave_folder(env, folder);
-        return match remove_empty_dir(folder) {
+        return match remove_dead_link(folder).and_then(|()| remove_empty_dir(folder)) {
             Ok(()) => {
                 store.set_worktree_state(id, "removed", env.actor)?;
                 Ok(WorktreeEnd::Removed)
@@ -1531,6 +1555,15 @@ fn remove_stray_folder(
             }
         };
     }
+    leave_to_the_user(store, env, id, path)
+}
+
+fn leave_to_the_user(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: TaskId,
+    path: &str,
+) -> Result<WorktreeEnd> {
     let error = format!(
         "{path} is not a worktree of the repository and still holds files; remove it by hand"
     );
@@ -1538,8 +1571,97 @@ fn remove_stray_folder(
     Ok(WorktreeEnd::Present)
 }
 
+/// Deletes what `git worktree remove` left when it stopped halfway: git had approved the removal, after its own check
+/// or because it was forced. A failure is recorded at `started`, when this attempt began.
+fn finish_removal(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: TaskId,
+    path: &str,
+    started: u64,
+) -> Result<WorktreeEnd> {
+    match retried(|| std::fs::remove_dir_all(path)) {
+        Ok(()) => {
+            store.set_worktree_state(id, "removed", env.actor)?;
+            Ok(WorktreeEnd::Removed)
+        }
+        Err(error) => {
+            let error = format!("{HALF_REMOVED}: {path}: {error}");
+            store.record_removal_failure_since(id, &error, started, env.actor)?;
+            Ok(WorktreeEnd::Present)
+        }
+    }
+}
+
+/// [`finish_removal`] on a later try, only while no file left has changed since the last one began, at `last_at`.
+fn resume_removal(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: TaskId,
+    path: &str,
+    last_at: Option<u64>,
+) -> Result<WorktreeEnd> {
+    let started = seconds_since_1970();
+    let untouched = last_at.is_some_and(|at| {
+        let last_try = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
+        newest_file(Path::new(path))
+            .is_ok_and(|newest| newest.is_none_or(|changed| changed <= last_try))
+    });
+    if untouched {
+        finish_removal(store, env, id, path, started)
+    } else {
+        leave_to_the_user(store, env, id, path)
+    }
+}
+
+/// When the newest file or link under `folder` changed, not following links; `None` without any.
+fn newest_file(folder: &Path) -> std::io::Result<Option<SystemTime>> {
+    let mut newest = None;
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let changed = if entry.file_type()?.is_dir() {
+            newest_file(&entry.path())?
+        } else {
+            Some(entry.metadata()?.modified()?)
+        };
+        newest = newest.max(changed);
+    }
+    Ok(newest)
+}
+
+/// Whether `folder` holds nothing worth keeping: no entry at all, or only a `.git` file whose `gitdir:` target is gone.
+fn counts_as_empty(folder: &Path) -> bool {
+    is_empty_folder(folder) || holds_only_a_dead_link(folder)
+}
+
+fn holds_only_a_dead_link(folder: &Path) -> bool {
+    let Ok(mut entries) = std::fs::read_dir(folder) else {
+        return false;
+    };
+    let (Some(Ok(entry)), None) = (entries.next(), entries.next()) else {
+        return false;
+    };
+    if entry.file_name() != ".git" || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+        return false;
+    }
+    std::fs::read_to_string(entry.path()).is_ok_and(|text| {
+        text.strip_prefix("gitdir:")
+            .map(str::trim)
+            .filter(|target| !target.is_empty())
+            .is_some_and(|target| matches!(folder.join(target).try_exists(), Ok(false)))
+    })
+}
+
+fn remove_dead_link(folder: &Path) -> std::io::Result<()> {
+    if holds_only_a_dead_link(folder) {
+        retried(|| std::fs::remove_file(folder.join(".git")))
+    } else {
+        Ok(())
+    }
+}
+
 /// Whether `folder` is a directory with nothing in it.
-pub(super) fn is_empty_folder(folder: &Path) -> bool {
+fn is_empty_folder(folder: &Path) -> bool {
     std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none())
 }
 
@@ -1555,13 +1677,18 @@ fn leave_folder(env: &Env<'_>, folder: &Path) {
 
 const EMPTY_DIR_TRIES: u32 = 5;
 
-/// Deletes an empty folder, retrying with a doubling wait while something briefly holds it (a scanner, a shell that
-/// is leaving); a folder that is already gone counts as deleted.
+/// Deletes an empty folder, [`retried`].
 fn remove_empty_dir(folder: &Path) -> std::io::Result<()> {
+    retried(|| std::fs::remove_dir(folder))
+}
+
+/// Runs a deletion, retrying with a doubling wait while something briefly holds a file (a scanner, a shell that is
+/// leaving); what is already gone counts as deleted.
+fn retried(delete: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     let mut wait = Duration::from_millis(100);
     let mut tries = 1;
     loop {
-        match std::fs::remove_dir(folder) {
+        match delete() {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) if tries >= EMPTY_DIR_TRIES => return Err(error),

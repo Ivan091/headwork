@@ -945,6 +945,24 @@ fn a_remove_command_that_says_not_a_working_tree_is_not_retried_as_a_refusal() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "the braces are the remove command's placeholders"
+)]
+fn what_a_failed_remove_command_leaves_in_a_forgotten_worktree_is_never_deleted() {
+    let mut w = world_removing(
+        "rm '{worktree}/.git'; git -C '{main}' worktree prune; echo boom {slug} >&2; exit 1",
+    );
+    let (task, _) = spawn_task(&mut w, "kept", false, false);
+    let worktree = w.dir.path().join("demo-kept");
+    std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+    let env = env!(w);
+    let report = close(&mut w.store, &env, task.id, None).unwrap();
+    assert_eq!(report.state, TaskState::Closing, "{report:?}");
+    assert!(worktree.join("notes.txt").exists(), "never deleted");
+}
+
+#[test]
 fn an_empty_folder_git_no_longer_counts_as_a_worktree_closes() {
     let mut w = world();
     let (task, _) = spawn_task(&mut w, "stale", false, false);
