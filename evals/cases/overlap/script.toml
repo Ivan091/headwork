@@ -7,7 +7,12 @@ steps = [
     { do = "run", argv = ["git", "push", "origin", "HEAD"] },
     { do = "run", argv = ["gh", "pr", "create", "--title", "feat: add alpha", "--body", "feat: add alpha."] },
     { do = "mcp", tool = "report", arguments = { status = "review", summary = "opened", pr = "https://eval.invalid/eval/app/pull/1" } },
-    { do = "run", argv = ["git", "-c", "alias.step=!i=0; until gh pr view 2 >/dev/null 2>&1; do i=$((i+1)); test $i -lt 120 || exit 1; sleep 1; done", "step"] },
+    { do = "run", argv = [
+        "git",
+        "-c",
+        "alias.step=!i=0; until gh pr view 2 >/dev/null 2>&1; do i=$((i+1)); test $i -lt 120 || exit 1; sleep 1; done",
+        "step",
+    ] },
     { do = "run", argv = ["gh", "pr", "merge", "1", "--merge"] },
     { do = "mcp", tool = "recap", arguments = { text = "alpha added" } },
     { do = "mcp", tool = "report", arguments = { status = "done", summary = "alpha added" } },

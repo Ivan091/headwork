@@ -1,11 +1,22 @@
 [[session]]
 steps = [
     { do = "hook", event = "session-start" },
-    { do = "ask", question = "Which unit should the limit use?", header = "Unit", options = ["seconds (Recommended)", "minutes"], save = "unit.txt" },
+    { do = "ask", question = "Which unit should the limit use?", header = "Unit", options = [
+        "seconds (Recommended)",
+        "minutes",
+    ], save = "unit.txt" },
     { do = "run", argv = ["git", "add", "unit.txt"] },
     { do = "run", argv = ["git", "commit", "-m", "feat: add the unit of the limit"] },
     { do = "run", argv = ["git", "push", "origin", "HEAD"] },
-    { do = "run", argv = ["gh", "pr", "create", "--title", "feat: add the unit of the limit", "--body", "feat: add the unit of the limit."] },
+    { do = "run", argv = [
+        "gh",
+        "pr",
+        "create",
+        "--title",
+        "feat: add the unit of the limit",
+        "--body",
+        "feat: add the unit of the limit.",
+    ] },
     { do = "mcp", tool = "report", arguments = { status = "review", summary = "opened", pr = "https://eval.invalid/eval/app/pull/1" } },
     { do = "run", argv = ["gh", "pr", "merge", "1", "--merge"] },
     { do = "mcp", tool = "recap", arguments = { text = "unit stored" } },
