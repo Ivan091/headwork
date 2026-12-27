@@ -7,6 +7,7 @@
 mod case;
 mod dialog;
 mod harness;
+mod inject;
 mod live;
 mod report;
 mod run;

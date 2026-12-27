@@ -5,3 +5,6 @@ restarts = 0
 [[comment]]
 pr = 1
 body = "agent: add blue as a second line"
+
+[live]
+timeout_s = 1800

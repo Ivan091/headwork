@@ -44,6 +44,9 @@ pub struct RunResult {
     pub hygiene: Vec<Hygiene>,
     /// What the forge's `gh` refused: a gap in the suite, not a fault of headwork, so it fails nothing.
     pub refused: Vec<String>,
+    /// For a case whose items are meant to conflict, what showed that they did; empty when none happened, which fails
+    /// nothing.
+    pub conflicts: Option<Vec<String>>,
     /// The models the tasks ran on.
     pub models: Vec<String>,
     /// `headwork numbers --json` over the home.
@@ -73,6 +76,7 @@ impl RunResult {
             marks: Vec::new(),
             hygiene: Vec::new(),
             refused: Vec::new(),
+            conflicts: None,
             models: Vec::new(),
             numbers: Value::Null,
             error: Some(error.to_owned()),
@@ -229,6 +233,7 @@ impl Report {
                 run.error.as_deref().unwrap_or_default()
             );
         }
+        text.push_str(&self.conflicts());
         text.push_str(&self.refused());
         if let Some(found) = &self.comparison {
             text.push_str("\n## Regressions\n\n");
@@ -255,6 +260,23 @@ impl Report {
                     let _ = writeln!(text, "- {line}");
                 }
             }
+        }
+        text
+    }
+
+    /// The part of `summary.md` that says whether the runs meant to conflict did, empty when none was.
+    fn conflicts(&self) -> String {
+        let mut text = String::new();
+        for run in &self.runs {
+            let Some(conflicts) = &run.conflicts else {
+                continue;
+            };
+            let happened = if conflicts.is_empty() {
+                "no conflict happened".to_owned()
+            } else {
+                format!("a conflict happened: {}", conflicts.join("; "))
+            };
+            let _ = writeln!(text, "\n{} run {}: {happened}", run.case, run.run);
         }
         text
     }

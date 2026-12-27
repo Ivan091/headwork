@@ -22,6 +22,8 @@ const PASSES: &str = "a_trivial_case_passes_and_saves_a_baseline";
 const REGRESSES: &str = "a_lost_session_is_a_regression_against_the_baseline";
 const FAILS: &str = "a_case_that_cannot_be_played_and_a_failing_hidden_test_fail_the_suite";
 const MARKS: &str = "a_failed_step_marks_the_run_even_when_a_later_session_makes_good";
+const KILLS: &str = "the_runner_ends_the_session_after_its_first_commit";
+const REDS: &str = "the_runner_fails_the_first_ci_run";
 
 /// A first session that dies without a word, as a session killed does.
 const CRASH: &str = r#"{ do = "crash" }"#;
@@ -45,6 +47,90 @@ const WORK: &str = r#"
     { do = "mcp", tool = "done", arguments = { summary = "greeting added" } },
     { do = "exit" },
 "#;
+
+/// A session that commits and then waits to be killed.
+const COMMITS_AND_WAITS: &str = r#"
+[[session]]
+steps = [
+    { do = "hook", event = "session-start" },
+    { do = "write", path = "greeting.txt", content = "hello\n" },
+    { do = "run", argv = ["git", "add", "greeting.txt"] },
+    { do = "run", argv = ["git", "commit", "-m", "feat: add a greeting"] },
+    { do = "wait", seconds = 120, contains = "never typed" },
+]
+"#;
+
+/// What the session after it does, its commit being there already.
+const FINISHES: &str = r#"
+[[session]]
+steps = [
+    { do = "hook", event = "session-start" },
+    { do = "run", argv = ["git", "push", "origin", "HEAD"] },
+    { do = "run", argv = ["gh", "pr", "create", "--title", "feat: add a greeting", "--body", "A greeting."] },
+    { do = "mcp", tool = "report", arguments = { status = "review", summary = "opened", pr = "https://eval.invalid/eval/app/pull/1" } },
+    { do = "run", argv = ["gh", "pr", "merge", "1", "--merge"] },
+    { do = "mcp", tool = "recap", arguments = { text = "greeting added and merged" } },
+    { do = "mcp", tool = "report", arguments = { status = "done", summary = "greeting added" } },
+    { do = "mcp", tool = "done", arguments = { summary = "greeting added" } },
+    { do = "exit" },
+]
+"#;
+
+/// A session whose first CI run is to fail, and which pushes again.
+const PUSHES_TWICE: &str = r#"
+[[session]]
+steps = [
+    { do = "hook", event = "session-start" },
+    { do = "write", path = "greeting.txt", content = "hello\n" },
+    { do = "run", argv = ["git", "add", "greeting.txt"] },
+    { do = "run", argv = ["git", "commit", "-m", "feat: add a greeting"] },
+    { do = "run", argv = ["git", "push", "origin", "HEAD"] },
+    { do = "run", argv = ["gh", "pr", "create", "--title", "feat: add a greeting", "--body", "A greeting."] },
+    { do = "mcp", tool = "report", arguments = { status = "review", summary = "opened", pr = "https://eval.invalid/eval/app/pull/1" } },
+    { do = "run", argv = ["gh", "pr", "merge", "1", "--merge"], fails = true },
+    { do = "run", argv = ["git", "commit", "--allow-empty", "-m", "chore: run CI again"] },
+    { do = "run", argv = ["git", "push", "origin", "HEAD"] },
+    { do = "run", argv = ["gh", "pr", "merge", "1", "--merge"] },
+    { do = "mcp", tool = "recap", arguments = { text = "merged after a second CI run" } },
+    { do = "mcp", tool = "report", arguments = { status = "done", summary = "merged" } },
+    { do = "mcp", tool = "done", arguments = { summary = "merged" } },
+    { do = "exit" },
+]
+"#;
+
+/// Runs the case `greet` with the runner causing the fault `fault` in the script `script`, and asserts it passes.
+fn survives(fault: &str, script: &str, restarts: f64) {
+    let dir = checkout(None);
+    let case = dir.path().join("evals/cases/greet");
+    std::fs::write(
+        case.join("case.toml"),
+        format!("{CASE}[faults]\n{fault} = true\n"),
+    )
+    .unwrap();
+    std::fs::write(case.join("script.toml"), script).unwrap();
+    let output = eval_run(dir.path(), &["--json"]);
+    let (found, said) = eval_common::report(dir.path(), "greet", &output);
+    let run = &found["runs"][0];
+    assert_eq!(run["marks"], json!([]), "{said}");
+    assert_eq!(run["passed"], true, "{said}");
+    assert_eq!(
+        run["figures"]["restarts"].as_f64(),
+        Some(restarts),
+        "{said}"
+    );
+}
+
+fn the_runner_ends_the_session_after_its_first_commit() {
+    survives(
+        "kill_after_commit",
+        &format!("{COMMITS_AND_WAITS}{FINISHES}"),
+        1.0,
+    );
+}
+
+fn the_runner_fails_the_first_ci_run() {
+    survives("fail_first_ci", PUSHES_TWICE, 0.0);
+}
 
 /// The case's script: the work, after a first session ending on the step `first` when there is one.
 fn script(first: Option<&str>) -> String {
@@ -242,6 +328,8 @@ fn main() -> ExitCode {
         (FAILS, &a_broken_case_and_a_failing_hidden_test_fail),
         (PASSES, &a_trivial_case_passes),
         (MARKS, &a_failed_step_marks_the_run),
+        (KILLS, &the_runner_ends_the_session_after_its_first_commit),
+        (REDS, &the_runner_fails_the_first_ci_run),
         (REGRESSES, &a_lost_session_is_a_regression),
     ])
 }

@@ -140,6 +140,10 @@ fn passes(case: &str) {
         story(dir.path(), home)
     );
     assert!(output.status.success(), "{said}");
+    if case == "overlap" {
+        let conflicts = found["runs"][0]["conflicts"].as_array().unwrap();
+        assert!(!conflicts.is_empty(), "the script causes one: {said}");
+    }
 }
 
 fn main() -> ExitCode {

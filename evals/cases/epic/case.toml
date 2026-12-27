@@ -5,13 +5,16 @@ epic = true
 
 [[item]]
 text = "First stage"
+brief = "Add the line `first` to the end of `pipeline.txt`, creating the file."
 
 [[item]]
 text = "Second stage"
+brief = "Add the line `second` to the end of `pipeline.txt`."
 after = [1]
 
 [[item]]
 text = "Third stage"
+brief = "Add the line `third` to the end of `pipeline.txt`."
 after = [2]
 
 [live]

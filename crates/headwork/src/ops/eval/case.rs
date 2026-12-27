@@ -48,6 +48,12 @@ pub(super) struct Spec {
     /// number passes when absent.
     #[serde(default)]
     pub(super) restarts: Option<usize>,
+    /// The faults the runner causes in the fake tier; the live tier takes them from `[live]`.
+    #[serde(default)]
+    pub(super) faults: Faults,
+    /// The items are meant to conflict, so the report says whether they did.
+    #[serde(default)]
+    pub(super) conflict: bool,
     /// How the live tier plays the case; without it that tier refuses the case.
     #[serde(default)]
     pub(super) live: Option<LiveSpec>,
@@ -59,6 +65,22 @@ pub(super) struct Spec {
 pub(super) struct LiveSpec {
     /// `timeout_s` of a run by the real claude.
     pub(super) timeout_s: u64,
+    /// [`Faults::kill_after_commit`] of a run by the real claude.
+    #[serde(default)]
+    pub(super) kill_after_commit: bool,
+    /// [`Faults::fail_first_ci`] of a run by the real claude.
+    #[serde(default)]
+    pub(super) fail_first_ci: bool,
+}
+
+/// What the runner breaks in a run, since a real claude would just do the work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Faults {
+    /// Ends the session's `claude` once a branch holds its first commit.
+    pub(super) kill_after_commit: bool,
+    /// The forge's first CI run fails.
+    pub(super) fail_first_ci: bool,
 }
 
 /// One `[[item]]`.
@@ -67,6 +89,9 @@ pub(super) struct LiveSpec {
 pub(super) struct Item {
     /// The item's text and title.
     pub(super) text: String,
+    /// The item's brief, when the text does not say enough.
+    #[serde(default)]
+    pub(super) brief: Option<String>,
     /// The `[[item]]` entries it waits for, numbered from 1; an epic's children only.
     #[serde(default)]
     pub(super) after: Vec<usize>,
@@ -155,12 +180,13 @@ impl Case {
         }
         if tier == Tier::Live {
             let live = spec.live.with_context(|| {
-                format!(
-                    "case `{name}` has no `[live]` table: it needs a fault the live tier cannot cause yet (#1049); name others \
-                     with `--cases`"
-                )
+                format!("case `{name}` has no `[live]` table: name others with `--cases`")
             })?;
             spec.timeout_s = live.timeout_s;
+            spec.faults = Faults {
+                kill_after_commit: live.kill_after_commit,
+                fail_first_ci: live.fail_first_ci,
+            };
         }
         let ticket_path = dir.join("ticket.md");
         let body = std::fs::read_to_string(&ticket_path)
@@ -319,6 +345,28 @@ mod tests {
         std::fs::remove_file(dir.path().join(CASES_DIR).join("a/script.toml")).unwrap();
         let live = super::load(dir.path(), &[], Tier::Live).unwrap();
         assert_eq!(live[0].spec.timeout_s, 900, "live");
+        assert_eq!(live[0].spec.faults, Faults::default(), "none asked");
+    }
+
+    #[test]
+    fn each_tier_takes_its_own_faults() {
+        let dir = tempdir();
+        write_case(
+            dir.path(),
+            "a",
+            "check = [\"git\"]\n[faults]\nfail_first_ci = true\n[live]\ntimeout_s = 9\nkill_after_commit = true\n",
+        );
+        let faults = |tier| super::load(dir.path(), &[], tier).unwrap()[0].spec.faults;
+        let fake = Faults {
+            fail_first_ci: true,
+            ..Faults::default()
+        };
+        let live = Faults {
+            kill_after_commit: true,
+            ..Faults::default()
+        };
+        assert_eq!(faults(Tier::Fake), fake, "fake");
+        assert_eq!(faults(Tier::Live), live, "live");
     }
 
     #[test]

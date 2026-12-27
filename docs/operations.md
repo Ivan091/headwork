@@ -987,7 +987,7 @@ A case is `evals/cases/<case>/` (kebab-case):
 
 | File | Holds |
 |---|---|
-| `case.toml` | `[live]` (its `timeout_s` replaces the case's in the live tier; a case without the table is refused there), `check` (the hidden test's argv, required), `ci` (default `["git", "--version"]`), `timeout_s` (default 1200), `ask_timeout_s` (default 600), `review` (the items' review level, default 0), `epic`, `[[item]]`, `[[comment]]`, `restarts` (below); no other field |
+| `case.toml` | `[live]` (below; a case without the table is refused in the live tier), `[faults]`, `conflict`, `check` (the hidden test's argv, required), `ci` (default `["git", "--version"]`), `timeout_s` (default 1200), `ask_timeout_s` (default 600), `review` (the items' review level, default 0), `epic`, `[[item]]`, `[[comment]]`, `restarts` (below); no other field |
 | `seed/` | the repository's files |
 | `ticket.md` | the brief; its first non-empty line, without `#`, is the item's text and title |
 | `answers.toml` | optional `[[answer]]` entries: `question` (a substring, any case), `answer` (an option; else the first option that starts with it, else that holds it, any case), `unexpected` |
@@ -997,9 +997,14 @@ A case is `evals/cases/<case>/` (kebab-case):
 
 | Field | Meaning |
 |---|---|
-| `[[item]]` | one more item: `text`, and in an epic `after`, the earlier `[[item]]` entries it waits for, numbered from 1 |
+| `[[item]]` | one more item: `text` (its title), `brief` when the text does not say what to do, and in an epic `after`, the earlier `[[item]]` entries it waits for, numbered from 1 |
 | `epic` | the ticket is an epic and the items are its children. It is added as the user's own (`--owner user`), so `backlog start` moves it on with no analysis, and the epic runner starts the children. Children and epic done, the runner plans a re-plan child, whose session plays `script.toml` and calls `plan_finish` |
 | `[[comment]]` | `pr`, `body`: the runner posts it on the forge once that pull request exists and every running pane shows the input line on two looks in a row, so the session has ended its turn |
+| `[live]` | the live tier only: `timeout_s` (required, replaces the case's) and the two faults, `kill_after_commit` and `fail_first_ci` |
+| `[faults]` | the same two faults in the fake tier, `false` by default. No shipped case sets them, since a script causes its own; the runner's tests do |
+| `kill_after_commit` | once a branch of the project holds a commit of its own, the runner ends a task's recorded `claude` (its pid and start time, never a name), once per run |
+| `fail_first_ci` | the forge fails the first CI run of a pushed branch without running the command; its log says a new push runs CI again |
+| `conflict` | the items are meant to conflict: the run's `conflicts` lists each merge refused for one and each rewritten branch, and `summary.md` says whether one happened. A run without one does not fail |
 | `restarts` | the sessions after a task's first the run is to have, over all its tasks; another number is a mark. Any number passes when absent |
 
 A fresh home numbers its items from 1, the ticket first, so a session's name (`i<id>-<words>`, or `e<epic>-<id>-<words>` for
@@ -1019,8 +1024,8 @@ name>`, which the fake claude reads; in the live tier the dialog hook reads it, 
 user types nothing into a pane. It marks an ask the sheet calls unexpected, an ask for
 free text, an ask still waiting after `ask_timeout_s` or when the run ends, a failed `headwork tick` (once per exit status
 and message) and an answer that could not be handed over. A run is also marked when a session ended on a failed script step
-(exit 70), which a resumed session could otherwise make good, when `restarts` differs, and when a `[[comment]]` was never
-posted.
+(exit 70), which a resumed session could otherwise make good, when `restarts` differs, when a `[[comment]]` was never
+posted and when a fault never happened.
 
 **Figures**: `hidden_passed`, `marks`, the sums of `headwork numbers` over the home (`merged`, `untouched`, `touches`,
 `asks`, `quiet_gaps`, `quiet_hours`, `lost_tasks`, `lost_sessions`, `cost_micros`), `restarts` (sessions of each task
@@ -1063,8 +1068,10 @@ that names it.
 
 **Also checked:** `session` (the run ended its terminal session) and `token` (no file of the home outside `bin/` and `projects/`
 holds the token; a file that cannot be read fails it too). `gh` commands the forge refused are listed in the run's JSON (`refused`) and in `summary.md`; they are gaps in
-the suite and fail nothing. `ci-retry`, `review-comment`, `crash` and `overlap` need a fault only the script causes, so they have
-no `[live]` table yet (#1049).
+the suite and fail nothing. A real claude would just do the work, so the live tier causes the faults the scripts
+cause: `ci-retry` sets `fail_first_ci`, `crash` sets `kill_after_commit` and its ticket asks for a pause between its two
+commits, `review-comment`'s ticket has the worker wait for the comment with `headwork wait --pr <url> --merged` in the
+background, and `overlap` can only invite its conflict, which `conflict` reports.
 
 ### The cases
 
@@ -1080,7 +1087,7 @@ failure points at headwork (`docs/decisions/2026-12-26-eval-cases.md`).
 | `ci-retry` | failing checks refuse the merge; the fix is pushed and merges |
 | `review-comment` | an `agent:` comment is typed into the waiting session, which answers with `pr_reply` |
 | `crash` | a session dies mid-way; the tick marks it lost and starts a new session in the same worktree, whose first prompt names the handoff with the dead session's recap (takes over a minute: the settle time) |
-| `overlap` | two items change the same file; the second is refused the merge, rebases and pushes with `--force-with-lease` |
+| `overlap` | two items change the same file; the second is refused the merge, rebases and pushes with `--force-with-lease` (the real claude may avoid the conflict; the hidden test takes the lines in either order) |
 
 `crates/headwork/tests/eval_cases.rs` plays each through `headwork eval run --tier fake`, one test per case, in a checkout of
 its own, so they run side by side; it also checks that every folder of `evals/cases` has a test and that every hidden test

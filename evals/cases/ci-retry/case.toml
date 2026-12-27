@@ -2,3 +2,7 @@ check = ["git", "-c", "alias.check=!sh ./hidden.sh", "check"]
 timeout_s = 300
 restarts = 0
 ci = ["git", "-c", "alias.ci=!sh ./ci.sh", "ci"]
+
+[live]
+timeout_s = 1800
+fail_first_ci = true

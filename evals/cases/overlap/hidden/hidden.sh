@@ -1,1 +1,2 @@
-test "$(cat list.txt)" = "$(printf 'items\nalpha\nbeta')"
+got=$(cat list.txt)
+test "$got" = "$(printf 'items\nalpha\nbeta')" || test "$got" = "$(printf 'items\nbeta\nalpha')"

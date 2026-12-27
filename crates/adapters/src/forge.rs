@@ -505,6 +505,12 @@ fn make_executable(_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What CI prints for the run [`Repo::fail_next_ci`] fails.
+const CUED_FAILURE: &str = "ci: the runner failed before the command ran; this forge has no rerun, so a new push runs CI again";
+
+/// The file of a repository that records its conflicts.
+const CONFLICTS: &str = "conflicts.log";
+
 /// One repository of the forge.
 #[derive(Debug, Clone)]
 pub struct Repo {
@@ -539,6 +545,36 @@ impl Repo {
     pub fn fail_next_ci(&self) -> Result<()> {
         let switch = self.dir.join("fail-once");
         std::fs::write(&switch, "").map_err(io_at(&switch))
+    }
+
+    /// Whether the switch of [`Repo::fail_next_ci`] is still unused.
+    #[must_use]
+    pub fn ci_failure_pending(&self) -> bool {
+        self.dir.join("fail-once").is_file()
+    }
+
+    /// What showed a conflict so far: a merge refused for one, and a pushed branch whose history was rewritten.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the record cannot be read.
+    pub fn conflicts(&self) -> Result<Vec<String>> {
+        let path = self.dir.join(CONFLICTS);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(io_at(&path)(error)),
+        }
+    }
+
+    fn note_conflict(&self, line: &str) -> Result<()> {
+        let path = self.dir.join(CONFLICTS);
+        File::options()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| writeln!(file, "{line}"))
+            .map_err(io_at(&path))
     }
 
     /// Holds the repository's lock until the returned file is dropped, so numbers and lists are not written over.
@@ -866,6 +902,7 @@ impl Repo {
         let commit = match method {
             Method::FastForward => {
                 if !run_git(&origin, &["merge-base", "--is-ancestor", &base, &head])?.success() {
+                    self.note_conflict(&format!("merge of #{number} refused: no fast-forward"))?;
                     return refused("the base branch cannot be fast-forwarded: rebase first");
                 }
                 head.clone()
@@ -873,6 +910,7 @@ impl Repo {
             Method::MergeCommit => {
                 let (mergeable, tree) = self.mergeable(&base, &head)?;
                 if mergeable != Mergeable::Mergeable {
+                    self.note_conflict(&format!("merge of #{number} refused: conflicting"))?;
                     return refused("the merge commit cannot be cleanly created");
                 }
                 let message = format!(
@@ -963,6 +1001,26 @@ impl Repo {
         Ok(read_json::<Ci>(&self.dir.join("ci.json"))?.map_or_else(Vec::new, |ci| ci.command))
     }
 
+    /// Records the pushed line `old new ref` when `new` does not continue `old`.
+    fn note_rewrite(&self, line: &str) -> Result<()> {
+        let mut words = line.split_whitespace();
+        let (Some(old), Some(new), Some(name)) = (words.next(), words.next(), words.next()) else {
+            return Ok(());
+        };
+        let Some(branch) = name.strip_prefix("refs/heads/") else {
+            return Ok(());
+        };
+        let zero = |commit: &str| commit.bytes().all(|byte| byte == b'0');
+        if zero(old) || zero(new) {
+            return Ok(());
+        }
+        let continued = run_git(&self.origin(), &["merge-base", "--is-ancestor", old, new])?;
+        if continued.success() {
+            return Ok(());
+        }
+        self.note_conflict(&format!("branch {branch} was rewritten"))
+    }
+
     /// Takes the lines a `post-receive` hook is fed: marks the checks of every pushed branch but the default one pending,
     /// then runs CI on each and writes what it came to.
     ///
@@ -971,6 +1029,9 @@ impl Repo {
     /// Fails when git or a file of the forge cannot be read or written; a CI command that fails is a failed check.
     pub fn receive(&self, lines: &str) -> Result<()> {
         let default = self.default_branch()?;
+        for line in lines.lines() {
+            self.note_rewrite(line)?;
+        }
         let pushed: Vec<(&str, &str)> = lines
             .lines()
             .filter_map(|line| {
@@ -1022,7 +1083,7 @@ impl Repo {
     /// [`Repo::fail_next_ci`] is used up instead.
     fn run_ci(&self, commit: &str) -> Result<(bool, String)> {
         if std::fs::remove_file(self.dir.join("fail-once")).is_ok() {
-            return Ok((false, "ci: failed on cue".to_owned()));
+            return Ok((false, CUED_FAILURE.to_owned()));
         }
         let command_line = self.ci()?;
         let Some((program, args)) = command_line.split_first() else {

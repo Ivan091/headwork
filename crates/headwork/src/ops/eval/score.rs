@@ -88,6 +88,11 @@ pub(super) fn score(
         marks,
         hygiene,
         refused: refused(home),
+        conflicts: case
+            .spec
+            .conflict
+            .then(|| Forge::of_home(home).repo(PROJECT)?.conflicts())
+            .transpose()?,
         models: ended.models,
         numbers,
         error: None,
