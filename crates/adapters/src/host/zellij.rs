@@ -3211,6 +3211,19 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         self.runner.attach_foreground(session)
     }
 
+    fn end_own_session(&self) -> Result<bool, HostError> {
+        let Some(own) = &self.own_session else {
+            return Ok(true);
+        };
+        let sessions = self.session_list_afresh()?;
+        if !sessions.is_live(own) && !sessions.is_exited(own) {
+            return Ok(true);
+        }
+        self.end_session(own)?;
+        drop(std::fs::remove_dir_all(self.labels.join(own)));
+        Ok(false)
+    }
+
     fn end_control_sessions(&self, workspaces: &[&str]) -> Result<Vec<String>, HostError> {
         let sessions = self.session_list()?;
         let names = std::iter::once(CONTROL_SESSION.to_owned())

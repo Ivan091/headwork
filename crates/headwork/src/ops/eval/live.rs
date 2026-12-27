@@ -7,7 +7,6 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use headwork_adapters::host::WorkspaceId;
 use headwork_adapters::timed;
 use serde_json::{Map, Value, json};
 
@@ -198,15 +197,10 @@ pub(super) fn claude_version() -> Result<String> {
 pub(super) fn end_session(home: &Home) -> Result<()> {
     let session = home.eval_session().context("not an eval home")?;
     let host = super::super::host_for(home, &home.load_config()?)?;
-    let workspace = WorkspaceId(session.clone());
-    if !host.workspace_exists(&workspace)? {
-        return Ok(());
-    }
-    host.close_workspace(&workspace)?;
     let deadline = Instant::now() + END_WAIT;
-    while host.workspace_exists(&workspace)? {
+    while !host.end_own_session()? {
         if Instant::now() >= deadline {
-            bail!("the terminal session {session} still runs");
+            bail!("the terminal session {session} is still there");
         }
         std::thread::sleep(END_POLL);
     }
