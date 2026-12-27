@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use headwork_core::config::HostChoice;
@@ -56,6 +57,9 @@ impl HomeClass {
     }
 }
 
+/// How long a claimed close may take before it is logged as `close-slow`.
+const SLOW_CLOSE: Duration = Duration::from_secs(10);
+
 /// A located home folder.
 #[derive(Debug, Clone)]
 pub struct Home {
@@ -65,6 +69,7 @@ pub struct Home {
     claude_dir: PathBuf,
     class: HomeClass,
     whereabouts: Whereabouts,
+    slow_close: Duration,
 }
 
 impl Home {
@@ -104,6 +109,7 @@ impl Home {
                 whereabouts: Whereabouts::of(&user_dir),
                 user_dir,
                 class,
+                slow_close: SLOW_CLOSE,
             });
         }
         let claude_json = std::env::var_os(CLAUDE_JSON_VAR)
@@ -123,6 +129,7 @@ impl Home {
             claude_json,
             claude_dir,
             class,
+            slow_close: SLOW_CLOSE,
         })
     }
 
@@ -190,6 +197,19 @@ impl Home {
     pub fn with_claude_dir(mut self, dir: PathBuf) -> Self {
         self.claude_dir = dir;
         self
+    }
+
+    /// The same home with another limit above which a close is logged as slow.
+    #[must_use]
+    pub const fn with_slow_close(mut self, slow: Duration) -> Self {
+        self.slow_close = slow;
+        self
+    }
+
+    /// How long a claimed close may take before it is logged as `close-slow`.
+    #[must_use]
+    pub const fn slow_close(&self) -> Duration {
+        self.slow_close
     }
 
     /// The user's Claude folder, which holds `settings.json`: `$HEADWORK_CLAUDE_DIR`, else `$CLAUDE_CONFIG_DIR`, else
@@ -695,7 +715,7 @@ fn classed_root(root: PathBuf) -> Result<(PathBuf, HomeClass)> {
 const LINK_LOOKS: u32 = 3;
 
 /// The pause between two of the [`LINK_LOOKS`].
-const LINK_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+const LINK_PAUSE: Duration = Duration::from_millis(100);
 
 /// A file with more than one hard link: how many it has, how many of them the home holds, and one of them.
 struct Linked {

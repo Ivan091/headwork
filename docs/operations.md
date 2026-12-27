@@ -400,6 +400,10 @@ Nothing is asked while the machine parks, is parked or resumes.
 
 Decision: `docs/decisions/2026-12-25-headwork-asks-the-user.md`.
 
+A close that seems stuck says what it waits for: `headwork close <task>`, or the task's `close-claimed` event, names the
+step of the finisher that holds it and for how long. A close that took over 10 s leaves a `close-slow` event with every
+step's time (`headwork log`).
+
 A terminal host that cannot be run at all (`zellij` fails to start, or `ping` finds it not running) is one tick error,
 `tick-error:host`, however many stages, tasks and sessions met it. It marks no task lost on the host's word; a session whose
 process is gone is still marked lost. Automatic resumes, pull request comment relaunches and desk restarts `ping` the host

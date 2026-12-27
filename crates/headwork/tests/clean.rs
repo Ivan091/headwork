@@ -404,7 +404,7 @@ fn gc_runs_only_where_no_main_only_task_runs() {
 }
 
 #[test]
-fn clean_deletes_the_close_locks_of_closed_tasks_only() {
+fn clean_deletes_the_close_locks_and_step_files_of_closed_tasks_only() {
     let mut w = world();
     let closed = spawn_task(&mut w, "sand", false);
     let held = spawn_task(&mut w, "silt", false);
@@ -433,6 +433,14 @@ fn clean_deletes_the_close_locks_of_closed_tasks_only() {
     ] {
         std::fs::write(path, "").unwrap();
     }
+    let step = |name: &str| folder.join(format!("{name}.step"));
+    let closed_step = step(&closed.id.to_string());
+    let held_step = step(&held.id.to_string());
+    let live_step = step(&live.id.to_string());
+    let orphan_step = step("9999");
+    for path in [&closed_step, &held_step, &live_step, &orphan_step] {
+        std::fs::write(path, "").unwrap();
+    }
     let holder = std::fs::OpenOptions::new()
         .write(true)
         .open(&held_lock)
@@ -440,13 +448,20 @@ fn clean_deletes_the_close_locks_of_closed_tasks_only() {
     holder.try_lock().unwrap();
 
     let planned = run(&mut w, true, false);
-    assert_eq!(planned.locks.removed, 1, "{planned:?}");
-    assert!(closed_lock.exists(), "a dry run changes nothing");
+    assert_eq!(planned.locks.removed, 2, "{planned:?}");
+    assert!(
+        closed_lock.exists() && closed_step.exists(),
+        "a dry run changes nothing"
+    );
 
     let done = run(&mut w, false, false);
-    assert_eq!(done.locks.removed, 1, "{done:?}");
+    assert_eq!(done.locks.removed, 2, "{done:?}");
     assert!(done.locks.errors.is_empty(), "{done:?}");
     assert!(!closed_lock.exists(), "the closed task's lock went");
+    assert!(!closed_step.exists(), "and its left step file");
+    for stays in [&held_step, &live_step, &orphan_step] {
+        assert!(stays.exists(), "{stays:?} stays");
+    }
     assert!(held_lock.exists(), "a lock a finisher holds stays");
     for stays in [&live_lock, &orphan_lock, &stray, &named_oddly] {
         assert!(stays.exists(), "{stays:?} stays");
