@@ -38,3 +38,18 @@ Claude Code 2.1.358 on Windows, interactive, `--permission-mode auto`, a fresh `
 - **The run looks for the token in what it leaves,** and drops a result that holds it.
 - **A case joins the live tier with a `[live]` table,** so one that needs an injected fault is refused by name instead of failing
   after it was paid for.
+
+## What the first paid runs show
+
+`ambiguous` and `greenfield`, once each on Sonnet, on Windows: both passed untouched, for $0.27 in 232 s and $0.29 in 308 s.
+
+- The hook's answer reaches Claude as if the user had picked it, and headwork records the ask as answered.
+- The instructions of the checkout around the home (this repository's `CLAUDE.md`) are not in the transcripts; the user's are.
+- The session ids and home paths are in none of `~/.claude.json`, `~/.headwork/state.db` and the user's `~/.claude`, apart from the
+  transcript of the session that ran the eval.
+- Closing the last tab ends the Zellij session, which then stays listed as `EXITED`. The run ends its session with
+  `end_own_session`, which deletes that entry too.
+- The forge refused `gh auth token` and a `gh issue list` of `anthropics/claude-code` in both runs. The worker's transcript has
+  neither command.
+- The close of `greenfield` held its claim for 146 s after the session had left, against 3 s for `ambiguous`. The cause is not
+  known.
