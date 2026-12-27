@@ -1,3 +1,6 @@
 check = ["git", "-c", "alias.check=!sh ./hidden.sh", "check"]
 timeout_s = 300
 restarts = 0
+
+[live]
+timeout_s = 1800

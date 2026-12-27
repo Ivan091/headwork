@@ -10,17 +10,22 @@ mod common;
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use headwork::home::Home;
+use headwork::ops::eval::{Patience, answer_dialog};
+use headwork::ops::launch::{StartMode, claude_command_with};
+use headwork::ops::plugin_files;
 use headwork::ops::session_procs;
 use headwork_adapters::proc::{self, ProcessIdentity, RecordedPid};
 use headwork_adapters::runtime::{ENV_ROLE, ENV_SESSION};
 use headwork_adapters::spawn::Logged;
 use headwork_core::backlog::TaskHolds;
 use headwork_core::{
-    Actor, CloseMode, MergeMode, PermissionMode, ProjectName, Role, Slug, TaskRequest, TaskShape,
+    Actor, AskKind, CloseMode, MergeMode, PermissionMode, ProjectName, Role, Slug, TaskRequest,
+    TaskShape,
 };
-use headwork_store::{Launched, NewSession, NewTask, Store, TaskId};
+use headwork_store::{Launched, NewAsk, NewSession, NewTask, Store, TaskId};
 
 /// A temporary git checkout to make eval homes in.
 struct Checkout {
@@ -766,4 +771,279 @@ fn a_tick_and_a_rule_over_an_eval_home_leave_the_machine_and_github_alone() {
         "each names a stage"
     );
     assert_eq!(eval, expected, "a full pass but for the machine's stages");
+}
+
+/// What Claude Code hands the hook of an `AskUserQuestion` call with `questions`.
+fn asked(questions: &[&str]) -> serde_json::Value {
+    let questions: Vec<serde_json::Value> = questions
+        .iter()
+        .map(|question| {
+            serde_json::json!({
+                "question": question,
+                "header": "Unit",
+                "options": [{ "label": "seconds" }, { "label": "minutes" }],
+                "multiSelect": false,
+            })
+        })
+        .collect();
+    serde_json::json!({ "tool_name": "AskUserQuestion", "tool_input": { "questions": questions } })
+}
+
+/// A live eval home with the running session `s-1`, named `thing`.
+fn live_home(checkout: &Checkout) -> (Home, Store) {
+    let root = checkout.init("live");
+    with_project(&root, "");
+    std::fs::write(root.join("live"), "").unwrap();
+    let home = Home::at(Some(root)).unwrap();
+    let mut store = home.open_store().unwrap();
+    add_session(&home, &mut store, Role::Worker, None);
+    (home, store)
+}
+
+/// Opens the ask of the session's own dialog, as headwork's hook does.
+fn open_ask(store: &mut Store, question: &str) -> i64 {
+    let ask = NewAsk {
+        task_id: None,
+        session_id: Some("s-1".to_owned()),
+        kind: AskKind::Question,
+        question: question.to_owned(),
+        options: vec!["seconds".to_owned(), "minutes".to_owned()],
+        header: Some("Unit".to_owned()),
+    };
+    store.open_ask(&ask, Actor::Hook).unwrap().0
+}
+
+const SHORT: Patience = Patience {
+    ask: Duration::from_millis(300),
+    answer: Duration::from_millis(600),
+};
+
+/// The runner's part of one dialog: waits for the questions the hook of the session `thing` writes, checks them and writes
+/// `answers`.
+fn answer_as_the_runner(
+    home: &Path,
+    ask: i64,
+    input: &serde_json::Value,
+    answers: &serde_json::Value,
+) {
+    let folder = home.join("answers");
+    let question_file = folder.join("thing.asked.json");
+    let deadline = Instant::now() + PLAYED.ask;
+    let asked: serde_json::Value = loop {
+        if let Some(asked) = std::fs::read_to_string(&question_file)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+        {
+            break asked;
+        }
+        assert!(Instant::now() < deadline, "no {}", question_file.display());
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(asked["ask"], ask, "{asked}");
+    assert_eq!(asked["input"], input["tool_input"], "{asked}");
+    let handed = serde_json::json!({ "ask": ask, "answers": answers });
+    std::fs::write(folder.join("thing"), handed.to_string()).unwrap();
+}
+
+/// Checks what the hook printed for the call `input` answered with `answers`.
+fn assert_allowed(
+    said: &serde_json::Value,
+    input: &serde_json::Value,
+    answers: &serde_json::Value,
+) {
+    let said = &said["hookSpecificOutput"];
+    assert_eq!(said["hookEventName"], "PreToolUse", "{said}");
+    assert_eq!(said["permissionDecision"], "allow", "{said}");
+    let updated = &said["updatedInput"];
+    assert_eq!(
+        updated["questions"], input["tool_input"]["questions"],
+        "the call as it was: {said}"
+    );
+    assert_eq!(&updated["answers"], answers, "{said}");
+}
+
+/// The answer `minutes` to each of `questions`.
+fn minutes(questions: &[&str]) -> serde_json::Value {
+    let answers: serde_json::Map<String, serde_json::Value> = questions
+        .iter()
+        .map(|question| ((*question).to_owned(), "minutes".into()))
+        .collect();
+    answers.into()
+}
+
+const PLAYED: Patience = Patience {
+    ask: Duration::from_secs(20),
+    answer: Duration::from_secs(20),
+};
+
+#[test]
+fn the_dialog_hook_allows_the_call_with_the_answer_of_every_question() {
+    let checkout = Checkout::new();
+    let (home, mut store) = live_home(&checkout);
+    for questions in [
+        vec!["Which unit?"],
+        vec!["Which unit?", "Which file?", "Which day?"],
+    ] {
+        let ask = open_ask(&mut store, questions[0]);
+        let answers = minutes(&questions);
+        let input = asked(&questions);
+        let said = std::thread::scope(|scope| {
+            let hook = scope.spawn(|| answer_dialog(&home, "s-1", &input, PLAYED));
+            answer_as_the_runner(home.root(), ask, &input, &answers);
+            hook.join().unwrap().unwrap().unwrap()
+        });
+        assert_allowed(&said, &input, &answers);
+        assert_eq!(
+            std::fs::read_dir(home.root().join("answers"))
+                .unwrap()
+                .count(),
+            0,
+            "nothing is left for the next ask"
+        );
+    }
+}
+
+/// The arguments the dialog hook of the plugin written for `home` passes to headwork.
+fn dialog_hook_arguments(home: &Home) -> Vec<String> {
+    let plugin = plugin_files::write(home, Path::new("S:/bin/headwork.exe")).unwrap();
+    let hooks = std::fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap();
+    let hooks: serde_json::Value = serde_json::from_str(&hooks).unwrap();
+    let command = hooks["hooks"]["PreToolUse"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["matcher"] == "AskUserQuestion")
+        .and_then(|entry| entry["hooks"][0]["command"].as_str())
+        .unwrap();
+    let (_, arguments) = command.rsplit_once('"').unwrap();
+    arguments.split_whitespace().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_dialog_hook_command_prints_the_answer() {
+    let checkout = Checkout::new();
+    let (home, mut store) = live_home(&checkout);
+    let ask = open_ask(&mut store, "Which unit?");
+    let input = asked(&["Which unit?"]);
+    let answers = minutes(&["Which unit?"]);
+    let arguments = dialog_hook_arguments(&home);
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let hook = checkout
+        .command(Some(home.root()), &arguments)
+        .env(ENV_SESSION, "s-1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn_logged()
+        .unwrap();
+    let mut hook = common::Running::new(hook);
+    hook.input(&input.to_string());
+    answer_as_the_runner(home.root(), ask, &input, &answers);
+    let output = hook.output();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let said = serde_json::from_slice(&output.stdout).unwrap();
+    assert_allowed(&said, &input, &answers);
+}
+
+#[test]
+fn the_dialog_hook_leaves_a_refused_an_unanswered_and_an_ordinary_call_alone() {
+    let checkout = Checkout::new();
+    let (home, mut store) = live_home(&checkout);
+    let input = asked(&["Which unit?"]);
+    let silent = |home: &Home| answer_dialog(home, "s-1", &input, SHORT).unwrap();
+    assert_eq!(silent(&home), None, "headwork refused the call");
+    let ask = open_ask(&mut store, "Another question?");
+    assert_eq!(silent(&home), None, "the ask of another call");
+    let own = open_ask(&mut store, "Which unit?");
+    assert_eq!(silent(&home), None, "no answer came");
+    let folder = home.root().join("answers");
+    let stale = serde_json::json!({ "ask": ask, "answers": { "Which unit?": "seconds" } });
+    std::fs::write(folder.join("thing"), stale.to_string()).unwrap();
+    assert_eq!(silent(&home), None, "the answer of ask {ask}, not of {own}");
+    assert!(!folder.join("thing").exists(), "a stale answer is dropped");
+    std::fs::remove_file(home.root().join("live")).unwrap();
+    assert!(
+        answer_dialog(&home, "s-1", &input, SHORT).is_err(),
+        "a home that is not live answers no dialog"
+    );
+}
+
+#[test]
+fn a_session_of_an_eval_home_starts_without_remote_control() {
+    let checkout = Checkout::new();
+    let root = checkout.init("case");
+    with_project(&root, "");
+    let home = Home::at(Some(root)).unwrap();
+    let mut store = home.open_store().unwrap();
+    add_session(&home, &mut store, Role::Worker, None);
+    let (row, task) = store.session("s-1").unwrap().unwrap();
+    let task = store.task(task.unwrap()).unwrap();
+    let config = home.load_config().unwrap();
+    let command = claude_command_with(
+        &home,
+        &config,
+        &task,
+        &row,
+        (home.root(), Path::new("S:/bin/headwork.exe")),
+        (StartMode::New, &[]),
+    )
+    .unwrap();
+    let args: Vec<_> = command.get_args().collect();
+    assert!(
+        !args.iter().any(|arg| *arg == "--remote-control"),
+        "{args:?}"
+    );
+    assert!(args.iter().any(|arg| *arg == "-n"), "still named: {args:?}");
+}
+
+#[test]
+fn the_live_tier_without_a_token_or_for_a_case_with_a_fault_starts_nothing() {
+    let checkout = Checkout::new();
+    let user = checkout.dir.path().join("user");
+    std::fs::create_dir_all(user.join(".headwork")).unwrap();
+    let case = checkout.dir.path().join("evals/cases/a");
+    std::fs::create_dir_all(case.join("hidden")).unwrap();
+    std::fs::write(case.join("ticket.md"), "# A\n").unwrap();
+    let run = || {
+        checkout
+            .command(None, &["eval", "run", "--tier", "live"])
+            .env("USERPROFILE", &user)
+            .env("HOME", &user)
+            .output_logged()
+            .unwrap()
+    };
+    std::fs::write(case.join("case.toml"), "check = [\"git\"]\n").unwrap();
+    let fault = run();
+    assert!(!fault.status.success(), "refused");
+    assert!(stderr(&fault).contains("[live]"), "{}", stderr(&fault));
+    std::fs::write(
+        case.join("case.toml"),
+        "check = [\"git\"]\n[live]\ntimeout_s = 5\n",
+    )
+    .unwrap();
+    let missing = run();
+    assert!(!missing.status.success(), "refused");
+    assert!(
+        stderr(&missing).contains("claude setup-token"),
+        "{}",
+        stderr(&missing)
+    );
+    let secret = "sk-ant-oat01-secret";
+    std::fs::write(
+        user.join(".headwork/claude-eval-token"),
+        format!("{secret} {secret}\n"),
+    )
+    .unwrap();
+    let malformed = run();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&malformed.stdout),
+        stderr(&malformed)
+    );
+    assert!(!malformed.status.success(), "refused");
+    assert!(!said.contains(secret), "the token is never shown: {said}");
+    assert!(
+        !checkout.dir.path().join("target/headwork-eval").exists(),
+        "no home was made"
+    );
 }

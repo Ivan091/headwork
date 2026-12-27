@@ -28,6 +28,7 @@ const SKILLS: &[(&str, &str)] = &[(
     include_str!("../../../../plugin/skills/todo/SKILL.md"),
 )];
 
+const HOOKS_FILE: &str = "hooks/hooks.json";
 const SKILLS_DIR: &str = "skills";
 const SETTINGS_FILE: &str = "settings.json";
 
@@ -46,10 +47,7 @@ pub fn render(exe: &Path) -> Vec<(&'static str, String)> {
     let quoted = serde_json::to_string(&slashed(exe)).unwrap_or_default();
     let program = quoted.trim_matches('"');
     let mut files = vec![
-        (
-            "hooks/hooks.json",
-            HOOKS.replace(HOOKS_PLACEHOLDER, program),
-        ),
+        (HOOKS_FILE, HOOKS.replace(HOOKS_PLACEHOLDER, program)),
         (".mcp.json", MCP.replace(MCP_PLACEHOLDER, program)),
         (".claude-plugin/plugin.json", MANIFEST.to_owned()),
         (SETTINGS_FILE, SETTINGS.replace(MCP_PLACEHOLDER, program)),
@@ -60,6 +58,24 @@ pub fn render(exe: &Path) -> Vec<(&'static str, String)> {
             .map(|(path, text)| (*path, (*text).to_owned())),
     );
     files
+}
+
+/// `hooks` with the one that answers dialogs in a live eval home ([`super::eval::answer_dialog`]) beside headwork's own.
+fn with_dialog_hook(hooks: &str, exe: &Path) -> Result<String> {
+    let mut parsed: serde_json::Value =
+        serde_json::from_str(hooks).context("the plugin's hooks are not JSON")?;
+    parsed["hooks"]["PreToolUse"]
+        .as_array_mut()
+        .context("the plugin has no PreToolUse hooks")?
+        .push(serde_json::json!({
+            "matcher": "AskUserQuestion",
+            "hooks": [{
+                "type": "command",
+                "command": format!("\"{}\" eval answer-dialog", slashed(exe)),
+                "timeout": super::eval::HOOK_TIMEOUT_S,
+            }],
+        }));
+    Ok(parsed.to_string())
 }
 
 /// The text of `layer` (a settings file) with `pins` (another) on top: objects merge key by key, arrays join with the
@@ -166,7 +182,10 @@ fn remove_stale_skills(root: &Path) -> Result<()> {
 /// Fails when a folder cannot be created or a file cannot be written.
 pub fn write(home: &Home, exe: &Path) -> Result<PathBuf> {
     let root = dir(home);
-    for (relative, text) in render(exe) {
+    for (relative, mut text) in render(exe) {
+        if relative == HOOKS_FILE && home.is_live() {
+            text = with_dialog_hook(&text, exe)?;
+        }
         let path = root.join(relative);
         if std::fs::read_to_string(&path).is_ok_and(|current| current == text) {
             continue;
@@ -250,6 +269,31 @@ mod tests {
             parsed["mcpServers"]["headwork"]["command"],
             "C:/a b/\"q\".exe"
         );
+    }
+
+    #[test]
+    fn only_a_live_eval_home_gets_the_hook_that_answers_dialogs() {
+        let dir = crate::test_tmp::tempdir();
+        let home = Home::at(Some(dir.path().join("target/headwork-eval/case"))).unwrap();
+        let hooks = || -> serde_json::Value {
+            let root = write(&home, Path::new("S:/a/headwork.exe")).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(root.join(HOOKS_FILE)).unwrap()).unwrap()
+        };
+        let before = hooks();
+        let own = before["hooks"]["PreToolUse"].as_array().unwrap().clone();
+        assert!(!before.to_string().contains("answer-dialog"), "{before}");
+        std::fs::write(home.root().join(crate::home::LIVE_MARKER), "").unwrap();
+        let live = hooks();
+        let entries = live["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(entries[..own.len()], own[..], "headwork's own stay");
+        let added = &entries[own.len()];
+        assert_eq!(added["matcher"], "AskUserQuestion", "{added}");
+        let hook = &added["hooks"][0];
+        assert_eq!(
+            hook["command"], "\"S:/a/headwork.exe\" eval answer-dialog",
+            "{added}"
+        );
+        assert!(hook["timeout"].as_u64().unwrap() > 600, "{added}");
     }
 
     #[test]

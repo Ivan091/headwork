@@ -520,11 +520,25 @@ pub fn parse_tabs(text: &str) -> Result<Vec<ListedTab>, serde_json::Error> {
     serde_json::from_str(text)
 }
 
-fn inherited_variables_to_drop() -> Vec<String> {
+/// The variables of this process that the server of the session `args` attach to must not get.
+fn inherited_variables_to_drop(args: &[&str]) -> Vec<String> {
     let names: Vec<String> = std::env::vars_os()
         .filter_map(|(name, _)| name.into_string().ok())
         .collect();
-    variables_to_drop(names.iter().map(String::as_str))
+    server_variables_to_drop(names.iter().map(String::as_str), args)
+}
+
+/// [`variables_to_drop`], but the login token of the live eval tier stays for the session of an eval home, and for no other.
+fn server_variables_to_drop<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    args: &[&str],
+) -> Vec<String> {
+    let eval = args
+        .iter()
+        .any(|arg| arg.starts_with(headwork_core::sandbox::EVAL_SESSION_PREFIX));
+    let mut dropped = variables_to_drop(names);
+    dropped.retain(|name| !(eval && name == crate::runtime::ENV_EVAL_TOKEN));
+    dropped
 }
 
 /// The one session that holds the desk and every console as tabs when `zellij_sessions = "project"`.
@@ -666,7 +680,7 @@ impl Cli {
     fn attach_command(&self, args: &[&str], cwd: &Path) -> Command {
         let mut command = self.server_command(args);
         command.current_dir(cwd);
-        for name in inherited_variables_to_drop() {
+        for name in inherited_variables_to_drop(args) {
             command.env_remove(name);
         }
         command
@@ -802,7 +816,7 @@ impl Cli {
                 command.env(name, value);
             }
         }
-        for name in inherited_variables_to_drop() {
+        for name in inherited_variables_to_drop(args) {
             command.env_remove(name);
         }
         for name in OWN_VARS {
@@ -905,7 +919,7 @@ impl Runner for Cli {
         let args = ["attach", session];
         guard(&args)?;
         let mut command = self.server_command(&args);
-        for name in inherited_variables_to_drop() {
+        for name in inherited_variables_to_drop(&args) {
             command.env_remove(name);
         }
         let status = command.status().map_err(|source| HostError::Run {
@@ -3197,6 +3211,19 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         self.runner.attach_foreground(session)
     }
 
+    fn end_own_session(&self) -> Result<bool, HostError> {
+        let Some(own) = &self.own_session else {
+            return Ok(true);
+        };
+        let sessions = self.session_list_afresh()?;
+        if !sessions.is_live(own) && !sessions.is_exited(own) {
+            return Ok(true);
+        }
+        self.end_session(own)?;
+        drop(std::fs::remove_dir_all(self.labels.join(own)));
+        Ok(false)
+    }
+
     fn end_control_sessions(&self, workspaces: &[&str]) -> Result<Vec<String>, HostError> {
         let sessions = self.session_list()?;
         let names = std::iter::once(CONTROL_SESSION.to_owned())
@@ -3729,6 +3756,23 @@ mod tests {
                 .iter()
                 .any(|(name, value)| *name == "LANG" && value.ends_with("UTF-8"))
         );
+    }
+
+    #[test]
+    fn only_the_server_of_an_eval_session_gets_the_login_token() {
+        let names = ["HEADWORK_EVAL_TOKEN", "HEADWORK_TASK", "CLAUDE_X", "PATH"];
+        assert_eq!(
+            super::server_variables_to_drop(names, &["attach", "-b", "hw-eval-case"]),
+            ["HEADWORK_TASK", "CLAUDE_X"],
+            "an eval session"
+        );
+        for session in ["headwork-all", "my-hw-eval-case"] {
+            assert_eq!(
+                super::server_variables_to_drop(names, &["attach", "-b", session]),
+                ["HEADWORK_EVAL_TOKEN", "HEADWORK_TASK", "CLAUDE_X"],
+                "{session}"
+            );
+        }
     }
 
     #[test]

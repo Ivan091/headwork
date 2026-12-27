@@ -1,0 +1,14 @@
+id = "2026-12-27-live-eval-token"
+title = "Optional: a login token for the live eval tier"
+since = "2026-12-27"
+requires = ["headwork"]
+why = """`headwork eval run --tier live` plays eval cases with a real, paid Claude and logs it in with a token from \
+~/.headwork/claude-eval-token (docs/operations.md, "The live tier"). Without the file only that tier is refused. A machine \
+that does not run it does nothing."""
+check = "test -s ~/.headwork/claude-eval-token"
+
+[[step]]
+kind = "user"
+say = """Only if you want to run the live tier here: run `claude setup-token` in a terminal and save the token it prints as \
+the only line of ~/.headwork/claude-eval-token. Do not set CLAUDE_CODE_OAUTH_TOKEN for the whole user: it replaces the normal \
+login and switches Remote Control off."""

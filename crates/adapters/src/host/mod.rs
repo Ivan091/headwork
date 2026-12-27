@@ -587,6 +587,17 @@ pub trait TerminalHost: fmt::Debug {
         )))
     }
 
+    /// Ends the one session a host kept to its own session holds, live or exited, with every tab in it, and drops its
+    /// saved state. Returns whether nothing of it was left to end, so a caller repeats the call until it is `true`. A
+    /// host that shares its sessions ends nothing and returns `true`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the host cannot be reached or refuses the command.
+    fn end_own_session(&self) -> Result<bool, HostError> {
+        Ok(true)
+    }
+
     /// Ends the shared control place and the sessions of the per-role workspaces `workspaces` (the desk's and the
     /// consoles'), so the next [`TerminalHost::ensure_control_tab`] makes them again. Returns the names of the
     /// sessions ended. A host with no such sessions ends nothing. Task sessions are never touched.

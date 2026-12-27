@@ -418,6 +418,48 @@ fn a_session_whose_touch_failed_is_not_touched_again_on_the_next_pass() {
 }
 
 #[test]
+fn a_host_kept_to_one_session_ends_it_live_or_exited_and_no_other() {
+    let own = "hw-eval-demo";
+    let live_list = live(&["headwork-all", own]).text();
+    let exited_list = format!(
+        "headwork-all [Created 1h ago]\n{own} [Created 1h ago] (EXITED - attach to resurrect)\n"
+    );
+    for (listed, what) in [(live_list, "live"), (exited_list, "exited")] {
+        let labels = common::tempdir();
+        let gone = live(&["headwork-all"]).text();
+        let recorder = Recorder::answering(&[&listed, "", "", &gone]);
+        let host = Zellij::new(
+            OnlySession::new(&recorder, own.to_owned()),
+            labels.path().to_path_buf(),
+        )
+        .with_own_session(own.to_owned());
+        assert!(
+            !host.end_own_session().unwrap(),
+            "{what}: there was one to end"
+        );
+        assert!(host.end_own_session().unwrap(), "{what}: it is gone");
+        assert_eq!(
+            recorder.calls(),
+            [
+                "list-sessions -n",
+                "kill-session hw-eval-demo",
+                "delete-session hw-eval-demo",
+                "list-sessions -n",
+            ],
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn a_host_with_shared_sessions_has_no_own_session_to_end() {
+    let labels = common::tempdir();
+    let recorder = Recorder::answering(&[&live(&["headwork-all"]).text()]);
+    assert!(host(&recorder, labels.path()).end_own_session().unwrap());
+    assert_eq!(recorder.calls(), Vec::<String>::new());
+}
+
+#[test]
 fn a_host_kept_to_one_session_sees_and_reaches_no_other() {
     let labels = common::tempdir();
     let own = "hw-eval-demo";

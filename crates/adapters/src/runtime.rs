@@ -18,6 +18,41 @@ pub const ENV_EXE: &str = "HEADWORK_EXE";
 /// The folder of the plugin headwork wrote for the sessions it starts, so a `claude` started from one can load it.
 pub const ENV_PLUGIN_DIR: &str = "HEADWORK_PLUGIN_DIR";
 
+/// The login token of the live eval tier on its way from `headwork eval run` to the `launch` of a session. Only the
+/// terminal session of an eval home keeps it ([`crate::host::zellij`]).
+pub const ENV_EVAL_TOKEN: &str = "HEADWORK_EVAL_TOKEN";
+
+/// The long-lived login token Claude Code reads before any other login.
+pub const ENV_CLAUDE_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
+/// The folder Claude Code keeps its configuration, state file and transcripts in, instead of `~/.claude`.
+pub const ENV_CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
+
+/// The switches that send Claude Code to another provider, and the other ways to hand it a login.
+const LOGIN_OVERRIDES: [&str; 8] = [
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+];
+
+/// Whether the variable `name` would redirect or replace the login of a session of an eval home.
+///
+/// Those are every `ANTHROPIC_*`, the login token, the configuration folder and the provider switches, in any case, as
+/// Windows reads names.
+#[must_use]
+pub fn replaces_eval_login(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    name.starts_with("ANTHROPIC_")
+        || name == ENV_CLAUDE_TOKEN
+        || name == ENV_CLAUDE_CONFIG_DIR
+        || LOGIN_OVERRIDES.contains(&name.as_str())
+}
+
 /// Makes Claude Code print OSC 8 hyperlinks.
 ///
 /// Claude Code wraps `<file:///...>` autolinks and Markdown links in them, the only links the Zellij terminal opens on
@@ -138,5 +173,33 @@ mod hyperlink_tests {
         let mut command = Command::new(CLAUDE);
         force_hyperlink_unless(&mut command, true);
         assert_eq!(value(&command), None, "FORCE_HYPERLINK");
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+
+    #[test]
+    fn what_would_replace_the_eval_login_is_told_apart() {
+        for name in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "anthropic_base_url",
+            ENV_CLAUDE_TOKEN,
+            ENV_CLAUDE_CONFIG_DIR,
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+        ] {
+            assert!(replaces_eval_login(name), "{name}");
+        }
+        for name in [
+            "PATH",
+            "CLAUDE_CODE_USE_POWERSHELL_TOOL",
+            "MY_ANTHROPIC_KEY",
+        ] {
+            assert!(!replaces_eval_login(name), "{name}");
+        }
     }
 }

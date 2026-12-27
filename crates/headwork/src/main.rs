@@ -795,7 +795,8 @@ struct EvalRunArgs {
     /// The fake claude; `fake-claude` beside this program when absent.
     #[arg(long)]
     fake_claude: Option<PathBuf>,
-    /// Which claude plays the sessions; `live` is not built.
+    /// Which claude plays the sessions: the fake one, or with `live` the real one, which costs money and logs in with the
+    /// token of `~/.headwork/claude-eval-token`.
     #[arg(long, value_enum, default_value_t = EvalTier::Fake)]
     tier: EvalTier,
     /// Runs of each case.
@@ -818,6 +819,10 @@ enum EvalAction {
     /// Play the checkout's cases through the real lifecycle in fresh eval homes and score them; exit 1 on a failed run or
     /// a regression against `--baseline` (`docs/operations.md`, "Eval runner").
     Run(EvalRunArgs),
+    /// Answer the dialog of a session of a live eval home: the hook its plugin runs beside headwork's own, with the
+    /// event's JSON on stdin.
+    #[command(hide = true)]
+    AnswerDialog,
     /// Make the eval home `<checkout>/target/headwork-eval/<name>`: a config with no projects and an empty store; print the
     /// home and its terminal session.
     Init {
@@ -2498,6 +2503,7 @@ fn dev_command(action: DevAction, out: &mut impl Write) -> Result<ExitCode> {
 fn eval_command(action: EvalAction, out: &mut impl Write) -> Result<ExitCode> {
     let (name, force, json) = match action {
         EvalAction::Run(args) => return eval_run_command(args, out),
+        EvalAction::AnswerDialog => return answer_dialog_command(out),
         EvalAction::Init { name, force, json } => (name, force, json),
     };
     let here = std::env::current_dir().context("reading the current directory")?;
@@ -2515,14 +2521,33 @@ fn eval_command(action: EvalAction, out: &mut impl Write) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn eval_run_command(args: EvalRunArgs, out: &mut impl Write) -> Result<ExitCode> {
-    if args.tier == EvalTier::Live {
-        bail!("the live tier is #906 and is not built");
+fn answer_dialog_command(out: &mut impl Write) -> Result<ExitCode> {
+    let session = std::env::var(headwork_adapters::runtime::ENV_SESSION)
+        .context("this hook runs inside a session headwork started")?;
+    let mut text = String::new();
+    io::Read::read_to_string(&mut io::stdin().lock(), &mut text)
+        .context("reading the hook's input")?;
+    let answered = headwork::ops::eval::answer_dialog(
+        &Home::locate()?,
+        &session,
+        &parse_input(&text)?,
+        headwork::ops::eval::Patience::default(),
+    )?;
+    if let Some(answered) = answered {
+        writeln!(out, "{answered}")?;
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn eval_run_command(args: EvalRunArgs, out: &mut impl Write) -> Result<ExitCode> {
     let here = std::env::current_dir().context("reading the current directory")?;
     let report = headwork::ops::eval::suite(
         &headwork::ops::dev::checkout_root(&here)?,
         &headwork::ops::eval::Options {
+            tier: match args.tier {
+                EvalTier::Fake => headwork::ops::eval::Tier::Fake,
+                EvalTier::Live => headwork::ops::eval::Tier::Live,
+            },
             cases: args.cases,
             binary: args.binary,
             fake_claude: args.fake_claude,

@@ -13,3 +13,6 @@ after = [1]
 [[item]]
 text = "Third stage"
 after = [2]
+
+[live]
+timeout_s = 5400

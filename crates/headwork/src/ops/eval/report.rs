@@ -13,7 +13,7 @@ use serde_json::Value;
 /// One hygiene check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hygiene {
-    /// `worktree`, `processes`, `host`, `recap` or `report`.
+    /// `worktree`, `processes`, `host`, `recap` or `report`, and in the live tier `session` and `token`.
     pub name: String,
     /// It holds.
     pub ok: bool,
@@ -42,6 +42,8 @@ pub struct RunResult {
     pub marks: Vec<String>,
     /// The hygiene checks.
     pub hygiene: Vec<Hygiene>,
+    /// What the forge's `gh` refused: a gap in the suite, not a fault of headwork, so it fails nothing.
+    pub refused: Vec<String>,
     /// The models the tasks ran on.
     pub models: Vec<String>,
     /// `headwork numbers --json` over the home.
@@ -70,6 +72,7 @@ impl RunResult {
             figures,
             marks: Vec::new(),
             hygiene: Vec::new(),
+            refused: Vec::new(),
             models: Vec::new(),
             numbers: Value::Null,
             error: Some(error.to_owned()),
@@ -85,6 +88,17 @@ impl RunResult {
             self.error
                 .take()
                 .map_or_else(|| why.to_owned(), |first| format!("{first}; {why}")),
+        );
+        self.settle_passed();
+    }
+
+    /// Adds a hygiene check made after the run was scored, and judges the run again.
+    pub(super) fn add_hygiene(&mut self, check: Hygiene) {
+        self.hygiene.push(check);
+        let failures = self.hygiene.iter().filter(|check| !check.ok).count();
+        self.figures.insert(
+            Figure::HygieneFailures,
+            f64::from(u32::try_from(failures).unwrap_or(u32::MAX)),
         );
         self.settle_passed();
     }
@@ -215,6 +229,7 @@ impl Report {
                 run.error.as_deref().unwrap_or_default()
             );
         }
+        text.push_str(&self.refused());
         if let Some(found) = &self.comparison {
             text.push_str("\n## Regressions\n\n");
             if found.regressions.is_empty() {
@@ -239,6 +254,22 @@ impl Report {
                 for line in &found.changed {
                     let _ = writeln!(text, "- {line}");
                 }
+            }
+        }
+        text
+    }
+
+    /// The part of `summary.md` with the `gh` commands the forge refused, empty when there were none.
+    fn refused(&self) -> String {
+        let mut text = String::new();
+        for run in self.runs.iter().filter(|run| !run.refused.is_empty()) {
+            let _ = writeln!(
+                text,
+                "\n`gh` commands the forge does not know, in {} run {}:\n",
+                run.case, run.run
+            );
+            for line in &run.refused {
+                let _ = writeln!(text, "- `{line}`");
             }
         }
         text
@@ -364,6 +395,23 @@ mod tests {
             assert_eq!(run.figures[&Figure::Passed], 0.0, "{what}");
             assert!(!report(vec![passing(), run], None).ok(), "{what}");
         }
+    }
+
+    #[test]
+    fn a_refused_gh_command_is_shown_and_fails_nothing_and_a_late_check_does() {
+        let mut run = passing();
+        run.refused.push("gh repo view".to_owned());
+        run.settle_passed();
+        assert!(run.passed, "a gap in the suite");
+        let text = report(vec![run.clone()], None).markdown();
+        assert!(text.contains("- `gh repo view`"), "{text}");
+        run.add_hygiene(Hygiene {
+            name: "session".to_owned(),
+            ok: false,
+            detail: "still runs".to_owned(),
+        });
+        assert!(!run.passed, "judged again");
+        assert_eq!(run.figures[&Figure::HygieneFailures], 1.0, "counted");
     }
 
     #[test]

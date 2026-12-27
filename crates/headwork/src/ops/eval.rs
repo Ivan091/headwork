@@ -5,7 +5,9 @@
 //! scores them ("Eval runner").
 
 mod case;
+mod dialog;
 mod harness;
+mod live;
 mod report;
 mod run;
 mod score;
@@ -13,8 +15,10 @@ mod suite;
 mod user;
 mod versions;
 
+pub(crate) use dialog::HOOK_TIMEOUT_S;
+pub use dialog::{Patience, answer_dialog};
 pub use report::{Hygiene, Report, RunResult};
-pub use suite::{Options, suite};
+pub use suite::{Options, Tier, suite};
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -89,7 +93,12 @@ pub fn init(checkout: &Path, name: &str, force: bool, program: &Path) -> Result<
     let Some(session) = home.eval_session().filter(|_| home.is_eval()) else {
         bail!("{} is not an eval home path", path.display());
     };
-    let unread_store = if force { end_recorded(&home)? } else { None };
+    let unread_store = if force {
+        end_old_session(&home, live::end_session)?;
+        end_recorded(&home)?
+    } else {
+        None
+    };
     clear(home.root(), force, "eval home")?;
     let projects = home.root().join(PROJECTS_DIR);
     std::fs::create_dir_all(&projects)
@@ -109,6 +118,20 @@ pub fn init(checkout: &Path, name: &str, force: bool, program: &Path) -> Result<
         home: super::slashed(home.root()),
         session,
         unread_store,
+    })
+}
+
+/// Ends with `end` the terminal session of the home about to be replaced, when that home is a live one: only there does a
+/// session run real panes that would outlive it.
+fn end_old_session(home: &Home, end: impl FnOnce(&Home) -> Result<()>) -> Result<()> {
+    if !home.is_live() {
+        return Ok(());
+    }
+    end(home).with_context(|| {
+        format!(
+            "ending the terminal session {} of the eval home to replace",
+            home.eval_session().unwrap_or_default()
+        )
     })
 }
 
@@ -146,4 +169,32 @@ fn end_recorded(home: &Home) -> Result<Option<String>> {
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a failed fixture fails the test")]
+mod tests {
+    use super::*;
+    use crate::test_tmp::tempdir;
+
+    #[test]
+    fn only_a_live_home_has_its_terminal_session_ended_and_a_failure_names_it() {
+        let dir = tempdir();
+        let root = dir.path().join("target").join(EVAL_DIR).join("old");
+        std::fs::create_dir_all(&root).unwrap();
+        let home = Home::at(Some(root.clone())).unwrap();
+        end_old_session(&home, |_| anyhow::bail!("never called")).unwrap();
+        std::fs::write(root.join(crate::home::LIVE_MARKER), "").unwrap();
+        let mut called = false;
+        end_old_session(&home, |_| {
+            called = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(called, "a live home");
+        let failed = end_old_session(&home, |_| anyhow::bail!("still there")).unwrap_err();
+        let failed = format!("{failed:#}");
+        assert!(failed.contains("hw-eval-old"), "{failed}");
+        assert!(failed.contains("still there"), "{failed}");
+    }
 }

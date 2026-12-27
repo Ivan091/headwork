@@ -1491,7 +1491,7 @@ fn has_opus_reason(prompt: &str) -> bool {
     })
 }
 
-fn questions(input: &Value) -> Vec<(String, String, Vec<String>)> {
+pub(super) fn questions(input: &Value) -> Vec<(String, String, Vec<String>)> {
     input
         .get("questions")
         .and_then(Value::as_array)

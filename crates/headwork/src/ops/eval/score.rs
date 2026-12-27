@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use headwork_adapters::forge::{Forge, git_command, strip_git_variables};
+use headwork_adapters::host::TerminalHost;
 use headwork_adapters::proc::{self, ProcessIdentity};
 use headwork_adapters::runtime::{ENV_HOME, ENV_ROLE, ENV_SESSION};
 use headwork_adapters::timed;
@@ -39,6 +40,7 @@ pub(super) fn score(
     headwork: &Harness,
     case: &Case,
     home: &Path,
+    host: &dyn TerminalHost,
     ended: Ended,
 ) -> Result<RunResult> {
     let (hidden_passed, hidden_detail) = hidden_test(case, home)?;
@@ -48,7 +50,7 @@ pub(super) fn score(
         failed_steps,
     } = sessions(headwork, &ended.items)?;
     let marks = marked(ended.marks, &failed_steps, restarts, case.spec.restarts);
-    let hygiene = hygiene(headwork, home, &ended.items)?;
+    let hygiene = hygiene(headwork, home, host, &ended.items)?;
     let failures = hygiene.iter().filter(|check| !check.ok).count();
     let mut figures = Figures::new();
     let mut set = |figure, value: f64| {
@@ -85,6 +87,7 @@ pub(super) fn score(
         figures,
         marks,
         hygiene,
+        refused: refused(home),
         models: ended.models,
         numbers,
         error: None,
@@ -302,7 +305,30 @@ fn process_problems(left: &Left) -> Result<Vec<String>> {
     Ok(problems)
 }
 
-fn hygiene(headwork: &Harness, home: &Path, items: &[Value]) -> Result<Vec<Hygiene>> {
+/// The lines of every `refused.log` of the home's forge.
+fn refused(home: &Path) -> Vec<String> {
+    let forge = home.join("forge");
+    let mut folders: Vec<_> = std::fs::read_dir(&forge)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    folders.sort();
+    folders.insert(0, forge);
+    folders
+        .iter()
+        .filter_map(|folder| std::fs::read_to_string(folder.join("refused.log")).ok())
+        .flat_map(|text| text.lines().map(str::to_owned).collect::<Vec<_>>())
+        .collect()
+}
+
+fn hygiene(
+    headwork: &Harness,
+    home: &Path,
+    host: &dyn TerminalHost,
+    items: &[Value],
+) -> Result<Vec<Hygiene>> {
     let projects = home.join(PROJECTS_DIR);
     let reading = || format!("reading {}", projects.display());
     let mut folders = Vec::new();
@@ -328,7 +354,7 @@ fn hygiene(headwork: &Harness, home: &Path, items: &[Value]) -> Result<Vec<Hygie
         worktrees: listed.stdout,
         reaped: headwork.json(&["reap", "--dry-run", "--just-ended", "--json"])?,
         recorded,
-        panes: running_panes(home)?,
+        panes: running_panes(host)?,
     };
     judge(&left, items)
 }
@@ -339,6 +365,20 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::test_tmp::tempdir;
+
+    #[test]
+    fn refusals_are_gathered_from_the_forge_and_each_repository() {
+        let dir = tempdir();
+        let forge = dir.path().join("forge");
+        assert!(refused(dir.path()).is_empty(), "no forge");
+        for (folder, text) in [("b", "three\n"), ("a", "two\n"), ("", "one\n")] {
+            std::fs::create_dir_all(forge.join(folder)).unwrap();
+            std::fs::write(forge.join(folder).join("refused.log"), text).unwrap();
+        }
+        std::fs::create_dir_all(forge.join("quiet")).unwrap();
+        assert_eq!(refused(dir.path()), ["one", "two", "three"]);
+    }
 
     type Spoil = (&'static str, fn(&mut Left));
 

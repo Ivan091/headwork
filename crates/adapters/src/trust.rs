@@ -141,7 +141,8 @@ pub fn is_trusted(file: &Path, key: &str) -> Result<bool, TrustError> {
     Ok(read(file)?.is_some_and(|(_, state)| trusted_in(&state, key)))
 }
 
-/// Trusts the folder `key` unless it is trusted already. A missing file is created with that one entry.
+/// Trusts the folder `key` unless it is trusted already. A missing file is created with that one entry, and so is its
+/// folder.
 ///
 /// # Errors
 ///
@@ -162,6 +163,13 @@ pub fn ensure_trusted(file: &Path, key: &str) -> Result<Trust, TrustError> {
         source: error.into(),
     })?;
     text.push(b'\n');
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder).map_err(|source| TrustError::Io {
+            action: "creating the folder of",
+            path: file.display().to_string(),
+            source,
+        })?;
+    }
     if !original.is_empty() {
         write(&backup_path(file), &original, "backing up")?;
     }
@@ -323,6 +331,18 @@ mod tests {
             serde_json::json!({ "projects": { KEY: { TRUST_FIELD: true } } }),
             "one entry"
         );
+    }
+
+    #[test]
+    fn a_missing_folder_is_made_for_the_file() {
+        let dir = crate::test_tmp::tempdir();
+        let file = dir.path().join("claude/.claude.json");
+        assert_eq!(
+            ensure_trusted(&file, KEY).unwrap(),
+            Trust::Granted,
+            "granted"
+        );
+        assert!(is_trusted(&file, KEY).unwrap(), "trusted now");
     }
 
     #[test]
