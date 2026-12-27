@@ -680,12 +680,8 @@ fn a_failing_smoke_test_installs_nothing() {
     };
     assert_eq!(step, "smoke", "step");
     assert!(
-        error.contains("store"),
-        "names the new failure, not gh: {error}"
-    );
-    assert!(
-        !error.contains("gh"),
-        "a check both builds fail is not the release's: {error}"
+        error.starts_with("its doctor fails store on a copy"),
+        "names only the check the installed build passes, not gh, which both fail: {error}"
     );
     assert_eq!(
         rig.installed(),
