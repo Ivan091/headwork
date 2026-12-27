@@ -51,12 +51,10 @@ impl Injection {
             return Ok(());
         }
         let path = Home::at(Some(home.to_owned()))?.store_path();
-        let store = Store::open_read_only(&path).context("reading the sessions to end one")?;
         let tasks = board["tasks"].as_array().into_iter().flatten();
         for id in tasks.filter_map(|task| task["id"].as_i64()) {
-            let record = store
-                .session_of(TaskId(id))?
-                .and_then(|session| session.claude());
+            let record = Store::task_claude_at(&path, TaskId(id))
+                .context("reading the sessions to end one")?;
             if let Some(record) = record
                 && proc::end_recorded_tree(&record)
                     .context("ending the session's claude")?
@@ -85,6 +83,13 @@ impl Injection {
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "a failed fixture fails the test")]
 mod tests {
+    use std::process::{Command, Stdio};
+
+    use headwork_adapters::spawn::Logged as _;
+    use headwork_store::MIGRATIONS;
+    use headwork_store::testing::store_before;
+    use serde_json::json;
+
     use super::*;
     use crate::test_tmp::tempdir;
 
@@ -115,5 +120,68 @@ mod tests {
                 .is_empty(),
             "none asked"
         );
+    }
+
+    #[test]
+    fn a_session_recorded_by_another_schema_is_ended_after_its_first_commit() {
+        let dir = tempdir();
+        let home = dir.path();
+        let main = home.join(PROJECTS_DIR).join(PROJECT);
+        std::fs::create_dir_all(&main).unwrap();
+        let commit = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+        ];
+        git(&main, &["init", "--quiet"]).unwrap();
+        git(&main, &[&commit[..], &["seed"]].concat()).unwrap();
+        git(&main, &["update-ref", "refs/remotes/origin/master", "HEAD"]).unwrap();
+        git(&main, &[&commit[..], &["work"]].concat()).unwrap();
+        let mut claude = Command::new("git")
+            .args(["cat-file", "--batch"])
+            .current_dir(&main)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn_logged()
+            .unwrap();
+        let identity = proc::identify(claude.id()).unwrap();
+        let path = Home::at(Some(home.to_owned())).unwrap().store_path();
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        store_before(&mut conn, MIGRATIONS.last().unwrap().name);
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
+                 VALUES (1, 'app', 'a', 'task', 'working', 'haiku', 'b.md', 't', 't');",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, task_id, role, rc_name, runtime, host, state, started_at, claude_pid, claude_image,
+                     claude_started)
+                 VALUES ('s', 1, 'worker', 'a', 'pane', 'zellij', 'live', 't', ?1, ?2, ?3)",
+            rusqlite::params![
+                claude.id(),
+                identity.image,
+                i64::try_from(identity.started).unwrap()
+            ],
+        )
+        .unwrap();
+        drop(conn);
+        let faults = Faults {
+            kill_after_commit: true,
+            fail_first_ci: false,
+        };
+        let mut injection = Injection::new(faults);
+        let looked = injection.look(home, &json!({ "tasks": [{ "id": 1 }] }));
+        drop(claude.stdin.take());
+        claude.wait().unwrap();
+        looked.unwrap();
+        assert!(injection.killed, "found and ended");
     }
 }

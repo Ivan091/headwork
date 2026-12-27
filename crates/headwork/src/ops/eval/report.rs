@@ -58,6 +58,19 @@ pub struct RunResult {
 }
 
 impl RunResult {
+    /// The runner could not play the run to the end, or could not judge all of it.
+    #[must_use]
+    pub fn could_not_be_played(&self) -> bool {
+        self.error.is_some() || self.ended == "error"
+    }
+
+    /// The run says nothing sure about the headwork under test: it could not be played, or it failed without its items
+    /// getting done, as a timeout or a block from an expired login or a usage limit does. A baseline of releases must not
+    /// hold it unasked.
+    pub(super) fn is_suspect(&self) -> bool {
+        self.could_not_be_played() || (!self.passed && self.ended != "done")
+    }
+
     /// The result of a run that could not be played.
     pub(super) fn failed(case: &str, run: u32, error: &str, wall: Duration) -> Self {
         let mut figures: Figures = [Figure::HiddenPassed, Figure::Merged, Figure::Untouched]
@@ -565,6 +578,32 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("- a: passed 2 of 2; asks 1 to 2"), "{text}");
+    }
+
+    #[test]
+    fn a_run_with_an_error_or_ended_in_one_could_not_be_played() {
+        let mut run = passing();
+        assert!(!run.could_not_be_played(), "played");
+        run.add_error("unread store");
+        assert!(run.could_not_be_played(), "an error");
+        let mut run = passing();
+        run.ended = "error".to_owned();
+        assert!(run.could_not_be_played(), "ended in one");
+    }
+
+    #[test]
+    fn a_run_is_suspect_when_unplayed_or_failed_without_getting_done() {
+        assert!(!passing().is_suspect(), "passed");
+        for ended in ["done", "cancelled", "blocked", "timeout", "error"] {
+            let mut run = passing();
+            run.ended = ended.to_owned();
+            run.hidden_passed = false;
+            run.settle_passed();
+            assert_eq!(run.is_suspect(), ended != "done", "{ended}");
+        }
+        let mut run = passing();
+        run.add_error("unread store");
+        assert!(run.is_suspect(), "done, but not all of it was judged");
     }
 
     #[test]

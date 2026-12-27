@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use headwork_core::eval::Baseline;
 use headwork_core::update::Version;
+use serde::Serialize;
 
-use super::report::{self, Against};
+use super::report::{self, Against, Report};
 use super::suite::Tier;
 
 /// The folder of a headwork home the stored baselines are in, one `<tag>.json` for each release.
@@ -21,6 +22,29 @@ pub(super) fn path_of(home: &Path, tag: Version) -> PathBuf {
 pub(super) fn store(home: &Path, tag: Version, baseline: &Baseline) -> Result<PathBuf> {
     let path = path_of(home, tag);
     let text = serde_json::to_string_pretty(baseline).context("serializing the baseline")?;
+    super::run::write_whole(&path, &text)?;
+    Ok(path)
+}
+
+/// The runs of a release that did not become its baseline. It reads as a baseline, so moving it over the release's own
+/// file accepts it.
+#[derive(Serialize)]
+struct Rejected<'a> {
+    #[serde(flatten)]
+    baseline: Baseline,
+    report: &'a Report,
+}
+
+/// Keeps `report` beside the baselines as `<tag>.rejected.json`, which no run is compared with.
+pub(super) fn reject(home: &Path, tag: Version, report: &Report) -> Result<PathBuf> {
+    let path = home
+        .join(BASELINES_DIR)
+        .join(format!("{}.rejected.json", tag.tag()));
+    let rejected = Rejected {
+        baseline: report.baseline(),
+        report,
+    };
+    let text = serde_json::to_string_pretty(&rejected).context("serializing the rejected runs")?;
     super::run::write_whole(&path, &text)?;
     Ok(path)
 }
@@ -95,6 +119,35 @@ mod tests {
 
     fn tag(text: &str) -> Version {
         Version::from_tag(text).unwrap()
+    }
+
+    #[test]
+    fn rejected_runs_are_compared_with_only_once_moved_over_the_baseline() {
+        let dir = tempdir();
+        let home = dir.path();
+        store(home, tag("v2027.01.09.1"), &made("good")).unwrap();
+        let report = Report {
+            folder: "results".to_owned(),
+            versions: Versions {
+                headwork: "suspect".to_owned(),
+                ..Versions::default()
+            },
+            runs: Vec::new(),
+            against: Against::Nothing,
+            comparison: None,
+        };
+        let newer = tag("v2027.01.10.1");
+        let rejected = reject(home, newer, &report).unwrap();
+        let (_, path) = newest(home).unwrap().unwrap();
+        assert_eq!(path, path_of(home, tag("v2027.01.09.1")), "ignored");
+        let text = std::fs::read_to_string(&rejected).unwrap();
+        let whole: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(whole["report"]["folder"], "results", "the whole report");
+        std::fs::rename(&rejected, path_of(home, newer)).unwrap();
+        let (found, path) = newest(home).unwrap().unwrap();
+        assert_eq!(found, newer, "accepted");
+        let read = report::read_baseline(&path).unwrap();
+        assert_eq!(read, report.baseline(), "reads as a baseline");
     }
 
     #[test]

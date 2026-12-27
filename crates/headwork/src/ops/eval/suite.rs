@@ -10,7 +10,7 @@ use super::baselines;
 use super::case;
 use super::harness::Harness;
 use super::live::{self, Live};
-use super::report::{self, Report};
+use super::report::{self, Report, RunResult};
 use super::run::{self, Player, Setup};
 use super::versions::{config_dir, config_hash};
 
@@ -79,6 +79,25 @@ fn announce(said: &mut impl Write, cases: usize, runs: u32) -> Result<()> {
     .context("saying what the run pays for")
 }
 
+/// Plays each of `cases` `runs` times, at least once; the live tier says what it pays for before the first one.
+fn play_all<C>(
+    tier: Tier,
+    cases: &[C],
+    runs: u32,
+    said: &mut impl Write,
+    mut play: impl FnMut(&C, u32) -> RunResult,
+) -> Result<Vec<RunResult>> {
+    let runs = runs.max(1);
+    if tier == Tier::Live {
+        announce(said, cases.len(), runs)?;
+    }
+    Ok(cases
+        .iter()
+        .flat_map(|case| (1..=runs).map(move |n| (case, n)))
+        .map(|(case, n)| play(case, n))
+        .collect())
+}
+
 /// Runs the cases of `checkout`, writes the report under its `target/headwork-eval-results/` and returns it.
 ///
 /// The live tier writes how many cases and runs it pays for to `said` before the first one starts.
@@ -125,15 +144,9 @@ pub fn suite(checkout: &Path, options: &Options, said: &mut impl Write) -> Resul
         player,
     };
     let folder = report::results_folder(checkout)?;
-    if options.tier == Tier::Live {
-        announce(said, cases.len(), options.runs.max(1))?;
-    }
-    let mut runs = Vec::new();
-    for case in &cases {
-        for n in 1..=options.runs.max(1) {
-            runs.push(run::run(&setup, case, n));
-        }
-    }
+    let runs = play_all(options.tier, &cases, options.runs, said, |case, n| {
+        run::run(&setup, case, n)
+    })?;
     let mut models: Vec<String> = runs.iter().flat_map(|run| run.models.clone()).collect();
     models.sort();
     models.dedup();
@@ -161,6 +174,10 @@ pub fn suite(checkout: &Path, options: &Options, said: &mut impl Write) -> Resul
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "a failed fixture fails the test")]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
     use super::*;
     use crate::test_tmp::tempdir;
 
@@ -177,14 +194,50 @@ mod tests {
         assert!(refused.contains("--fake-claude"), "{refused}");
     }
 
+    /// What was said, readable while the suite still writes to it.
+    #[derive(Clone, Default)]
+    struct Said(Rc<RefCell<Vec<u8>>>);
+
+    impl Said {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.borrow().clone()).unwrap()
+        }
+    }
+
+    impl Write for Said {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
-    fn a_paid_run_says_its_cases_and_runs() {
-        let mut said = Vec::new();
-        announce(&mut said, 8, 3).unwrap();
-        let said = String::from_utf8(said).unwrap();
-        assert!(
-            said.contains("8 cases, 3 runs of each, 24 paid runs"),
-            "{said}"
-        );
+    fn a_paid_suite_says_its_cases_and_runs_before_the_first_one() {
+        for (tier, runs, expected) in [
+            (Tier::Live, 3, "2 cases, 3 runs of each, 6 paid runs"),
+            (Tier::Live, 0, "2 cases, 1 runs of each, 2 paid runs"),
+            (Tier::Fake, 3, ""),
+        ] {
+            let said = Said::default();
+            let mut heard = Vec::new();
+            let played = play_all(tier, &["a", "b"], runs, &mut said.clone(), |case, n| {
+                heard.push(said.text());
+                RunResult::failed(case, n, "not played", Duration::ZERO)
+            })
+            .unwrap();
+            assert_eq!(played.len(), heard.len(), "{tier:?}");
+            assert_eq!(
+                played.len(),
+                2 * usize::try_from(runs.max(1)).unwrap(),
+                "{tier:?}"
+            );
+            assert!(heard[0].contains(expected), "{tier:?}: {}", heard[0]);
+            assert_eq!(heard[0].is_empty(), expected.is_empty(), "{tier:?}");
+            assert_eq!(said.text(), heard[0], "said once");
+        }
     }
 }

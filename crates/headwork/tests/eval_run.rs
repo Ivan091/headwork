@@ -32,6 +32,8 @@ const REDS: &str = "the_runner_fails_the_first_ci_run";
 const MISSES: &str = "a_fault_that_never_happened_marks_the_run";
 const STORES: &str = "a_release_is_fetched_played_and_stored_as_its_baseline";
 const REFUSES: &str = "a_release_that_cannot_be_played_is_refused_before_any_run";
+const SUSPECT: &str = "a_suspect_run_of_a_release_keeps_the_stored_baseline";
+const DROPS: &str = "a_baseline_that_would_drop_a_case_is_refused_before_anything_is_played";
 
 /// A release of the test's own, its program the bytes of `program`; `hashed` is what `SHA256SUMS` says it is.
 fn publish(releases: &FakeReleases, tag: &str, program: &Path, hashed: &Path) {
@@ -60,7 +62,6 @@ fn baseline_of(
     checkout: &Path,
     releases: &FakeReleases,
     tag: &str,
-    said: &mut Vec<u8>,
 ) -> anyhow::Result<(Report, PathBuf)> {
     baseline(
         checkout,
@@ -75,7 +76,7 @@ fn baseline_of(
             tier: Tier::Fake,
             fake_claude: Some(std::env::current_exe()?),
         },
-        said,
+        &mut Vec::new(),
     )
 }
 
@@ -84,8 +85,7 @@ fn a_release_is_fetched_played_and_stored() {
     let releases = FakeReleases::new();
     let program = Path::new(eval_common::HEADWORK);
     publish(&releases, "v2027.01.05.1", program, program);
-    let (found, stored) =
-        baseline_of(dir.path(), &releases, "v2027.01.05.1", &mut Vec::new()).unwrap();
+    let (found, stored) = baseline_of(dir.path(), &releases, "v2027.01.05.1").unwrap();
     assert!(found.ok(), "{}", found.markdown());
     let home = dir.path().join("home");
     assert_eq!(
@@ -104,6 +104,64 @@ fn a_release_is_fetched_played_and_stored() {
         "downloaded apart"
     );
     assert!(!home.join("updates").exists(), "the updater is not touched");
+    let (_, replaced) = baseline_of(dir.path(), &releases, "v2027.01.05.1").unwrap();
+    assert_eq!(replaced, stored, "the same cases replace it");
+}
+
+fn a_suspect_run_keeps_the_stored_baseline() {
+    let dir = checkout(None);
+    let releases = FakeReleases::new();
+    let program = Path::new(eval_common::HEADWORK);
+    publish(&releases, "v2027.01.05.1", program, program);
+    let (_, stored) = baseline_of(dir.path(), &releases, "v2027.01.05.1").unwrap();
+    let good = std::fs::read_to_string(&stored).unwrap();
+    broken_case(&dir.path().join("evals/cases"));
+    let refused = baseline_of(dir.path(), &releases, "v2027.01.05.1").unwrap_err();
+    let refused = format!("{refused:#}");
+    assert_eq!(std::fs::read_to_string(&stored).unwrap(), good, "it stays");
+    let rejected = stored.with_extension("rejected.json");
+    for part in [
+        "broken run 1 could not be played",
+        "v2027.01.05.1.rejected.json",
+        "to accept them",
+    ] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    assert!(
+        !refused.contains("greet run"),
+        "only the suspect: {refused}"
+    );
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(rejected).unwrap()).unwrap();
+    assert_eq!(kept["report"]["runs"][0]["ended"], "error", "{kept}");
+    assert_eq!(kept["cases"]["greet"]["passed"]["min"], 1.0, "{kept}");
+}
+
+fn a_baseline_that_would_drop_a_case_is_refused_before_anything_is_played() {
+    let dir = checkout(None);
+    let releases = FakeReleases::new();
+    let program = Path::new(eval_common::HEADWORK);
+    publish(&releases, "v2027.01.05.1", program, program);
+    let folder = dir.path().join("home/eval-baselines");
+    std::fs::create_dir_all(&folder).unwrap();
+    let held = json!({
+        "headwork": "earlier", "claude": "fake", "models": [], "config_hash": "",
+        "cases": { "greet": {}, "gone": {} },
+    })
+    .to_string();
+    std::fs::write(folder.join("v2027.01.05.1.json"), &held).unwrap();
+    let refused = baseline_of(dir.path(), &releases, "v2027.01.05.1").unwrap_err();
+    let refused = format!("{refused:#}");
+    assert!(refused.contains("would drop (gone)"), "{refused}");
+    assert!(!dir.path().join("target").exists(), "nothing was run");
+    assert!(
+        !dir.path().join("home/eval-releases").exists(),
+        "nothing was fetched"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("v2027.01.05.1.json")).unwrap(),
+        held,
+        "kept"
+    );
 }
 
 fn a_release_that_cannot_be_played_is_refused() {
@@ -113,17 +171,15 @@ fn a_release_that_cannot_be_played_is_refused() {
     let program = Path::new(eval_common::HEADWORK);
     publish(&releases, "v2026.12.26.2", &old, &old);
     publish(&releases, "v2027.01.05.1", program, &old);
-    let mut said = Vec::new();
     for (tag, why) in [
         ("v2026.12.26.2", "has no live eval support"),
         ("v2027.01.05.1", "SHA-256"),
         ("v2027.01.06.1", "no such release"),
     ] {
-        let refused = baseline_of(dir.path(), &releases, tag, &mut said).unwrap_err();
+        let refused = baseline_of(dir.path(), &releases, tag).unwrap_err();
         let refused = format!("{refused:#}");
         assert!(refused.contains(why), "{tag}: {refused}");
     }
-    assert!(said.is_empty(), "nothing was announced");
     assert!(!dir.path().join("target").exists(), "nothing was run");
     assert!(
         !dir.path().join("home/eval-baselines").exists(),
@@ -366,10 +422,8 @@ fn answered(checkout: &Path) -> Vec<String> {
         .collect()
 }
 
-fn a_broken_case_and_a_failing_hidden_test_fail() {
-    let dir = checkout(None);
-    let cases = dir.path().join("evals/cases");
-    std::fs::write(cases.join("greet/hidden/expected.txt"), "goodbye\n").unwrap();
+/// Adds to `cases` a case `broken`, a copy of `greet` that cannot be played.
+fn broken_case(cases: &Path) {
     std::fs::create_dir_all(cases.join("broken/hidden")).unwrap();
     std::fs::write(
         cases.join("broken/case.toml"),
@@ -383,6 +437,13 @@ fn a_broken_case_and_a_failing_hidden_test_fail() {
         )
         .unwrap();
     }
+}
+
+fn a_broken_case_and_a_failing_hidden_test_fail() {
+    let dir = checkout(None);
+    let cases = dir.path().join("evals/cases");
+    std::fs::write(cases.join("greet/hidden/expected.txt"), "goodbye\n").unwrap();
+    broken_case(&cases);
     let output = eval_run(dir.path(), &["--json"]);
     let (found, said) = eval_common::report(dir.path(), "greet", &output);
     assert_eq!(output.status.code(), Some(1), "{said}");
@@ -457,6 +518,11 @@ fn main() -> ExitCode {
         (MISSES, &a_fault_that_never_happened_marks_the_run),
         (STORES, &a_release_is_fetched_played_and_stored),
         (REFUSES, &a_release_that_cannot_be_played_is_refused),
+        (SUSPECT, &a_suspect_run_keeps_the_stored_baseline),
+        (
+            DROPS,
+            &a_baseline_that_would_drop_a_case_is_refused_before_anything_is_played,
+        ),
         (REGRESSES, &a_lost_session_is_a_regression),
     ])
 }

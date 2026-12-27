@@ -110,6 +110,48 @@ fn reopening_keeps_data_and_newer_schemas_are_refused() {
     );
 }
 
+#[test]
+fn a_tasks_claude_is_read_from_a_store_of_an_older_or_newer_build() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let latest = MIGRATIONS.last().unwrap().name;
+    old_store(&path, latest);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.pragma_update(None, "foreign_keys", false).unwrap();
+    conn.execute_batch(
+        "INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
+             VALUES (1, 'demo', 'a', 'task', 'working', 'haiku', 'b.md', 't', 't');
+         INSERT INTO sessions (id, task_id, role, rc_name, runtime, host, state, started_at, claude_pid, claude_image,
+                 claude_started, pids_at)
+             VALUES ('s', 1, 'worker', 'a', 'pane', 'zellij', 'live', 't', 42, 'claude', 7, 9);",
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            Store::open_read_only(&path),
+            Err(StoreError::SchemaBehind { .. })
+        ),
+        "behind"
+    );
+    let read = || Store::task_claude_at(&path, TaskId(1)).unwrap().unwrap();
+    let found = read();
+    assert_eq!((found.pid, found.recorded_at), (42, Some(9)), "behind");
+    assert_eq!(found.identity.unwrap().started, 7, "identity");
+    assert!(
+        Store::task_claude_at(&path, TaskId(2)).unwrap().is_none(),
+        "no session"
+    );
+    conn.pragma_update(None, "user_version", 9999).unwrap();
+    assert!(
+        matches!(
+            Store::open_read_only(&path),
+            Err(StoreError::SchemaTooNew { .. })
+        ),
+        "ahead"
+    );
+    assert_eq!(read().pid, 42, "ahead");
+}
+
 fn old_store(path: &Path, before: &str) -> i64 {
     let mut conn = rusqlite::Connection::open(path).unwrap();
     let version = store_before(&mut conn, before);

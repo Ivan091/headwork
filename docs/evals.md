@@ -9,8 +9,9 @@ The eval suite plays the cases of `evals/cases/` through headwork's real lifecyc
 | `live` | the real `claude` on `PATH` | paid usage | how real sessions fare with a release, its rules and your Claude configuration |
 
 To compare your build with the last release: set up the token once ("The live tier"), make the release's baseline once
-("Release baselines"), then run `headwork eval run --tier live -k 3` from the checkout and read the report ("Reading the
-report").
+("Release baselines"), then, from the checkout, build it with `cargo build -p headwork`, run
+`headwork eval run --tier live -k 3 --binary target/debug/headwork.exe` (`headwork` without `.exe` on macOS) and read the report
+("Reading the report"). Without `--binary` the installed headwork is the one tested.
 
 ## The runner
 
@@ -130,7 +131,8 @@ background, and `overlap` can only invite its conflict, which `conflict` reports
 
 ```bash
 headwork eval baseline --release v2027.01.05.1       # -k 3 by default
-headwork eval run --tier live -k 3                   # compares with it
+cargo build -p headwork
+headwork eval run --tier live -k 3 --binary target/debug/headwork.exe   # compares your build with it
 ```
 
 `eval baseline` takes `--release <tag>`, `-k` (default 3), `--cases` and `--json`, and is run from a headwork checkout,
@@ -141,8 +143,10 @@ touched. It asks the program `headwork eval support`; a release without the live
 program as `--binary` and stores `<home>/eval-baselines/<tag>.json`, with the versions it was made with. `<home>` is
 `~/.headwork`.
 
-Nothing is stored when a run could not be played. A run that played and failed is stored as it was. A stored baseline that
-holds cases the new command would not run is not overwritten: the command is refused before it starts.
+The baseline is not stored, and an earlier one of the tag is not replaced, if any run could not be played, or failed and did
+not end `done` (a timeout, a blocked item). The paid report is then saved as `<home>/eval-baselines/<tag>.rejected.json`, which
+no run compares with; renaming it to `<tag>.json` accepts it. A run that failed but ended `done` is stored as it was. A stored
+baseline that holds cases the new command would not run is not overwritten: the command is refused before it starts.
 
 `eval run --tier live` without `--baseline` compares with the stored baseline of the newest release that has one, and says
 which; with none it says how to make one. `--baseline <file>` wins. The fake tier never takes a stored one.
@@ -179,21 +183,23 @@ Runs are one after another. A failing or slow case costs more: each has a `timeo
 ### In the night queue
 
 The `night-queue` skill runs this entry when you start the queue; add it only when you want the run. Replace `<date>` and
-`<tag>`, and drop the first command when the tag's baseline is stored.
+`<tag>`, and drop the `eval baseline` command when the tag's baseline is stored. The build under test is the one of the
+checkout in `run in`, built first and named with `--binary`.
 
 ```markdown
 ## Live eval against <tag>
 
 - added: <date and time>
 - run in: S:/Code/headwork/headwork
-- command: `headwork eval baseline --release <tag> && headwork eval run --tier live -k 3`
+- command: `headwork gate run cpu -- cargo build -p headwork && headwork eval baseline --release <tag> && headwork eval run --tier live -k 3 --binary target/debug/headwork.exe`
 - expect: `eval-baselines/<tag>.json` in `~/.headwork` and two folders in `target/headwork-eval-results/`, each with
   `summary.md`; about 3 hours and $19 for both commands, half of that for the second alone
 - needs: no GPU; the login token, `claude` and Zellij
 ```
 
-`&&` skips the comparison when a case of the baseline failed, since the first command then exits 1: run the second one by
-hand after reading why.
+`&&` skips the comparison when a case of the baseline failed, since `eval baseline` then exits 1: read why, then run the last
+command by hand. If the baseline was rejected, accept it first ("Release baselines"), else the run compares with an older one
+or with none.
 
 ## Reading the report
 

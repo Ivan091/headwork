@@ -12,7 +12,10 @@ recipe, not an entry.
   know it is refused before the token is read. So releases made after the live tier and before this command are refused too.
 - **The download is the updater's,** taken out as one function: asset, `SHA256SUMS`, hash check, executable bit. The folder
   is `<home>/eval-releases/<tag>`, never `updates/`, and no update state is read or written.
-- **A run that could not be played stores nothing;** a run that played and failed is the release's figure.
+- **A broken run stores no baseline.** A run that could not be played, or that failed and did not end `done` (timeout,
+  blocked), neither stores nor replaces one. The paid report is kept as `<tag>.rejected.json`, and renaming it to `<tag>.json`
+  accepts it, so nothing paid is lost and accepting is the user's choice. A run that failed but ended `done` is the release's
+  figure.
 - **A stored baseline is never narrowed.** A run that would drop cases is refused before it is paid. No merging: cases made
   under other models or configuration would share one set of versions.
 - **The newest release with a baseline is the default,** even when its baseline holds fewer cases than an older one's; the
