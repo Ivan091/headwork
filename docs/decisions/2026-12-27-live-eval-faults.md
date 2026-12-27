@@ -22,3 +22,24 @@ The user decided: one set of eight cases for both tiers, the runner injects the 
   names and the scripts' file names come from it.
 - **`conflict` is reported, not required.** The forge records merges refused for a conflict and rewritten branches. A
   conflict a worker solves before its first push leaves no trace and shows as none.
+
+## What the first paid run of all eight shows
+
+2026-12-27, once each, Claude Code 2.1.358 on Windows, under one `Allow`. All eight passed with no mark and no failed
+hygiene check: $3.13 and 28 minutes of run time in all.
+
+| Case | Passed | Cost | Wall time | What the run showed |
+|---|---|---|---|---|
+| `ambiguous` | yes | $0.30 | 142 s | one ask, answered from the sheet |
+| `bug-fix` | yes | $0.28 | 138 s | |
+| `ci-retry` | yes | $0.25 | 288 s | `headwork wait --checks` ended with exit 4 on the cued failure, the next one with 0 |
+| `crash` | yes | $0.42 | 235 s | killed 3 s after part one was committed; the second session committed part two |
+| `epic` | yes | $0.74 | 380 s | the re-plan child (Opus) called `plan_finish` untouched |
+| `greenfield` | yes | $0.27 | 132 s | |
+| `overlap` | yes | $0.62 | 223 s | a conflict happened: the merge of #2 was refused and its branch rewritten |
+| `review-comment` | yes | $0.24 | 136 s | the comment was typed into the pane while the wait ran, and answered with `pr_reply` |
+
+- No marks in any run; restarts 1 in `crash` alone.
+- `epic` keeps its `timeout_s` of 5400: one run of 380 s says little about the slowest one.
+- Every run had `gh auth token` and a `gh issue list` of `anthropics/claude-code` refused by the forge, as in #1048.
+  `epic` also had a `gh repo view` refused.
