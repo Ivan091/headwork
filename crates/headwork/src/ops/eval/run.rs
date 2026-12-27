@@ -6,24 +6,22 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use headwork_adapters::forge::{FORGE_USER, Forge, git_command};
-use headwork_adapters::host::TerminalHost as _;
-use headwork_adapters::host::process::ProcessHost;
+use headwork_adapters::host::TerminalHost;
 use headwork_adapters::timed;
 use headwork_core::watch::idle_prompt;
 use serde_json::Value;
 
 use super::case::{Case, Comment};
+use super::dialog::{ANSWERS_DIR, Dialogs};
 use super::harness::Harness;
-use super::report::RunResult;
+use super::live::{self, Live};
+use super::report::{Hygiene, RunResult};
 use super::user::{Delivery, ScriptedUser};
 use super::{BIN_DIR, PROJECTS_DIR, end_recorded, score};
 use crate::home::Home;
 
 /// The project the case's repository becomes.
 pub(super) const PROJECT: &str = "app";
-
-/// The folder of an eval home the answers the fake claude reads are dropped in.
-const ANSWERS_DIR: &str = "answers";
 
 /// What `answer` says of the ask of a session's own dialog.
 const OWN_DIALOG: &str = "own dialog";
@@ -45,7 +43,27 @@ const GIT_EMAIL: &str = "eval@headwork.invalid";
 pub(super) struct Setup {
     pub(super) harness: Harness,
     pub(super) checkout: PathBuf,
-    pub(super) fake_claude: PathBuf,
+    pub(super) player: Player,
+}
+
+/// The claude of the runs.
+#[derive(Debug, Clone)]
+pub(super) enum Player {
+    /// The fake one, at this path.
+    Fake(PathBuf),
+    /// The real one.
+    Live(Live),
+}
+
+impl Setup {
+    /// The headwork under test over `home`; in the live tier it hands the login on.
+    fn over(&self, home: &Path) -> Harness {
+        let harness = self.harness.over(home);
+        match &self.player {
+            Player::Fake(_) => harness,
+            Player::Live(live) => harness.with_token(live.token.clone()),
+        }
+    }
 }
 
 /// Where the eval home of a case's `n`th run is.
@@ -73,11 +91,45 @@ pub(super) fn run(setup: &Setup, case: &Case, n: u32) -> RunResult {
     let mut result = outcome.unwrap_or_else(|error| {
         RunResult::failed(&case.name, n, &format!("{error:#}"), started.elapsed())
     });
+    if let Player::Live(live) = &setup.player {
+        result = settle_live(live, &home, result);
+    }
     result.run = n;
     result.home = super::super::slashed(&home);
     if let Some(why) = unclean {
         result.add_error(&why);
     }
+    result
+}
+
+/// Ends the terminal session of a live run and looks for the login token in what the run left and in `result`, which is
+/// dropped when it holds it.
+fn settle_live(live: &Live, home: &Path, mut result: RunResult) -> RunResult {
+    let ended = Home::at(Some(home.to_owned())).and_then(|home| live::end_session(&home));
+    let held = serde_json::to_vec(&result).is_ok_and(|text| live.token.is_in(&text));
+    if held {
+        result = RunResult::failed(
+            &result.case,
+            result.run,
+            "the result held the login token, so it was dropped",
+            Duration::ZERO,
+        );
+    }
+    let leaks = live::leaks(home, &live.token);
+    result.add_hygiene(Hygiene {
+        name: "session".to_owned(),
+        ok: ended.is_ok(),
+        detail: ended.map_or_else(|error| format!("{error:#}"), |()| "ended".to_owned()),
+    });
+    result.add_hygiene(Hygiene {
+        name: "token".to_owned(),
+        ok: leaks.is_empty() && !held,
+        detail: if leaks.is_empty() {
+            "in no file of the home".to_owned()
+        } else {
+            format!("the login token is in {}", leaks.join(", "))
+        },
+    });
     result
 }
 
@@ -115,7 +167,7 @@ pub(super) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn copy(from: &Path, to: &Path) -> Result<()> {
+pub(super) fn copy(from: &Path, to: &Path) -> Result<()> {
     if let Some(folder) = to.parent() {
         std::fs::create_dir_all(folder)
             .with_context(|| format!("creating {}", folder.display()))?;
@@ -127,6 +179,16 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
 
 fn write(path: &Path, text: &str) -> Result<()> {
     std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+}
+
+/// Writes `path`, its folder made when missing, so that a reader never sees a part of it.
+pub(super) fn write_whole(path: &Path, text: &str) -> Result<()> {
+    let folder = path.parent().context("a file with no folder")?;
+    std::fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let part = folder.join(format!(".{name}.part"));
+    write(&part, text)?;
+    std::fs::rename(&part, path).with_context(|| format!("writing {}", path.display()))
 }
 
 /// The forge's repository, its clone as the project, seeded and pushed.
@@ -235,47 +297,66 @@ fn add_items(headwork: &Harness, case: &Case, brief: &Path) -> Result<Vec<i64>> 
 
 /// Makes the home ready and starts the case's items; the ids of those the run waits for.
 fn start(setup: &Setup, case: &Case, name: &str, home: &Path) -> Result<Vec<i64>> {
+    if let Player::Live(_) = &setup.player
+        && home.join("config.toml").is_file()
+    {
+        live::end_session(&Home::at(Some(home.to_owned()))?)
+            .context("ending the terminal session of the run before")?;
+    }
     setup.harness.run(&["eval", "init", name, "--force"])?;
-    copy(
-        &setup.fake_claude,
-        &home.join(BIN_DIR).join(executable("claude")),
-    )?;
-    install_scripts(case, home)?;
+    let host = match &setup.player {
+        Player::Fake(claude) => {
+            copy(claude, &home.join(BIN_DIR).join(executable("claude")))?;
+            install_scripts(case, home)?;
+            "process"
+        }
+        Player::Live(live) => {
+            live.prepare(home)?;
+            "zellij"
+        }
+    };
     let main = seed(case, home)?;
     write(
         &home.join("config.toml"),
         &format!(
-            "[machine]\nhost = \"process\"\n\n[project.{PROJECT}]\nmain = \"{}\"\nallowed_repos = [\"eval/{PROJECT}\"]\n",
+            "[machine]\nhost = \"{host}\"\n\n[project.{PROJECT}]\nmain = \"{}\"\nallowed_repos = [\"eval/{PROJECT}\"]\n",
             super::super::slashed(&main)
         ),
     )?;
     let brief = home.join("ticket.md");
     copy(&case.dir.join("ticket.md"), &brief)?;
-    add_items(&setup.harness.over(home), case, &brief)
+    add_items(&setup.over(home), case, &brief)
 }
 
-/// Hands an answer over: with `answer`, else, for the dialog of a session, through the file the fake claude reads. The
-/// mark to make when it could not be handed over.
-fn deliver(headwork: &Harness, home: &Path, delivery: &Delivery) -> Result<Option<String>> {
+/// Hands an answer over: with `answer`, else, for the dialog of a session, through the file the fake claude reads or, with
+/// `dialogs`, the hook of the live tier. The mark to make when it could not be handed over.
+fn deliver(
+    headwork: &Harness,
+    home: &Path,
+    delivery: &Delivery,
+    dialogs: Option<&mut Dialogs>,
+) -> Result<Option<String>> {
     let ask = delivery.ask.to_string();
     let ran = headwork.ran(&["answer", "--", &ask, &delivery.answer])?;
     if ran.success() {
         return Ok(None);
     }
-    let filed = delivery
-        .session
-        .as_deref()
-        .map(|session| file_answer(home, session, &delivery.answer));
-    Ok(delivery_mark(delivery.ask, ran.printed().trim(), filed))
-}
-
-fn file_answer(home: &Path, session: &str, answer: &str) -> Result<()> {
-    let folder = home.join(ANSWERS_DIR);
-    std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
-    let part = folder.join(format!(".{session}.part"));
-    write(&part, answer)?;
-    std::fs::rename(&part, folder.join(session))
-        .with_context(|| format!("handing over the answer of {session}"))
+    let refusal = ran.printed();
+    let refusal = refusal.trim();
+    let filed = match (delivery.session.as_deref(), dialogs) {
+        (None, _) => None,
+        (Some(session), None) => Some(write_whole(
+            &home.join(ANSWERS_DIR).join(session),
+            &delivery.answer,
+        )),
+        (Some(session), Some(dialogs)) => {
+            if refusal.contains(OWN_DIALOG) {
+                dialogs.expect(delivery.ask, session.to_owned());
+            }
+            Some(Ok(()))
+        }
+    };
+    Ok(delivery_mark(delivery.ask, refusal, filed))
 }
 
 /// The mark of an ask `answer` refused with `refusal`, when the answer file was not tried (`filed` is none), failed, or
@@ -290,21 +371,22 @@ fn delivery_mark(ask: i64, refusal: &str, filed: Option<Result<()>>) -> Option<S
     }
 }
 
-/// Whether a program of a pane of the home's process host runs.
-pub(super) fn running_panes(home: &Path) -> Result<Vec<String>> {
-    let host = ProcessHost::new(home.join("host/process"), Box::new(|_| Ok(())));
+/// The programs of the panes of the home's terminal host that run.
+pub(super) fn running_panes(host: &dyn TerminalHost) -> Result<Vec<String>> {
     Ok(host
         .panes()
         .context("reading the panes")?
         .into_iter()
         .filter(|pane| pane.running)
-        .map(|pane| format!("{} (pid {})", pane.label, pane.pid.unwrap_or_default()))
+        .map(|pane| match pane.pid {
+            Some(pid) => format!("{} (pid {pid})", pane.label),
+            None => pane.label,
+        })
         .collect())
 }
 
 /// Whether every pane that runs waits at its input line, and one runs.
-fn all_idle(home: &Path) -> Result<bool> {
-    let host = ProcessHost::new(home.join("host/process"), Box::new(|_| Ok(())));
+fn all_idle(host: &dyn TerminalHost) -> Result<bool> {
     let running: Vec<_> = host
         .panes()
         .context("reading the panes")?
@@ -339,11 +421,11 @@ impl<'a> Comments<'a> {
 
     /// Posts each pending comment whose pull request exists, once the sessions waited at two looks in a row: a session
     /// has ended its turn by then, and the comment's time differs from the one the pull request was last read at.
-    fn post(&mut self, home: &Path) -> Result<()> {
+    fn post(&mut self, home: &Path, host: &dyn TerminalHost) -> Result<()> {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let idle = all_idle(home)?;
+        let idle = all_idle(host)?;
         if std::mem::replace(&mut self.idle, idle) && idle {
             let repo = Forge::of_home(home).repo(PROJECT)?;
             let mut left = Vec::new();
@@ -477,15 +559,30 @@ fn tick(headwork: &Harness, user: &mut ScriptedUser<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The home a run plays in, as the runner reaches it.
+struct Stage<'a> {
+    headwork: &'a Harness,
+    home: &'a Path,
+    host: &'a dyn TerminalHost,
+    /// The hook of a live home answers the dialogs.
+    live: bool,
+}
+
 /// Ticks and answers until the run is over ([`Watch`]); says how the items ended.
 fn drive(
-    headwork: &Harness,
-    home: &Path,
+    stage: &Stage<'_>,
     case: &Case,
     ids: &[i64],
     user: &mut ScriptedUser<'_>,
     models: &mut Vec<String>,
 ) -> Result<String> {
+    let Stage {
+        headwork,
+        home,
+        host,
+        live,
+    } = *stage;
+    let mut dialogs = live.then(Dialogs::default);
     let mut comments = Comments::new(&case.spec.comments);
     let mut watch = Watch::new(Instant::now() + Duration::from_secs(case.spec.timeout_s));
     loop {
@@ -493,11 +590,14 @@ fn drive(
         let seen = board(headwork)?;
         models_of(&seen, models);
         for delivery in user.turn(&seen, Instant::now()) {
-            if let Some(mark) = deliver(headwork, home, &delivery)? {
+            if let Some(mark) = deliver(headwork, home, &delivery, dialogs.as_mut())? {
                 user.mark(mark);
             }
         }
-        comments.post(home)?;
+        if let Some(dialogs) = &mut dialogs {
+            dialogs.settle(home, &case.sheet, user)?;
+        }
+        comments.post(home, host)?;
         let mut statuses = Vec::new();
         for &id in ids {
             let shown = item(headwork, id)?;
@@ -506,7 +606,7 @@ fn drive(
         let look = Look {
             status: status_of(&statuses).to_owned(),
             asks_wait: asks_wait(&seen),
-            panes_run: !running_panes(home)?.is_empty(),
+            panes_run: !running_panes(host)?.is_empty(),
             closed: all_closed(&board(headwork)?),
         };
         if let Some(end) = watch.look(&look, Instant::now()) {
@@ -531,10 +631,18 @@ fn play(
     started: Instant,
 ) -> Result<RunResult> {
     let ids = start(setup, case, name, home)?;
-    let headwork = setup.harness.over(home);
+    let headwork = setup.over(home);
+    let opened = Home::at(Some(home.to_owned()))?;
+    let host = super::super::host_for(&opened, &opened.load_config()?)?;
+    let stage = Stage {
+        headwork: &headwork,
+        home,
+        host: host.as_ref(),
+        live: matches!(setup.player, Player::Live(_)),
+    };
     let mut user = ScriptedUser::new(&case.sheet, Duration::from_secs(case.spec.ask_timeout_s));
     let mut models = Vec::new();
-    let ended = drive(&headwork, home, case, &ids, &mut user, &mut models)?;
+    let ended = drive(&stage, case, &ids, &mut user, &mut models)?;
     let wall = started.elapsed();
     models_of(&board(&headwork)?, &mut models);
     models.sort();
@@ -550,6 +658,7 @@ fn play(
         &headwork,
         case,
         home,
+        host.as_ref(),
         score::Ended {
             items,
             status: ended,

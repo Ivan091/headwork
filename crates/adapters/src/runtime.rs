@@ -18,6 +18,16 @@ pub const ENV_EXE: &str = "HEADWORK_EXE";
 /// The folder of the plugin headwork wrote for the sessions it starts, so a `claude` started from one can load it.
 pub const ENV_PLUGIN_DIR: &str = "HEADWORK_PLUGIN_DIR";
 
+/// The login token of the live eval tier on its way from `headwork eval run` to the `launch` of a session. Only the
+/// terminal session of an eval home keeps it ([`crate::host::zellij`]).
+pub const ENV_EVAL_TOKEN: &str = "HEADWORK_EVAL_TOKEN";
+
+/// The long-lived login token Claude Code reads before any other login.
+pub const ENV_CLAUDE_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
+/// The folder Claude Code keeps its configuration, state file and transcripts in, instead of `~/.claude`.
+pub const ENV_CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
+
 /// Makes Claude Code print OSC 8 hyperlinks.
 ///
 /// Claude Code wraps `<file:///...>` autolinks and Markdown links in them, the only links the Zellij terminal opens on

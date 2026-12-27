@@ -8,6 +8,7 @@ use headwork_core::Slug;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use super::suite::Tier;
 use super::user::Sheet;
 
 /// The folder of a checkout the cases lie in.
@@ -47,6 +48,17 @@ pub(super) struct Spec {
     /// number passes when absent.
     #[serde(default)]
     pub(super) restarts: Option<usize>,
+    /// How the live tier plays the case; without it that tier refuses the case.
+    #[serde(default)]
+    pub(super) live: Option<LiveSpec>,
+}
+
+/// `[live]`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LiveSpec {
+    /// `timeout_s` of a run by the real claude.
+    pub(super) timeout_s: u64,
 }
 
 /// One `[[item]]`.
@@ -122,11 +134,11 @@ pub(super) struct Case {
 }
 
 impl Case {
-    fn read(root: &Path, name: &str) -> Result<Self> {
+    fn read(root: &Path, name: &str, tier: Tier) -> Result<Self> {
         Slug::new(name)
             .with_context(|| format!("`{name}` is not a case name: give a kebab-case one"))?;
         let dir = root.join(name);
-        let spec: Spec = parse(&dir.join("case.toml"))?;
+        let mut spec: Spec = parse(&dir.join("case.toml"))?;
         if spec.check.is_empty() {
             bail!("case `{name}`: `check` in case.toml names no command");
         }
@@ -141,6 +153,15 @@ impl Case {
                 bail!("case `{name}`: `after` names an earlier `[[item]]`, numbered from 1");
             }
         }
+        if tier == Tier::Live {
+            let live = spec.live.with_context(|| {
+                format!(
+                    "case `{name}` has no `[live]` table: it needs a fault the live tier cannot cause yet (#1049); name others \
+                     with `--cases`"
+                )
+            })?;
+            spec.timeout_s = live.timeout_s;
+        }
         let ticket_path = dir.join("ticket.md");
         let body = std::fs::read_to_string(&ticket_path)
             .with_context(|| format!("reading {}", ticket_path.display()))?;
@@ -152,13 +173,16 @@ impl Case {
         } else {
             Sheet::default()
         };
-        for (path, what) in [
-            (
-                dir.join("script.toml"),
-                "script.toml (the fake tier plays it)",
-            ),
-            (dir.join("hidden"), "hidden/ (the hidden test's files)"),
-        ] {
+        let script = (
+            dir.join("script.toml"),
+            "script.toml (the fake tier plays it)",
+        );
+        let hidden = (dir.join("hidden"), "hidden/ (the hidden test's files)");
+        for (path, what) in (tier == Tier::Fake)
+            .then_some(script)
+            .into_iter()
+            .chain([hidden])
+        {
             if !path.exists() {
                 bail!("case `{name}` has no {what}");
             }
@@ -179,8 +203,8 @@ fn parse<T: DeserializeOwned>(path: &Path) -> Result<T> {
     toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
-/// The cases of `checkout` named by `names`, or all of them, sorted by name.
-pub(super) fn load(checkout: &Path, names: &[String]) -> Result<Vec<Case>> {
+/// The cases of `checkout` named by `names`, or all of them, sorted by name, as `tier` plays them.
+pub(super) fn load(checkout: &Path, names: &[String], tier: Tier) -> Result<Vec<Case>> {
     let root = checkout.join(CASES_DIR);
     let mut wanted: Vec<String> = if names.is_empty() {
         let mut found = Vec::new();
@@ -208,7 +232,10 @@ pub(super) fn load(checkout: &Path, names: &[String]) -> Result<Vec<Case>> {
     if wanted.is_empty() {
         bail!("no case in {}", root.display());
     }
-    wanted.iter().map(|name| Case::read(&root, name)).collect()
+    wanted
+        .iter()
+        .map(|name| Case::read(&root, name, tier))
+        .collect()
 }
 
 #[cfg(test)]
@@ -216,6 +243,10 @@ pub(super) fn load(checkout: &Path, names: &[String]) -> Result<Vec<Case>> {
 mod tests {
     use super::*;
     use crate::test_tmp::tempdir;
+
+    fn load(checkout: &Path, names: &[String]) -> Result<Vec<Case>> {
+        super::load(checkout, names, Tier::Fake)
+    }
 
     fn write_case(checkout: &Path, name: &str, case: &str) {
         let dir = checkout.join(CASES_DIR).join(name);
@@ -268,6 +299,26 @@ mod tests {
         write_case(dir.path(), "a", "check = [\"git\"]\n");
         std::fs::remove_file(dir.path().join(CASES_DIR).join("a/script.toml")).unwrap();
         assert!(load(dir.path(), &[]).is_err(), "no script");
+    }
+
+    #[test]
+    fn the_live_tier_takes_its_own_limit_needs_no_script_and_refuses_a_case_without_a_table() {
+        let dir = tempdir();
+        write_case(dir.path(), "a", "check = [\"git\"]\ntimeout_s = 5\n");
+        let refused = format!(
+            "{:#}",
+            super::load(dir.path(), &[], Tier::Live).unwrap_err()
+        );
+        assert!(refused.contains("[live]"), "{refused}");
+        write_case(
+            dir.path(),
+            "a",
+            "check = [\"git\"]\ntimeout_s = 5\n[live]\ntimeout_s = 900\n",
+        );
+        assert_eq!(load(dir.path(), &[]).unwrap()[0].spec.timeout_s, 5, "fake");
+        std::fs::remove_file(dir.path().join(CASES_DIR).join("a/script.toml")).unwrap();
+        let live = super::load(dir.path(), &[], Tier::Live).unwrap();
+        assert_eq!(live[0].spec.timeout_s, 900, "live");
     }
 
     #[test]

@@ -7,9 +7,20 @@ use headwork_core::eval::{Versions, compare};
 
 use super::case;
 use super::harness::Harness;
+use super::live::{self, Live};
 use super::report::{self, Report};
-use super::run::{self, Setup};
+use super::run::{self, Player, Setup};
 use super::versions::{config_dir, config_hash};
+
+/// Which claude plays the sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tier {
+    /// The fake claude, from the case's script.
+    #[default]
+    Fake,
+    /// The real one, which costs money.
+    Live,
+}
 
 /// The claude of the fake tier.
 const FAKE: &str = "fake";
@@ -17,6 +28,8 @@ const FAKE: &str = "fake";
 /// What `eval run` was asked for.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
+    /// Which claude plays the sessions.
+    pub tier: Tier,
     /// Only these cases; all when empty.
     pub cases: Vec<String>,
     /// The headwork under test; this program when absent.
@@ -53,16 +66,23 @@ fn fake_claude(given: Option<&Path>, own: &Path) -> Result<PathBuf> {
 ///
 /// # Errors
 ///
-/// Fails when there is no case, a case cannot be read, a program or the baseline is missing, or a file cannot be written.
+/// Fails when there is no case, the live tier has no login token, a case cannot be read, a program or the baseline is missing, or a file cannot be written.
 /// A run that cannot be played is a failed result, not an error.
 pub fn suite(checkout: &Path, options: &Options) -> Result<Report> {
     let own = std::env::current_exe().context("finding the headwork program")?;
-    let cases = case::load(checkout, &options.cases)?;
+    let cases = case::load(checkout, &options.cases, options.tier)?;
     let binary = options
         .binary
         .as_deref()
         .map_or_else(|| Ok(own.clone()), program)?;
-    let fake_claude = fake_claude(options.fake_claude.as_deref(), &own)?;
+    let player = match options.tier {
+        Tier::Fake => Player::Fake(fake_claude(options.fake_claude.as_deref(), &own)?),
+        Tier::Live => Player::Live(Live::new(config_dir(), &binary)?),
+    };
+    let claude = match options.tier {
+        Tier::Fake => FAKE.to_owned(),
+        Tier::Live => live::claude_version()?,
+    };
     let baseline = options
         .baseline
         .as_deref()
@@ -77,7 +97,7 @@ pub fn suite(checkout: &Path, options: &Options) -> Result<Report> {
     let setup = Setup {
         harness,
         checkout: checkout.to_owned(),
-        fake_claude,
+        player,
     };
     let folder = report::results_folder(checkout)?;
     let mut runs = Vec::new();
@@ -93,7 +113,7 @@ pub fn suite(checkout: &Path, options: &Options) -> Result<Report> {
         folder: super::super::slashed(&folder),
         versions: Versions {
             headwork,
-            claude: FAKE.to_owned(),
+            claude,
             models,
             config_hash,
         },

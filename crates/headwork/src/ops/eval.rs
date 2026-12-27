@@ -5,7 +5,9 @@
 //! scores them ("Eval runner").
 
 mod case;
+mod dialog;
 mod harness;
+mod live;
 mod report;
 mod run;
 mod score;
@@ -13,8 +15,10 @@ mod suite;
 mod user;
 mod versions;
 
+pub(crate) use dialog::HOOK_TIMEOUT_S;
+pub use dialog::{Patience, answer_dialog};
 pub use report::{Hygiene, Report, RunResult};
-pub use suite::{Options, suite};
+pub use suite::{Options, Tier, suite};
 
 use std::path::Path;
 use std::time::{Duration, Instant};

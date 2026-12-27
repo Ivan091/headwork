@@ -47,7 +47,8 @@ impl Sheet {
             .answers
             .iter()
             .find(|entry| asked.contains(&entry.question.to_lowercase()));
-        let answer = found.and_then(|entry| entry.answer.clone()).or_else(|| {
+        let wanted = found.and_then(|entry| entry.answer.as_deref());
+        let answer = wanted.map(|wanted| offered(wanted, options)).or_else(|| {
             options
                 .iter()
                 .find(|option| option.contains(RECOMMENDED))
@@ -59,6 +60,17 @@ impl Sheet {
             unexpected: found.is_some_and(|entry| entry.unexpected),
         }
     }
+}
+
+/// The option `wanted` means: itself, else the first that starts with it, else the first that holds it, any case, since the
+/// real claude words its options its own way; `wanted` as it is when no option does.
+fn offered(wanted: &str, options: &[String]) -> String {
+    let low = wanted.to_lowercase();
+    let find = |fits: &dyn Fn(&str) -> bool| options.iter().find(|option| fits(option));
+    find(&|option| option == wanted)
+        .or_else(|| find(&|option| option.to_lowercase().starts_with(&low)))
+        .or_else(|| find(&|option| option.to_lowercase().contains(&low)))
+        .map_or_else(|| wanted.to_owned(), Clone::clone)
 }
 
 /// An answer to hand to headwork.
@@ -205,6 +217,23 @@ mod tests {
 
     fn options(labels: &[&str]) -> Vec<String> {
         labels.iter().map(|&label| label.to_owned()).collect()
+    }
+
+    #[test]
+    fn an_answer_means_the_option_that_words_it_another_way() {
+        let options = |labels: &[&str]| labels.iter().map(ToString::to_string).collect::<Vec<_>>();
+        for (labels, taken) in [
+            (vec!["seconds (Recommended)", "minutes"], "minutes"),
+            (
+                vec!["Seconds", "Minutes (Recommended)"],
+                "Minutes (Recommended)",
+            ),
+            (vec!["Seconds, not minutes", "Minutes"], "Minutes"),
+            (vec!["Seconds", "In minutes"], "In minutes"),
+            (vec!["Seconds", "Hours"], "minutes"),
+        ] {
+            assert_eq!(offered("minutes", &options(&labels)), taken, "{labels:?}");
+        }
     }
 
     #[test]

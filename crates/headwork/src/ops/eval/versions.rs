@@ -8,7 +8,8 @@ use anyhow::{Context, Result};
 use sha2::{Digest as _, Sha256};
 
 /// The files and folders of the configuration folder that shape what a session does.
-const FILES: [&str; 4] = ["AGENTS.md", "CLAUDE.md", "machine.md", "settings.json"];
+pub(super) const SETTINGS_FILE: &str = "settings.json";
+const FILES: [&str; 4] = ["AGENTS.md", "CLAUDE.md", "machine.md", SETTINGS_FILE];
 const FOLDERS: [&str; 2] = ["skills", "agents"];
 
 /// `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
@@ -20,8 +21,8 @@ pub(super) fn config_dir() -> Option<PathBuf> {
     })
 }
 
-/// The SHA-256 of the relative path and content of every configuration file in `dir`, sorted; a missing one is skipped.
-pub(super) fn config_hash(dir: &Path) -> Result<String> {
+/// Every configuration file in `dir`, links followed: its relative path and where it is, sorted; a missing one is skipped.
+pub(super) fn config_files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut files: Vec<(String, PathBuf)> = FILES
         .iter()
         .map(|&name| (name.to_owned(), dir.join(name)))
@@ -32,8 +33,13 @@ pub(super) fn config_hash(dir: &Path) -> Result<String> {
         walk(&dir.join(folder), folder, &mut seen, &mut files)?;
     }
     files.sort();
+    Ok(files)
+}
+
+/// The SHA-256 of the relative path and content of every configuration file in `dir`.
+pub(super) fn config_hash(dir: &Path) -> Result<String> {
     let mut hash = Sha256::new();
-    for (name, path) in files {
+    for (name, path) in config_files(dir)? {
         let content =
             std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         hash.update(name.as_bytes());

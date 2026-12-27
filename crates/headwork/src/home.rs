@@ -27,6 +27,9 @@ pub const CLAUDE_DIR_VAR: &str = "HEADWORK_CLAUDE_DIR";
 /// The name of the retired project-local file: a checkout that still holds one is reported and the file ignored.
 pub const OVERLAY_FILE: &str = ".headwork.toml";
 
+/// The file that marks an eval home whose sessions are the real `claude`, written by `eval run --tier live`.
+pub const LIVE_MARKER: &str = "live";
+
 /// What a home may do, told by its path alone ([`headwork_core::sandbox`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HomeClass {
@@ -95,7 +98,7 @@ impl Home {
         if class != HomeClass::Ordinary {
             refuse_links_inside(&root, class)?;
             return Ok(Self {
-                claude_json: root.join(".claude.json"),
+                claude_json: root.join("claude/.claude.json"),
                 claude_dir: root.join("claude"),
                 root,
                 whereabouts: Whereabouts::of(&user_dir),
@@ -136,6 +139,13 @@ impl Home {
     #[must_use]
     pub const fn is_eval(&self) -> bool {
         matches!(self.class, HomeClass::Eval)
+    }
+
+    /// Whether this home is an eval home whose sessions are the real `claude` ([`LIVE_MARKER`]): they need the login token,
+    /// and a hook answers their dialogs.
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.is_eval() && self.root.join(LIVE_MARKER).is_file()
     }
 
     /// Whether this home is confined to its own folder, a sandbox or an eval home: what belongs to the machine (the

@@ -6,9 +6,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use headwork_adapters::forge::strip_git_variables;
-use headwork_adapters::runtime::{ENV_HOME, ENV_ROLE, ENV_SESSION};
+use headwork_adapters::runtime::{ENV_EVAL_TOKEN, ENV_HOME, ENV_ROLE, ENV_SESSION};
 use headwork_adapters::timed::{self, Ran};
 use serde_json::Value;
+
+use super::live::Token;
 
 /// How long one headwork command may take.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
@@ -19,6 +21,7 @@ pub(super) struct Harness {
     binary: PathBuf,
     checkout: PathBuf,
     home: Option<PathBuf>,
+    token: Option<Token>,
 }
 
 impl Harness {
@@ -28,6 +31,7 @@ impl Harness {
             binary: binary.to_owned(),
             checkout: checkout.to_owned(),
             home: None,
+            token: None,
         }
     }
 
@@ -39,6 +43,14 @@ impl Harness {
         }
     }
 
+    /// The same, whose commands over a home hand `token` to the sessions they start.
+    pub(super) fn with_token(self, token: Token) -> Self {
+        Self {
+            token: Some(token),
+            ..self
+        }
+    }
+
     /// Runs the command and says how it ended.
     pub(super) fn ran(&self, args: &[&str]) -> Result<Ran> {
         let mut command = Command::new(&self.binary);
@@ -47,10 +59,14 @@ impl Harness {
             .current_dir(&self.checkout)
             .env_remove(ENV_SESSION)
             .env_remove(ENV_ROLE)
-            .env_remove(ENV_HOME);
+            .env_remove(ENV_HOME)
+            .env_remove(ENV_EVAL_TOKEN);
         strip_git_variables(&mut command);
         if let Some(home) = &self.home {
             command.env(ENV_HOME, home);
+            if let Some(token) = &self.token {
+                command.env(ENV_EVAL_TOKEN, token.expose());
+            }
         }
         timed::run(&mut command, COMMAND_TIMEOUT)
             .with_context(|| format!("`headwork {}`", args.join(" ")))
