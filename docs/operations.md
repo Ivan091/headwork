@@ -899,7 +899,7 @@ eval home from Bash: the guard opens only sandbox homes.
 ### The local forge
 
 `<home>/forge/<name>/` holds one repository: a bare `origin.git` (default branch `master`), `ci.json` (the CI command),
-`pulls/<number>/pr.json` and `comments.json`, `checks/<commit>.json` and its log, and `refused.log`. The runner makes one
+`pulls/<number>/pr.json` and `comments.json`, `checks/<commit>.json` and its log, `refused.log`, and `conflicts.log` (a merge refused because it is conflicting, and a branch rebased onto a moved `master`; an amend or a behind-only fast-forward refusal does not count). The runner makes one
 with `Forge::create` (`headwork_adapters::forge`) and clones it into `projects/`; `Repo::fail_next_ci` makes the next CI
 run fail, and `Repo::comment` adds a comment.
 
@@ -1004,7 +1004,7 @@ A case is `evals/cases/<case>/` (kebab-case):
 | `[faults]` | the same two faults in the fake tier, `false` by default. No shipped case sets them, since a script causes its own; the runner's tests do |
 | `kill_after_commit` | once a branch of the project holds a commit of its own, the runner ends a task's recorded `claude` (its pid and start time, never a name), once per run |
 | `fail_first_ci` | the forge fails the first CI run of a pushed branch without running the command; its log says a new push runs CI again |
-| `conflict` | the items are meant to conflict: the run's `conflicts` lists each merge refused for one and each rewritten branch, and `summary.md` says whether one happened. A run without one does not fail |
+| `conflict` | the items are meant to conflict: the run's `conflicts` lists each merge refused because it is conflicting and each branch rebased onto a moved base (an amend or a behind-only fast-forward refusal does not count), and `summary.md` says whether one happened. A run without one does not fail |
 | `restarts` | the sessions after a task's first the run is to have, over all its tasks; another number is a mark. Any number passes when absent |
 
 A fresh home numbers its items from 1, the ticket first, so a session's name (`i<id>-<words>`, or `e<epic>-<id>-<words>` for

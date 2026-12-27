@@ -553,7 +553,9 @@ impl Repo {
         self.dir.join("fail-once").is_file()
     }
 
-    /// What showed a conflict so far: a merge refused for one, and a pushed branch whose history was rewritten.
+    /// What showed a conflict so far: a merge refused because the merge commit is conflicting, and a branch other than the
+    /// default one rewritten by a rebase onto a moved default branch. An amended commit and a refused fast-forward do
+    /// not count.
     ///
     /// # Errors
     ///
@@ -902,7 +904,6 @@ impl Repo {
         let commit = match method {
             Method::FastForward => {
                 if !run_git(&origin, &["merge-base", "--is-ancestor", &base, &head])?.success() {
-                    self.note_conflict(&format!("merge of #{number} refused: no fast-forward"))?;
                     return refused("the base branch cannot be fast-forwarded: rebase first");
                 }
                 head.clone()
@@ -1001,8 +1002,15 @@ impl Repo {
         Ok(read_json::<Ci>(&self.dir.join("ci.json"))?.map_or_else(Vec::new, |ci| ci.command))
     }
 
-    /// Records the pushed line `old new ref` when `new` does not continue `old`.
-    fn note_rewrite(&self, line: &str) -> Result<()> {
+    fn is_ancestor(&self, commit: &str, of: &str) -> Result<bool> {
+        let ran = run_git(&self.origin(), &["merge-base", "--is-ancestor", commit, of])?;
+        Ok(ran.success())
+    }
+
+    /// Records the pushed line `old new ref` when it rebased a branch other than `default` onto a moved `default`: `old`
+    /// and `new` are commits, `old` is no ancestor of `new`, and the tip of `default` is an ancestor of `new` but not of
+    /// `old`.
+    fn note_rewrite(&self, line: &str, default: &str) -> Result<()> {
         let mut words = line.split_whitespace();
         let (Some(old), Some(new), Some(name)) = (words.next(), words.next(), words.next()) else {
             return Ok(());
@@ -1011,14 +1019,18 @@ impl Repo {
             return Ok(());
         };
         let zero = |commit: &str| commit.bytes().all(|byte| byte == b'0');
-        if zero(old) || zero(new) {
+        if branch == default || zero(old) || zero(new) || self.is_ancestor(old, new)? {
             return Ok(());
         }
-        let continued = run_git(&self.origin(), &["merge-base", "--is-ancestor", old, new])?;
-        if continued.success() {
+        let Some(tip) = self.tip(default)? else {
             return Ok(());
+        };
+        if self.is_ancestor(&tip, new)? && !self.is_ancestor(&tip, old)? {
+            self.note_conflict(&format!(
+                "branch {branch} was rebased onto a moved {default}"
+            ))?;
         }
-        self.note_conflict(&format!("branch {branch} was rewritten"))
+        Ok(())
     }
 
     /// Takes the lines a `post-receive` hook is fed: marks the checks of every pushed branch but the default one pending,
@@ -1030,7 +1042,7 @@ impl Repo {
     pub fn receive(&self, lines: &str) -> Result<()> {
         let default = self.default_branch()?;
         for line in lines.lines() {
-            self.note_rewrite(line)?;
+            self.note_rewrite(line, &default)?;
         }
         let pushed: Vec<(&str, &str)> = lines
             .lines()

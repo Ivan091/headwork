@@ -17,11 +17,14 @@ The user decided: one set of eight cases for both tiers, the runner injects the 
   "failed" would look for a fault in its code.
 - **`review-comment` has the worker run `headwork wait --pr <url> --merged` in the background.** A worker that only ends
   its turn with an open pull request is refused (`stop-unfinished`), and `await_input` or a question would be a mark. A
-  live `headwork wait` passes the `Stop` gate, is in the wait group of the quiet table, and hands the comment over itself.
+  live `headwork wait` passes the `Stop` gate and is in the wait group of the quiet table. The comment reaches the
+  worker either typed into the pane or as the wait's output (in the live run it was typed into the pane).
 - **`[[item]]` takes a `brief`.** "Second stage" does not tell a real claude what to write. The `text` stays, since session
   names and the scripts' file names come from it.
-- **`conflict` is reported, not required.** The forge records merges refused for a conflict and rewritten branches. A
-  conflict a worker solves before its first push leaves no trace and shows as none.
+- **`conflict` is reported, not required.** The forge records a merge refused because it is conflicting, and a branch
+  rebased onto a moved base; an amend or a behind-only fast-forward refusal does not count. A conflict a worker solves
+  before its first push leaves no trace and shows as none.
+- **`overlap`'s hidden test takes the two lines in either order.**
 
 ## What the first paid run of all eight shows
 

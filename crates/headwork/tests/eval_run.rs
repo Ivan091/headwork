@@ -24,6 +24,7 @@ const FAILS: &str = "a_case_that_cannot_be_played_and_a_failing_hidden_test_fail
 const MARKS: &str = "a_failed_step_marks_the_run_even_when_a_later_session_makes_good";
 const KILLS: &str = "the_runner_ends_the_session_after_its_first_commit";
 const REDS: &str = "the_runner_fails_the_first_ci_run";
+const MISSES: &str = "a_fault_that_never_happened_marks_the_run";
 
 /// A first session that dies without a word, as a session killed does.
 const CRASH: &str = r#"{ do = "crash" }"#;
@@ -130,6 +131,24 @@ fn the_runner_ends_the_session_after_its_first_commit() {
 
 fn the_runner_fails_the_first_ci_run() {
     survives("fail_first_ci", PUSHES_TWICE, 0.0);
+}
+
+fn a_fault_that_never_happened_marks_the_run() {
+    let dir = checkout(None);
+    std::fs::write(
+        dir.path().join("evals/cases/greet/case.toml"),
+        format!("{CASE}ci = []\n[faults]\nfail_first_ci = true\n"),
+    )
+    .unwrap();
+    let output = eval_run(dir.path(), &["--json"]);
+    let (found, said) = eval_common::report(dir.path(), "greet", &output);
+    let run = &found["runs"][0];
+    assert_eq!(
+        run["marks"],
+        json!(["the first CI run was never failed"]),
+        "{said}"
+    );
+    assert_eq!(run["passed"], false, "{said}");
 }
 
 /// The case's script: the work, after a first session ending on the step `first` when there is one.
@@ -330,6 +349,7 @@ fn main() -> ExitCode {
         (MARKS, &a_failed_step_marks_the_run),
         (KILLS, &the_runner_ends_the_session_after_its_first_commit),
         (REDS, &the_runner_fails_the_first_ci_run),
+        (MISSES, &a_fault_that_never_happened_marks_the_run),
         (REGRESSES, &a_lost_session_is_a_regression),
     ])
 }
