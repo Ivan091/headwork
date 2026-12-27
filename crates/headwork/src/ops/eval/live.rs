@@ -2,6 +2,7 @@
 //! terminal session.
 
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -46,7 +47,7 @@ impl fmt::Debug for Token {
 
 impl Token {
     /// The token saved in `folder`; an error says how to make one and never what the file holds.
-    fn read(folder: &Path) -> Result<Self> {
+    pub(super) fn read(folder: &Path) -> Result<Self> {
         let path = folder.join(TOKEN_FILE);
         let text = std::fs::read_to_string(&path).with_context(|| {
             format!(
@@ -55,7 +56,7 @@ impl Token {
                 path.display()
             )
         })?;
-        let token = text.trim();
+        let token = text.trim_start_matches('\u{feff}').trim();
         if token.is_empty() || token.contains(char::is_whitespace) {
             bail!(
                 "{} does not hold one token on one line: run `claude setup-token` again and save only the token",
@@ -147,7 +148,7 @@ fn eval_settings(settings: Value, home: &Path) -> Result<Value> {
     }
     settings.insert("remoteControlAtStartup".to_owned(), Value::Bool(false));
     if let Some(Value::Object(env)) = settings.get_mut("env") {
-        env.retain(|name, _| !name.starts_with("ANTHROPIC_") && !is_login_variable(name));
+        env.retain(|name, _| !headwork_adapters::runtime::replaces_eval_login(name));
     }
     let excludes = settings
         .entry("claudeMdExcludes")
@@ -157,11 +158,6 @@ fn eval_settings(settings: Value, home: &Path) -> Result<Value> {
     };
     excludes.extend(instructions_above(home).into_iter().map(Value::String));
     Ok(Value::Object(settings))
-}
-
-fn is_login_variable(name: &str) -> bool {
-    use headwork_adapters::runtime::{ENV_CLAUDE_CONFIG_DIR, ENV_CLAUDE_TOKEN};
-    name == ENV_CLAUDE_CONFIG_DIR || name == ENV_CLAUDE_TOKEN
 }
 
 /// Every place Claude Code looks for instructions in the folders above `home`.
@@ -207,27 +203,86 @@ pub(super) fn end_session(home: &Home) -> Result<()> {
     Ok(())
 }
 
-/// The files of the eval home at `home` that hold `token`; its programs and projects are not read.
-pub(super) fn leaks(home: &Path, token: &Token) -> Vec<String> {
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        if name != BIN_DIR && name != PROJECTS_DIR {
-            scan(&entry.path(), token, &mut found);
-        }
-    }
-    found.sort();
-    found
+/// What the search for the token in a home saw.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Leaks {
+    /// The files that hold the token.
+    pub(super) found: Vec<String>,
+    /// The files and folders that could not be read, each with why.
+    pub(super) unread: Vec<String>,
 }
 
-fn scan(path: &Path, token: &Token, found: &mut Vec<String>) {
-    if path.is_dir() {
-        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
-            scan(&entry.path(), token, found);
+/// How the search reads the disk.
+#[derive(Clone, Copy)]
+struct Disk {
+    list: fn(&Path) -> io::Result<Vec<PathBuf>>,
+    read: fn(&Path) -> io::Result<Vec<u8>>,
+}
+
+fn list(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    std::fs::read_dir(folder)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect()
+}
+
+const DISK: Disk = Disk {
+    list,
+    read: |path| std::fs::read(path),
+};
+
+impl Leaks {
+    /// Notes that `path` could not be read, unless it is gone.
+    fn unread(&mut self, path: &Path, error: &io::Error) {
+        if error.kind() != io::ErrorKind::NotFound {
+            self.unread
+                .push(format!("{} ({error})", super::super::slashed(path)));
         }
-    } else if std::fs::read(path).is_ok_and(|bytes| token.is_in(&bytes)) {
-        found.push(super::super::slashed(path));
     }
+
+    fn scan(&mut self, path: &Path, token: &Token, disk: Disk) {
+        if path.is_dir() {
+            match (disk.list)(path) {
+                Ok(entries) => {
+                    for entry in entries {
+                        self.scan(&entry, token, disk);
+                    }
+                }
+                Err(error) => self.unread(path, &error),
+            }
+        } else {
+            match (disk.read)(path) {
+                Ok(bytes) if token.is_in(&bytes) => self.found.push(super::super::slashed(path)),
+                Ok(_) => {}
+                Err(error) => self.unread(path, &error),
+            }
+        }
+    }
+}
+
+/// The files of the eval home at `home` that hold `token`, and those that could not be searched; its programs and projects
+/// are not read.
+pub(super) fn leaks(home: &Path, token: &Token) -> Leaks {
+    search(home, token, DISK)
+}
+
+fn search(home: &Path, token: &Token, disk: Disk) -> Leaks {
+    let mut seen = Leaks::default();
+    match (disk.list)(home) {
+        Ok(entries) => {
+            for entry in entries {
+                if !entry
+                    .file_name()
+                    .is_some_and(|name| name == BIN_DIR || name == PROJECTS_DIR)
+                {
+                    seen.scan(&entry, token, disk);
+                }
+            }
+        }
+        Err(error) => seen.unread(home, &error),
+    }
+    seen.found.sort();
+    seen.unread.sort();
+    seen
 }
 
 #[cfg(test)]
@@ -258,6 +313,9 @@ mod tests {
         let read = Token::read(dir.path()).unwrap();
         assert_eq!(read.expose(), SECRET, "trimmed");
         assert!(!format!("{read:?}").contains("secret"), "{read:?}");
+        std::fs::write(dir.path().join(TOKEN_FILE), format!("\u{feff}{SECRET}\n")).unwrap();
+        let marked = Token::read(dir.path()).unwrap();
+        assert_eq!(marked.expose(), SECRET, "without the byte order mark");
     }
 
     #[test]
@@ -321,7 +379,7 @@ mod tests {
             "onboarded"
         );
         assert!(Home::at(Some(home.clone())).unwrap().is_live(), "marked");
-        assert_eq!(leaks(&home, &token()), Vec::<String>::new(), "no token");
+        assert_eq!(leaks(&home, &token()), Leaks::default(), "no token");
     }
 
     #[test]
@@ -334,8 +392,44 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.path().join("state.db"), "nothing").unwrap();
-        let found = leaks(dir.path(), &token());
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].ends_with("a.jsonl"), "{found:?}");
+        let seen = leaks(dir.path(), &token());
+        assert_eq!(seen.found.len(), 1, "{seen:?}");
+        assert!(seen.found[0].ends_with("a.jsonl"), "{seen:?}");
+        assert!(seen.unread.is_empty(), "{seen:?}");
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_named_and_what_is_gone_is_not() {
+        let dir = tempdir();
+        for folder in ["locked", "open"] {
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+        }
+        for file in ["open/denied", "open/gone", "open/fine"] {
+            std::fs::write(dir.path().join(file), "nothing").unwrap();
+        }
+        let disk = Disk {
+            list: |folder| {
+                if folder.ends_with("locked") {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                list(folder)
+            },
+            read: |path| {
+                if path.ends_with("denied") {
+                    Err(io::ErrorKind::PermissionDenied.into())
+                } else if path.ends_with("gone") {
+                    Err(io::ErrorKind::NotFound.into())
+                } else {
+                    std::fs::read(path)
+                }
+            },
+        };
+        let seen = search(dir.path(), &token(), disk);
+        assert!(seen.found.is_empty(), "{seen:?}");
+        assert_eq!(seen.unread.len(), 2, "{seen:?}");
+        assert!(seen.unread[0].contains("locked ("), "{seen:?}");
+        assert!(seen.unread[1].contains("open/denied ("), "{seen:?}");
+        let absent = leaks(&dir.path().join("absent"), &token());
+        assert_eq!(absent, Leaks::default(), "a home that is gone");
     }
 }

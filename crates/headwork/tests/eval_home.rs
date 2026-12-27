@@ -10,10 +10,12 @@ mod common;
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use headwork::home::Home;
 use headwork::ops::eval::{Patience, answer_dialog};
 use headwork::ops::launch::{StartMode, claude_command_with};
+use headwork::ops::plugin_files;
 use headwork::ops::session_procs;
 use headwork_adapters::proc::{self, ProcessIdentity, RecordedPid};
 use headwork_adapters::runtime::{ENV_ROLE, ENV_SESSION};
@@ -812,8 +814,66 @@ fn open_ask(store: &mut Store, question: &str) -> i64 {
 }
 
 const SHORT: Patience = Patience {
-    ask: std::time::Duration::from_millis(300),
-    answer: std::time::Duration::from_millis(600),
+    ask: Duration::from_millis(300),
+    answer: Duration::from_millis(600),
+};
+
+/// The runner's part of one dialog: waits for the questions the hook of the session `thing` writes, checks them and writes
+/// `answers`.
+fn answer_as_the_runner(
+    home: &Path,
+    ask: i64,
+    input: &serde_json::Value,
+    answers: &serde_json::Value,
+) {
+    let folder = home.join("answers");
+    let question_file = folder.join("thing.asked.json");
+    let deadline = Instant::now() + PLAYED.ask;
+    let asked: serde_json::Value = loop {
+        if let Some(asked) = std::fs::read_to_string(&question_file)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+        {
+            break asked;
+        }
+        assert!(Instant::now() < deadline, "no {}", question_file.display());
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(asked["ask"], ask, "{asked}");
+    assert_eq!(asked["input"], input["tool_input"], "{asked}");
+    let handed = serde_json::json!({ "ask": ask, "answers": answers });
+    std::fs::write(folder.join("thing"), handed.to_string()).unwrap();
+}
+
+/// Checks what the hook printed for the call `input` answered with `answers`.
+fn assert_allowed(
+    said: &serde_json::Value,
+    input: &serde_json::Value,
+    answers: &serde_json::Value,
+) {
+    let said = &said["hookSpecificOutput"];
+    assert_eq!(said["hookEventName"], "PreToolUse", "{said}");
+    assert_eq!(said["permissionDecision"], "allow", "{said}");
+    let updated = &said["updatedInput"];
+    assert_eq!(
+        updated["questions"], input["tool_input"]["questions"],
+        "the call as it was: {said}"
+    );
+    assert_eq!(&updated["answers"], answers, "{said}");
+}
+
+/// The answer `minutes` to each of `questions`.
+fn minutes(questions: &[&str]) -> serde_json::Value {
+    let answers: serde_json::Map<String, serde_json::Value> = questions
+        .iter()
+        .map(|question| ((*question).to_owned(), "minutes".into()))
+        .collect();
+    answers.into()
+}
+
+const PLAYED: Patience = Patience {
+    ask: Duration::from_secs(20),
+    answer: Duration::from_secs(20),
 };
 
 #[test]
@@ -825,31 +885,64 @@ fn the_dialog_hook_allows_the_call_with_the_answer_of_every_question() {
         vec!["Which unit?", "Which file?", "Which day?"],
     ] {
         let ask = open_ask(&mut store, questions[0]);
-        let answers: serde_json::Map<String, serde_json::Value> = questions
-            .iter()
-            .map(|question| ((*question).to_owned(), "minutes".into()))
-            .collect();
-        let folder = home.root().join("answers");
-        std::fs::create_dir_all(&folder).unwrap();
-        let handed = serde_json::json!({ "ask": ask, "answers": answers });
-        std::fs::write(folder.join("thing"), handed.to_string()).unwrap();
+        let answers = minutes(&questions);
         let input = asked(&questions);
-        let said = answer_dialog(&home, "s-1", &input, SHORT).unwrap().unwrap();
-        let said = &said["hookSpecificOutput"];
-        assert_eq!(said["hookEventName"], "PreToolUse", "{said}");
-        assert_eq!(said["permissionDecision"], "allow", "{said}");
-        let updated = &said["updatedInput"];
+        let said = std::thread::scope(|scope| {
+            let hook = scope.spawn(|| answer_dialog(&home, "s-1", &input, PLAYED));
+            answer_as_the_runner(home.root(), ask, &input, &answers);
+            hook.join().unwrap().unwrap().unwrap()
+        });
+        assert_allowed(&said, &input, &answers);
         assert_eq!(
-            updated["questions"], input["tool_input"]["questions"],
-            "the call as it was: {said}"
-        );
-        assert_eq!(updated["answers"], handed["answers"], "{said}");
-        assert_eq!(
-            std::fs::read_dir(&folder).unwrap().count(),
+            std::fs::read_dir(home.root().join("answers"))
+                .unwrap()
+                .count(),
             0,
             "nothing is left for the next ask"
         );
     }
+}
+
+/// The arguments the dialog hook of the plugin written for `home` passes to headwork.
+fn dialog_hook_arguments(home: &Home) -> Vec<String> {
+    let plugin = plugin_files::write(home, Path::new("S:/bin/headwork.exe")).unwrap();
+    let hooks = std::fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap();
+    let hooks: serde_json::Value = serde_json::from_str(&hooks).unwrap();
+    let command = hooks["hooks"]["PreToolUse"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["matcher"] == "AskUserQuestion")
+        .and_then(|entry| entry["hooks"][0]["command"].as_str())
+        .unwrap();
+    let (_, arguments) = command.rsplit_once('"').unwrap();
+    arguments.split_whitespace().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_dialog_hook_command_prints_the_answer() {
+    let checkout = Checkout::new();
+    let (home, mut store) = live_home(&checkout);
+    let ask = open_ask(&mut store, "Which unit?");
+    let input = asked(&["Which unit?"]);
+    let answers = minutes(&["Which unit?"]);
+    let arguments = dialog_hook_arguments(&home);
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let hook = checkout
+        .command(Some(home.root()), &arguments)
+        .env(ENV_SESSION, "s-1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn_logged()
+        .unwrap();
+    let mut hook = common::Running::new(hook);
+    hook.input(&input.to_string());
+    answer_as_the_runner(home.root(), ask, &input, &answers);
+    let output = hook.output();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let said = serde_json::from_slice(&output.stdout).unwrap();
+    assert_allowed(&said, &input, &answers);
 }
 
 #[test]

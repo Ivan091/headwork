@@ -212,3 +212,31 @@ pub(crate) fn new_repo_with_origin(main: &Path, origin: &Path) {
     assert!(text.contains(&was), "the template config names its origin");
     std::fs::write(&config, text.replace(&was, &forward(origin))).unwrap();
 }
+
+/// A running child that is killed when a failing test drops it, so none is left waiting.
+pub(crate) struct Running(Option<Child>);
+
+impl Running {
+    pub(crate) const fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    /// Writes `input` to the child's stdin and closes it.
+    pub(crate) fn input(&mut self, input: &str) {
+        let mut stdin = self.0.as_mut().unwrap().stdin.take().unwrap();
+        std::io::Write::write_all(&mut stdin, input.as_bytes()).unwrap();
+    }
+
+    pub(crate) fn output(mut self) -> std::process::Output {
+        self.0.take().unwrap().wait_with_output().unwrap()
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            drop(child.kill());
+            drop(child.wait());
+        }
+    }
+}

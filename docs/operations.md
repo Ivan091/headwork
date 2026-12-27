@@ -1057,10 +1057,12 @@ no `apiKeyHelper`, `statusLine`, plugins or login variables. `<home>/bin/headwor
 **Dialogs.** The plugin of a live home has a second `PreToolUse` hook for `AskUserQuestion`, `headwork eval answer-dialog`. It
 waits for headwork's own hook to open the ask (15 s, else it says nothing: the call was refused), writes the call's questions to
 `<home>/answers/<session name>.asked.json`, and waits for `<home>/answers/<session name>`, where the runner puts the sheet's answer
-to each question. It returns the call allowed with the answers in it, so no dialog shows and nothing is typed.
+to each question. It returns the call allowed with the answers in it, so no dialog shows and nothing is typed. A hook that fails or
+finds no ask leaves the reason in `<home>/answers/<session name>.error`; a dialog still unanswered when the run ends is a mark
+that names it.
 
 **Also checked:** `session` (the run ended its terminal session) and `token` (no file of the home outside `bin/` and `projects/`
-holds the token). `gh` commands the forge refused are listed in the run's JSON (`refused`) and in `summary.md`; they are gaps in
+holds the token; a file that cannot be read fails it too). `gh` commands the forge refused are listed in the run's JSON (`refused`) and in `summary.md`; they are gaps in
 the suite and fail nothing. `ci-retry`, `review-comment`, `crash` and `overlap` need a fault only the script causes, so they have
 no `[live]` table yet (#1049).
 

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::forge::{FORGE_USER, Forge, git_command};
 use headwork_adapters::host::TerminalHost;
 use headwork_adapters::timed;
@@ -14,7 +14,7 @@ use serde_json::Value;
 use super::case::{Case, Comment};
 use super::dialog::{ANSWERS_DIR, Dialogs};
 use super::harness::Harness;
-use super::live::{self, Live};
+use super::live::{self, Live, Token};
 use super::report::{Hygiene, RunResult};
 use super::user::{Delivery, ScriptedUser};
 use super::{BIN_DIR, PROJECTS_DIR, end_recorded, score};
@@ -104,9 +104,14 @@ pub(super) fn run(setup: &Setup, case: &Case, n: u32) -> RunResult {
 
 /// Ends the terminal session of a live run and looks for the login token in what the run left and in `result`, which is
 /// dropped when it holds it.
-fn settle_live(live: &Live, home: &Path, mut result: RunResult) -> RunResult {
+fn settle_live(live: &Live, home: &Path, result: RunResult) -> RunResult {
     let ended = Home::at(Some(home.to_owned())).and_then(|home| live::end_session(&home));
-    let held = serde_json::to_vec(&result).is_ok_and(|text| live.token.is_in(&text));
+    judge_live(&live.token, home, result, ended)
+}
+
+/// [`settle_live`], given how ending the terminal session went.
+fn judge_live(token: &Token, home: &Path, mut result: RunResult, ended: Result<()>) -> RunResult {
+    let held = serde_json::to_vec(&result).is_ok_and(|text| token.is_in(&text));
     if held {
         result = RunResult::failed(
             &result.case,
@@ -115,19 +120,32 @@ fn settle_live(live: &Live, home: &Path, mut result: RunResult) -> RunResult {
             Duration::ZERO,
         );
     }
-    let leaks = live::leaks(home, &live.token);
+    let seen = live::leaks(home, token);
     result.add_hygiene(Hygiene {
         name: "session".to_owned(),
         ok: ended.is_ok(),
         detail: ended.map_or_else(|error| format!("{error:#}"), |()| "ended".to_owned()),
     });
+    let mut wrong = Vec::new();
+    if held {
+        wrong.push("the result held the login token".to_owned());
+    }
+    if !seen.found.is_empty() {
+        wrong.push(format!("the login token is in {}", seen.found.join(", ")));
+    }
+    if !seen.unread.is_empty() {
+        wrong.push(format!(
+            "not searched for the token, as it cannot be read: {}",
+            seen.unread.join(", ")
+        ));
+    }
     result.add_hygiene(Hygiene {
         name: "token".to_owned(),
-        ok: leaks.is_empty() && !held,
-        detail: if leaks.is_empty() {
+        ok: wrong.is_empty(),
+        detail: if wrong.is_empty() {
             "in no file of the home".to_owned()
         } else {
-            format!("the login token is in {}", leaks.join(", "))
+            wrong.join("; ")
         },
     });
     result
@@ -297,12 +315,6 @@ fn add_items(headwork: &Harness, case: &Case, brief: &Path) -> Result<Vec<i64>> 
 
 /// Makes the home ready and starts the case's items; the ids of those the run waits for.
 fn start(setup: &Setup, case: &Case, name: &str, home: &Path) -> Result<Vec<i64>> {
-    if let Player::Live(_) = &setup.player
-        && home.join("config.toml").is_file()
-    {
-        live::end_session(&Home::at(Some(home.to_owned()))?)
-            .context("ending the terminal session of the run before")?;
-    }
     setup.harness.run(&["eval", "init", name, "--force"])?;
     let host = match &setup.player {
         Player::Fake(claude) => {
@@ -341,8 +353,16 @@ fn deliver(
     if ran.success() {
         return Ok(None);
     }
-    let refusal = ran.printed();
-    let refusal = refusal.trim();
+    Ok(hand_over(home, delivery, ran.printed().trim(), dialogs))
+}
+
+/// Hands over an answer `answer` refused with `refusal`; the mark to make when it could not be.
+fn hand_over(
+    home: &Path,
+    delivery: &Delivery,
+    refusal: &str,
+    dialogs: Option<&mut Dialogs>,
+) -> Option<String> {
     let filed = match (delivery.session.as_deref(), dialogs) {
         (None, _) => None,
         (Some(session), None) => Some(write_whole(
@@ -356,7 +376,7 @@ fn deliver(
             Some(Ok(()))
         }
     };
-    Ok(delivery_mark(delivery.ask, refusal, filed))
+    delivery_mark(delivery.ask, refusal, filed)
 }
 
 /// The mark of an ask `answer` refused with `refusal`, when the answer file was not tried (`filed` is none), failed, or
@@ -568,7 +588,8 @@ struct Stage<'a> {
     live: bool,
 }
 
-/// Ticks and answers until the run is over ([`Watch`]); says how the items ended.
+/// Ticks and answers until the run is over ([`Watch`]); says how the items ended. Each dialog still not answered then is
+/// marked, however the run ended.
 fn drive(
     stage: &Stage<'_>,
     case: &Case,
@@ -576,13 +597,45 @@ fn drive(
     user: &mut ScriptedUser<'_>,
     models: &mut Vec<String>,
 ) -> Result<String> {
+    let mut dialogs = stage.live.then(Dialogs::default);
+    let ended = play_out(stage, case, ids, user, models, dialogs.as_mut());
+    let unanswered = dialogs.map_or_else(Vec::new, |dialogs| dialogs.unanswered(stage.home));
+    conclude(ended, &unanswered, user)
+}
+
+/// Marks each of `unanswered`; a run that failed says them in its error, since its marks are not kept.
+fn conclude(
+    ended: Result<String>,
+    unanswered: &[String],
+    user: &mut ScriptedUser<'_>,
+) -> Result<String> {
+    for mark in unanswered {
+        user.mark(mark.clone());
+    }
+    ended.map_err(|error| {
+        if unanswered.is_empty() {
+            error
+        } else {
+            anyhow!("{error:#}; {}", unanswered.join("; "))
+        }
+    })
+}
+
+/// The loop of [`drive`].
+fn play_out(
+    stage: &Stage<'_>,
+    case: &Case,
+    ids: &[i64],
+    user: &mut ScriptedUser<'_>,
+    models: &mut Vec<String>,
+    mut dialogs: Option<&mut Dialogs>,
+) -> Result<String> {
     let Stage {
         headwork,
         home,
         host,
-        live,
+        live: _,
     } = *stage;
-    let mut dialogs = live.then(Dialogs::default);
     let mut comments = Comments::new(&case.spec.comments);
     let mut watch = Watch::new(Instant::now() + Duration::from_secs(case.spec.timeout_s));
     loop {
@@ -590,7 +643,7 @@ fn drive(
         let seen = board(headwork)?;
         models_of(&seen, models);
         for delivery in user.turn(&seen, Instant::now()) {
-            if let Some(mark) = deliver(headwork, home, &delivery, dialogs.as_mut())? {
+            if let Some(mark) = deliver(headwork, home, &delivery, dialogs.as_deref_mut())? {
                 user.mark(mark);
             }
         }
@@ -670,8 +723,188 @@ fn play(
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a failed fixture fails the test")]
 mod tests {
+    use headwork_adapters::runtime::ENV_EVAL_TOKEN;
+
+    use super::super::user::Sheet;
     use super::*;
+    use crate::test_tmp::tempdir;
+
+    const SECRET: &str = "sk-ant-oat01-made-up";
+
+    fn token(folder: &Path) -> Token {
+        std::fs::write(folder.join("claude-eval-token"), SECRET).unwrap();
+        Token::read(folder).unwrap()
+    }
+
+    fn passing() -> RunResult {
+        let mut result = RunResult::failed("case", 1, "x", Duration::ZERO);
+        "done".clone_into(&mut result.ended);
+        result.error = None;
+        result.hidden_passed = true;
+        result.settle_passed();
+        result
+    }
+
+    fn check<'a>(result: &'a RunResult, name: &str) -> &'a Hygiene {
+        result
+            .hygiene
+            .iter()
+            .find(|check| check.name == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_live_run_fails_on_a_session_that_stays_and_on_a_leaked_token() {
+        let dir = tempdir();
+        let token = token(dir.path());
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+
+        let clean = judge_live(&token, &home, passing(), Ok(()));
+        assert!(clean.passed, "{clean:?}");
+        assert_eq!(check(&clean, "session").detail, "ended");
+        assert_eq!(check(&clean, "token").detail, "in no file of the home");
+
+        let stays = judge_live(&token, &home, passing(), Err(anyhow!("still there")));
+        assert!(!stays.passed, "{stays:?}");
+        assert!(!check(&stays, "session").ok, "{stays:?}");
+        assert_eq!(check(&stays, "session").detail, "still there");
+        assert!(check(&stays, "token").ok, "{stays:?}");
+
+        let mut held = passing();
+        held.marks.push(format!("said {SECRET}"));
+        let held = judge_live(&token, &home, held, Ok(()));
+        assert_eq!(held.ended, "error", "replaced: {held:?}");
+        assert!(!format!("{held:?}").contains(SECRET), "{held:?}");
+        let found = check(&held, "token");
+        assert!(!found.ok, "{found:?}");
+        assert_eq!(found.detail, "the result held the login token");
+
+        std::fs::write(home.join("log"), SECRET).unwrap();
+        let leaked = judge_live(&token, &home, passing(), Ok(()));
+        assert!(!leaked.passed, "{leaked:?}");
+        let found = check(&leaked, "token");
+        assert!(!found.ok, "{found:?}");
+        assert!(
+            found.detail.starts_with("the login token is in "),
+            "{found:?}"
+        );
+        assert!(found.detail.ends_with("/log"), "{found:?}");
+    }
+
+    #[test]
+    fn only_the_live_player_hands_the_token_to_commands_over_a_home() {
+        let dir = tempdir();
+        let setup = |player| Setup {
+            harness: Harness::new(Path::new("headwork"), dir.path()),
+            checkout: dir.path().to_owned(),
+            player,
+        };
+        let handed = |harness: Harness| {
+            harness
+                .command(&["tick"])
+                .get_envs()
+                .find(|(name, _)| *name == ENV_EVAL_TOKEN)
+                .and_then(|(_, value)| value.map(std::ffi::OsStr::to_owned))
+        };
+        let live = setup(Player::Live(Live {
+            token: token(dir.path()),
+            config: dir.path().to_owned(),
+            binary: PathBuf::from("headwork"),
+        }));
+        assert_eq!(handed(live.over(dir.path())), Some(SECRET.into()));
+        assert_eq!(handed(live.harness), None, "no home");
+        let fake = setup(Player::Fake(PathBuf::from("fake-claude")));
+        assert_eq!(handed(fake.over(dir.path())), None, "the fake claude");
+    }
+
+    fn sheet() -> Sheet {
+        toml::from_str("[[answer]]\nquestion = \"delete\"\nanswer = \"No\"\nunexpected = true\n")
+            .unwrap()
+    }
+
+    #[test]
+    fn a_refused_dialog_is_waited_for_and_answered_once_per_question() {
+        let dir = tempdir();
+        let home = dir.path();
+        let sheet = sheet();
+        let mut user = ScriptedUser::new(&sheet, Duration::from_secs(10));
+        let mut dialogs = Dialogs::default();
+        let delivery = Delivery {
+            ask: 7,
+            session: Some("app-x".to_owned()),
+            answer: "No".to_owned(),
+        };
+        let refusal = "ask 7 was asked in session a's own dialog";
+        assert_eq!(
+            hand_over(home, &delivery, refusal, Some(&mut dialogs)),
+            None,
+            "expected"
+        );
+        let folder = home.join(ANSWERS_DIR);
+        let answer_file = folder.join("app-x");
+        dialogs.settle(home, &sheet, &mut user).unwrap();
+        assert!(!answer_file.exists(), "no questions yet");
+        let asked = |ask: i64| {
+            let question = |text: &str| serde_json::json!({ "question": text, "options": [{ "label": "Yes" }] });
+            let input = serde_json::json!({ "questions": [question("Delete a?"), question("Delete b?"), question("Go?")] });
+            write_whole(
+                &folder.join("app-x.asked.json"),
+                &serde_json::json!({ "ask": ask, "input": input }).to_string(),
+            )
+            .unwrap();
+        };
+        asked(6);
+        dialogs.settle(home, &sheet, &mut user).unwrap();
+        assert!(!answer_file.exists(), "another ask's questions");
+        asked(7);
+        dialogs.settle(home, &sheet, &mut user).unwrap();
+        let answered: Value =
+            serde_json::from_str(&std::fs::read_to_string(&answer_file).unwrap()).unwrap();
+        assert_eq!(
+            answered,
+            serde_json::json!({ "ask": 7, "answers": { "Delete a?": "No", "Delete b?": "No", "Go?": "Yes" } })
+        );
+        std::fs::remove_file(&answer_file).unwrap();
+        dialogs.settle(home, &sheet, &mut user).unwrap();
+        assert!(!answer_file.exists(), "once");
+        assert!(dialogs.unanswered(home).is_empty(), "none left");
+        assert_eq!(user.marks(), ["unexpected: Delete b?"], "not the first");
+    }
+
+    #[test]
+    fn a_dialog_never_answered_is_marked_with_why_however_the_run_ends() {
+        let dir = tempdir();
+        let home = dir.path();
+        let sheet = Sheet::default();
+        let mut dialogs = Dialogs::default();
+        dialogs.expect(1, "app-silent".to_owned());
+        dialogs.expect(2, "app-failed".to_owned());
+        write_whole(
+            &home.join(ANSWERS_DIR).join("app-failed.error"),
+            "the store is busy",
+        )
+        .unwrap();
+        let unanswered = dialogs.unanswered(home);
+        assert_eq!(unanswered.len(), 2, "{unanswered:?}");
+        assert!(unanswered[0].contains("app-silent"), "{unanswered:?}");
+        assert!(
+            unanswered[1].ends_with("the store is busy"),
+            "{unanswered:?}"
+        );
+
+        let mut user = ScriptedUser::new(&sheet, Duration::ZERO);
+        let ended = conclude(Ok("done".to_owned()), &unanswered, &mut user);
+        assert_eq!(ended.unwrap(), "done");
+        assert_eq!(user.marks(), unanswered);
+        let mut user = ScriptedUser::new(&sheet, Duration::ZERO);
+        let failed = conclude(Err(anyhow!("tick")), &unanswered, &mut user);
+        let failed = format!("{:#}", failed.unwrap_err());
+        assert!(failed.starts_with("tick; "), "{failed}");
+        assert!(failed.contains("the store is busy"), "{failed}");
+    }
 
     fn look(status: &str, asks_wait: bool, panes_run: bool, closed: bool) -> Look {
         Look {

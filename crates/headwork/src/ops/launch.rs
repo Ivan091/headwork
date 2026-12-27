@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use headwork_adapters::proc::{self, OwnedChild, Ownership};
 use headwork_adapters::runtime::{
     ClaudeLaunch, ENV_CLAUDE_CONFIG_DIR, ENV_CLAUDE_TOKEN, ENV_EVAL_TOKEN, ENV_EXE, ENV_HOME,
-    ENV_PLUGIN_DIR, ENV_ROLE, ENV_SESSION, ENV_TASK, force_hyperlink,
+    ENV_PLUGIN_DIR, ENV_ROLE, ENV_SESSION, ENV_TASK, force_hyperlink, replaces_eval_login,
 };
 use headwork_core::exit_verdict::ExitVerdict;
 use headwork_core::lifecycle::Trigger;
@@ -147,25 +147,33 @@ pub fn claude_command_with(
         .env(ENV_EXE, exe)
         .env(ENV_PLUGIN_DIR, &plugin.dir);
     if home.is_eval() {
-        eval_environment(home, &mut command, std::env::var_os(ENV_EVAL_TOKEN))?;
+        let inherited = std::env::vars_os().map(|(name, _)| name);
+        eval_environment(
+            home,
+            &mut command,
+            std::env::var_os(ENV_EVAL_TOKEN),
+            inherited,
+        )?;
     }
     force_hyperlink(&mut command);
     Ok(command)
 }
 
 /// What keeps a session of the eval home `home` to itself: its programs first on `PATH`, its own Claude folder, no login of
-/// the user's for Claude or the real `gh`, no update of the user's `claude` and no plugin marketplace cloned. Over a live home it
-/// logs in with `token`, which goes nowhere but this environment.
-fn eval_environment(home: &Home, command: &mut Command, token: Option<OsString>) -> Result<()> {
-    command
-        .env(
-            "PATH",
-            eval_path(home, std::env::var_os("PATH").as_deref())?,
-        )
-        .env(ENV_CLAUDE_CONFIG_DIR, home.claude_dir())
-        .env("GH_CONFIG_DIR", home.root().join("gh"))
-        .env("DISABLE_AUTOUPDATER", "1")
-        .env("CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL", "1");
+/// the user's for Claude or the real `gh`, no update of the user's `claude` and no plugin marketplace cloned. Of the
+/// `inherited` variables, by name, none that would replace the login is left. Over a live home it logs in with `token`, which
+/// goes nowhere but this environment.
+fn eval_environment(
+    home: &Home,
+    command: &mut Command,
+    token: Option<OsString>,
+    inherited: impl IntoIterator<Item = OsString>,
+) -> Result<()> {
+    for name in inherited {
+        if name.to_str().is_some_and(replaces_eval_login) {
+            command.env_remove(name);
+        }
+    }
     for name in [
         ENV_EVAL_TOKEN,
         ENV_CLAUDE_TOKEN,
@@ -176,6 +184,15 @@ fn eval_environment(home: &Home, command: &mut Command, token: Option<OsString>)
     ] {
         command.env_remove(name);
     }
+    command
+        .env(
+            "PATH",
+            eval_path(home, std::env::var_os("PATH").as_deref())?,
+        )
+        .env(ENV_CLAUDE_CONFIG_DIR, home.claude_dir())
+        .env("GH_CONFIG_DIR", home.root().join("gh"))
+        .env("DISABLE_AUTOUPDATER", "1")
+        .env("CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL", "1");
     if home.is_live() {
         let token = token.filter(|token| !token.is_empty()).context(
             "a session of a live eval home starts only from `headwork eval run --tier live`, which gives it its login",
@@ -629,8 +646,32 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let home = Home::at(Some(root)).unwrap();
         let token = || Some(OsString::from("secret"));
+        let inherited =
+            || ["ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "HOME"].map(OsString::from);
         let mut scripted = Command::new("claude");
-        eval_environment(&home, &mut scripted, token()).unwrap();
+        eval_environment(&home, &mut scripted, token(), inherited()).unwrap();
+        for name in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+        ] {
+            assert_eq!(value(&scripted, name), REMOVED, "{name}");
+        }
+        assert!(!scripted.get_envs().any(|(name, _)| name == "HOME"), "kept");
+        assert_eq!(
+            Path::new(&value(&scripted, "GH_CONFIG_DIR")),
+            home.root().join("gh"),
+            "no login of the real gh"
+        );
+        for name in [
+            "DISABLE_AUTOUPDATER",
+            "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL",
+        ] {
+            assert_eq!(value(&scripted, name), "1", "{name}");
+        }
         let folder = value(&scripted, ENV_CLAUDE_CONFIG_DIR);
         assert_eq!(Path::new(&folder), home.root().join("claude"), "its own");
         assert!(Path::new(&folder).is_absolute(), "absolute");
@@ -642,12 +683,12 @@ mod tests {
         assert_eq!(value(&scripted, ENV_CLAUDE_TOKEN), REMOVED, "no login");
         std::fs::write(home.root().join(crate::home::LIVE_MARKER), "").unwrap();
         let mut live = Command::new("claude");
-        eval_environment(&home, &mut live, token()).unwrap();
+        eval_environment(&home, &mut live, token(), inherited()).unwrap();
         assert_eq!(value(&live, ENV_CLAUDE_TOKEN), "secret", "logged in");
         assert_eq!(value(&live, ENV_EVAL_TOKEN), REMOVED, "under one name");
         for missing in [None, Some(OsString::new())] {
             assert!(
-                eval_environment(&home, &mut Command::new("claude"), missing).is_err(),
+                eval_environment(&home, &mut Command::new("claude"), missing, inherited()).is_err(),
                 "a live session never starts without its login"
             );
         }

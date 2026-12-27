@@ -70,6 +70,11 @@ fn fake_claude(given: Option<&Path>, own: &Path) -> Result<PathBuf> {
 /// missing, or a file cannot be written.
 /// A run that cannot be played is a failed result, not an error.
 pub fn suite(checkout: &Path, options: &Options) -> Result<Report> {
+    if options.tier == Tier::Live && options.fake_claude.is_some() {
+        bail!(
+            "`--fake-claude` is of the fake tier: the live tier runs the real `claude`, so give one of the two"
+        );
+    }
     let own = std::env::current_exe().context("finding the headwork program")?;
     let cases = case::load(checkout, &options.cases, options.tier)?;
     let binary = options
@@ -128,4 +133,23 @@ pub fn suite(checkout: &Path, options: &Options) -> Result<Report> {
         report::write_json(path, &current)?;
     }
     Ok(found)
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a failed fixture fails the test")]
+mod tests {
+    use super::*;
+    use crate::test_tmp::tempdir;
+
+    #[test]
+    fn the_live_tier_takes_no_fake_claude() {
+        let dir = tempdir();
+        let options = Options {
+            tier: Tier::Live,
+            fake_claude: Some(PathBuf::from("fake-claude")),
+            ..Options::default()
+        };
+        let refused = format!("{:#}", suite(dir.path(), &options).unwrap_err());
+        assert!(refused.contains("--fake-claude"), "{refused}");
+    }
 }

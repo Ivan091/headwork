@@ -10,25 +10,28 @@
 
 mod common;
 
+use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use headwork::home::LIVE_MARKER;
 use headwork_adapters::forge::Forge;
 use headwork_adapters::host::process::ProcessHost;
 use headwork_adapters::host::{Key, TerminalHost as _};
-use headwork_adapters::runtime::{ENV_ROLE, ENV_SESSION};
+use headwork_adapters::runtime::{ENV_CLAUDE_TOKEN, ENV_EVAL_TOKEN, ENV_ROLE, ENV_SESSION};
 use headwork_adapters::spawn::Logged;
 use headwork_core::watch::{PromptState, prompt_state};
-use headwork_core::{SessionState, TaskState};
-use headwork_store::{EventFilter, Store, TaskId, all_models};
+use headwork_core::{Actor, AskKind, SessionState, TaskState};
+use headwork_store::{EventFilter, NewAsk, Store, TaskId, all_models};
 
 const HEADWORK: &str = env!("CARGO_BIN_EXE_headwork");
 
 const CLOSES: &str = "a_scripted_task_reports_is_done_exits_and_closes";
 const TYPED: &str = "typed_lines_answer_prompt_and_end_a_session";
 const MISMATCH: &str = "a_step_that_goes_another_way_ends_the_program_with_70";
+const TOKEN: &str = "the_login_token_of_a_live_home_is_in_no_output_and_no_file";
 
 const SCRIPT: &str = r#"
 [[session]]
@@ -68,6 +71,15 @@ steps = [
 ]
 "#;
 
+const LIVE_SCRIPT: &str = r#"
+[[session]]
+steps = [
+    { do = "hook", event = "session-start" },
+    { do = "mcp", tool = "recap", arguments = { text = "nothing secret" } },
+    { do = "exit" },
+]
+"#;
+
 fn executable(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
@@ -76,23 +88,32 @@ fn slashed(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
-fn headwork(home: Option<&Path>, dir: &Path, path: &std::ffi::OsStr, args: &[&str]) {
+/// `headwork` run from `dir` over `home`, outside any session.
+fn command(home: Option<&Path>, dir: &Path, path: &OsStr, args: &[&str]) -> Command {
     let mut command = Command::new(HEADWORK);
     command
         .args(args)
         .current_dir(dir)
         .env_remove(ENV_SESSION)
         .env_remove(ENV_ROLE)
+        .env_remove(ENV_EVAL_TOKEN)
         .env("PATH", path);
     if let Some(home) = home {
         command.env("HEADWORK_HOME", home);
     }
+    command
+}
+
+/// Runs `command` to a successful end.
+fn succeeded(mut command: Command) -> Output {
     let output = command.output_logged().unwrap();
     assert!(
         output.status.success(),
-        "{args:?}: {}",
+        "{:?}: {}",
+        command.get_args(),
         String::from_utf8_lossy(&output.stderr)
     );
+    output
 }
 
 /// What the panes of the home showed.
@@ -104,8 +125,19 @@ fn screens(home: &Path) -> String {
         .collect()
 }
 
-/// A task spawned over a new eval home whose sessions play `script`; the home goes with the returned folder.
-fn spawned(script: &str) -> (common::TestDir, PathBuf, Store, TaskId) {
+/// A task spawned over a new eval home.
+struct Spawned {
+    checkout: common::TestDir,
+    home: PathBuf,
+    store: Store,
+    id: TaskId,
+    path: OsString,
+    output: Output,
+}
+
+/// A task spawned over a new eval home whose sessions play `script`; the home goes with the returned folder. With `token`
+/// the home is a live one and the spawn holds the token.
+fn spawned(script: &str, token: Option<&str>) -> Spawned {
     let checkout = common::tempdir();
     common::new_repo(checkout.path());
     let decoy = checkout.path().join("decoy");
@@ -115,7 +147,12 @@ fn spawned(script: &str) -> (common::TestDir, PathBuf, Store, TaskId) {
     let path =
         std::env::join_paths(std::iter::once(decoy).chain(std::env::split_paths(&old))).unwrap();
 
-    headwork(None, checkout.path(), &path, &["eval", "init", "fake"]);
+    succeeded(command(
+        None,
+        checkout.path(),
+        &path,
+        &["eval", "init", "fake"],
+    ));
     let home = checkout.path().join("target/headwork-eval/fake");
     let main = home.join("projects/app");
     let gh = home.join("bin").join(executable("gh"));
@@ -147,16 +184,29 @@ fn spawned(script: &str) -> (common::TestDir, PathBuf, Store, TaskId) {
     let brief = home.join("brief.md");
     std::fs::write(&brief, "# Task\n\nDo it.\n").unwrap();
 
-    headwork(
+    let brief = brief.display().to_string();
+    let mut spawn = command(
         Some(&home),
         &home,
         &path,
-        &["spawn", "app", "thing", &brief.display().to_string()],
+        &["spawn", "app", "thing", &brief],
     );
+    if let Some(token) = token {
+        std::fs::write(home.join(LIVE_MARKER), "").unwrap();
+        spawn.env(ENV_EVAL_TOKEN, token);
+    }
+    let output = succeeded(spawn);
 
     let store = Store::open(&home.join("state.db")).unwrap();
     let id = store.find_task("app-thing").unwrap().unwrap().id;
-    (checkout, home, store, id)
+    Spawned {
+        checkout,
+        home,
+        store,
+        id,
+        path,
+        output,
+    }
 }
 
 fn wait_for(home: &Path, what: &str, met: impl Fn() -> bool) {
@@ -213,7 +263,13 @@ fn assert_ended_after_a_yes(store: &Store, task: TaskId) {
 }
 
 fn a_mismatched_step_ends_with_70() {
-    let (_checkout, home, store, id) = spawned(MISMATCH_SCRIPT);
+    let Spawned {
+        checkout: _checkout,
+        home,
+        store,
+        id,
+        ..
+    } = spawned(MISMATCH_SCRIPT, None);
     let exit_code = || store.session_of(id).unwrap().unwrap().exit_code;
     wait_for(&home, "exit code", || exit_code().is_some());
     assert_eq!(exit_code(), Some(70), "{}", screens(&home));
@@ -228,7 +284,13 @@ fn a_mismatched_step_ends_with_70() {
 }
 
 fn a_scripted_task_closes() {
-    let (checkout, home, store, id) = spawned(SCRIPT);
+    let Spawned {
+        checkout,
+        home,
+        store,
+        id,
+        ..
+    } = spawned(SCRIPT, None);
     let checkout = checkout.path();
     wait_for(&home, "closed task", || {
         store.task(id).unwrap().state == TaskState::Closed
@@ -264,7 +326,13 @@ fn a_scripted_task_closes() {
 }
 
 fn typed_lines_drive_a_session() {
-    let (_checkout, home, store, id) = spawned(TYPED_SCRIPT);
+    let Spawned {
+        checkout: _checkout,
+        home,
+        store,
+        id,
+        ..
+    } = spawned(TYPED_SCRIPT, None);
     let host = ProcessHost::new(home.join("host/process"), Box::new(|_| Ok(())));
     let surface = host.panes().unwrap().into_iter().next().unwrap().surface;
     let type_line = |text: &str| {
@@ -319,6 +387,153 @@ fn typed_lines_drive_a_session() {
         screens(&home)
     );
 }
+/// Every file under `folder`.
+fn files(folder: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .flat_map(|path| {
+            if path.is_dir() {
+                files(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}
+
+/// Runs `command` with `input` on its stdin, calling `meanwhile` before it waits for the end.
+fn piped(mut command: Command, input: &str, meanwhile: impl FnOnce()) -> Output {
+    let child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn_logged()
+        .unwrap();
+    let mut child = common::Running::new(child);
+    child.input(input);
+    meanwhile();
+    let output = child.output();
+    assert!(
+        output.status.success(),
+        "{:?}: {}",
+        command.get_args(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+fn a_live_token_stays_out_of_output_and_files() {
+    let token = format!("made-up-eval-token-{}-never-a-login", std::process::id());
+    let Spawned {
+        checkout: _checkout,
+        home,
+        mut store,
+        id,
+        path,
+        output,
+    } = spawned(LIVE_SCRIPT, Some(&token));
+    wait_for(&home, "refusal of the pane without the token", || {
+        count(&store, id, "launch-error", "") == 1
+    });
+    let session = store.session_of(id).unwrap().unwrap();
+    let with_token = |args: &[&str]| {
+        let mut command = command(Some(&home), &home, &path, args);
+        command.env(ENV_EVAL_TOKEN, &token);
+        command
+    };
+    let in_session = |args: &[&str]| {
+        let mut command = with_token(args);
+        command
+            .env(ENV_SESSION, &session.id)
+            .env(ENV_CLAUDE_TOKEN, &token);
+        command
+    };
+    let mut outputs = vec![output];
+
+    let ask = NewAsk {
+        task_id: Some(id),
+        session_id: Some(session.id.clone()),
+        kind: AskKind::Question,
+        question: "Which unit?".to_owned(),
+        options: vec!["seconds".to_owned(), "minutes".to_owned()],
+        header: Some("Unit".to_owned()),
+    };
+    let ask = store.open_ask(&ask, Actor::Hook).unwrap().0;
+    let call = serde_json::json!({
+        "tool_name": "AskUserQuestion",
+        "tool_input": { "questions": [{ "question": "Which unit?" }] },
+    });
+    let answers = home.join("answers");
+    let asked = answers.join(format!("{}.asked.json", session.rc_name));
+    let dialog = piped(
+        in_session(&["eval", "answer-dialog"]),
+        &call.to_string(),
+        || {
+            wait_for(&home, "questions of the dialog", || asked.is_file());
+            let handed = serde_json::json!({ "ask": ask, "answers": { "Which unit?": "minutes" } });
+            std::fs::write(answers.join(&session.rc_name), handed.to_string()).unwrap();
+        },
+    );
+    assert!(
+        String::from_utf8_lossy(&dialog.stdout).contains("minutes"),
+        "answered"
+    );
+    outputs.push(dialog);
+    let start = serde_json::json!({ "session_id": session.id, "source": "startup" });
+    outputs.push(piped(
+        in_session(&["hook", "session-start"]),
+        &start.to_string(),
+        || {},
+    ));
+    outputs.push(succeeded(with_token(&[
+        "backlog",
+        "add",
+        "app",
+        "Something for later",
+    ])));
+    let task = id.0.to_string();
+    let mut launch = with_token(&["launch", "--task", &task, "--session", &session.id]);
+    let launched = launch.output_logged().unwrap();
+    assert!(
+        launched.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&launched.stdout),
+        String::from_utf8_lossy(&launched.stderr)
+    );
+    assert_ne!(
+        count(&store, id, "recap", ""),
+        0,
+        "{:?}",
+        events(&store, id)
+    );
+    outputs.push(launched);
+
+    assert_nowhere(&token, outputs, &home);
+}
+
+/// Fails when `token` is in what a command printed or in a file of `home`, the store and its log among them.
+fn assert_nowhere(token: &str, outputs: Vec<Output>, home: &Path) {
+    let holds = |bytes: &[u8]| {
+        bytes
+            .windows(token.len())
+            .any(|window| window == token.as_bytes())
+    };
+    for output in outputs {
+        for printed in [output.stdout, output.stderr] {
+            assert!(!holds(&printed), "{}", String::from_utf8_lossy(&printed));
+        }
+    }
+    let files = files(home);
+    for name in ["state.db", "state.db-wal"] {
+        assert!(files.contains(&home.join(name)), "{name} is read");
+    }
+    for file in files {
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(!holds(&bytes), "the token is in {}", file.display());
+    }
+}
+
 fn main() -> ExitCode {
     let mut args = std::env::args();
     let program = args.next().unwrap_or_default();
@@ -330,10 +545,11 @@ fn main() -> ExitCode {
     }
     let args: Vec<String> = args.collect();
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
-    let tests: [(&str, fn()); 3] = [
+    let tests: [(&str, fn()); 4] = [
         (CLOSES, a_scripted_task_closes),
         (TYPED, typed_lines_drive_a_session),
         (MISMATCH, a_mismatched_step_ends_with_70),
+        (TOKEN, a_live_token_stays_out_of_output_and_files),
     ];
     if has("--list") {
         if !has("--ignored") {

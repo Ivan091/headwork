@@ -53,6 +53,12 @@ impl Harness {
 
     /// Runs the command and says how it ended.
     pub(super) fn ran(&self, args: &[&str]) -> Result<Ran> {
+        timed::run(&mut self.command(args), COMMAND_TIMEOUT)
+            .with_context(|| format!("`headwork {}`", args.join(" ")))
+    }
+
+    /// The command [`Self::ran`] runs.
+    pub(super) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(&self.binary);
         command
             .args(args)
@@ -68,8 +74,7 @@ impl Harness {
                 command.env(ENV_EVAL_TOKEN, token.expose());
             }
         }
-        timed::run(&mut command, COMMAND_TIMEOUT)
-            .with_context(|| format!("`headwork {}`", args.join(" ")))
+        command
     }
 
     /// What the command printed; fails when it did not succeed.

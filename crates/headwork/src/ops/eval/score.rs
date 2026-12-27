@@ -365,6 +365,20 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::test_tmp::tempdir;
+
+    #[test]
+    fn refusals_are_gathered_from_the_forge_and_each_repository() {
+        let dir = tempdir();
+        let forge = dir.path().join("forge");
+        assert!(refused(dir.path()).is_empty(), "no forge");
+        for (folder, text) in [("b", "three\n"), ("a", "two\n"), ("", "one\n")] {
+            std::fs::create_dir_all(forge.join(folder)).unwrap();
+            std::fs::write(forge.join(folder).join("refused.log"), text).unwrap();
+        }
+        std::fs::create_dir_all(forge.join("quiet")).unwrap();
+        assert_eq!(refused(dir.path()), ["one", "two", "three"]);
+    }
 
     type Spoil = (&'static str, fn(&mut Left));
 

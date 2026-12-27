@@ -63,6 +63,15 @@ fn asked_path(home: &Path, session: &str) -> PathBuf {
     home.join(ANSWERS_DIR).join(format!("{session}.asked.json"))
 }
 
+fn error_path(home: &Path, session: &str) -> PathBuf {
+    home.join(ANSWERS_DIR).join(format!("{session}.error"))
+}
+
+/// Says for the runner why the hook of `session` shows no questions; the hook goes on when this cannot be written.
+fn note(home: &Path, session: &str, why: &str) {
+    write_whole(&error_path(home, session), why).ok();
+}
+
 fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
@@ -82,6 +91,7 @@ fn remove(path: &Path) -> Result<()> {
 /// # Errors
 ///
 /// Fails when the home is not a live eval home, the session is unknown, or the store or a file cannot be read or written.
+/// Once the session is known, why it failed or found no ask is left in `answers/<session name>.error`.
 pub fn answer_dialog(
     home: &Home,
     session: &str,
@@ -97,18 +107,44 @@ pub fn answer_dialog(
     let empty = Value::Null;
     let call = input.get("tool_input").unwrap_or(&empty);
     let asked = questions(call);
-    let Some((first, _, _)) = asked.first() else {
+    if asked.is_empty() {
         return Ok(None);
-    };
+    }
     let store = home.open_store()?;
     let (row, _) = store
         .session(session)?
         .with_context(|| format!("session {session} is not in the store"))?;
-    let Some(ask) = opened(&store, session, first, patience.ask)? else {
+    let answered = answer_asked(home.root(), &store, session, &row.rc_name, call, patience);
+    if let Err(error) = &answered {
+        note(home.root(), &row.rc_name, &format!("{error:#}"));
+    }
+    answered
+}
+
+/// [`answer_dialog`] once the session is known as `name`.
+fn answer_asked(
+    home: &Path,
+    store: &Store,
+    session: &str,
+    name: &str,
+    call: &Value,
+    patience: Patience,
+) -> Result<Option<Value>> {
+    let asked = questions(call);
+    let Some((first, _, _)) = asked.first() else {
         return Ok(None);
     };
-    let question_file = asked_path(home.root(), &row.rc_name);
-    let answer_file = home.root().join(ANSWERS_DIR).join(&row.rc_name);
+    let Some(ask) = opened(store, session, first, patience.ask)? else {
+        note(
+            home,
+            name,
+            "headwork opened no ask for its question in time",
+        );
+        return Ok(None);
+    };
+    remove(&error_path(home, name))?;
+    let question_file = asked_path(home, name);
+    let answer_file = home.join(ANSWERS_DIR).join(name);
     write_whole(
         &question_file,
         &serde_json::to_string(&Asked {
@@ -173,6 +209,18 @@ impl Dialogs {
         self.pending.push((ask, session));
     }
 
+    /// A mark for each dialog still waited for, with why its hook gave up when it said.
+    pub(super) fn unanswered(&self, home: &Path) -> Vec<String> {
+        self.pending
+            .iter()
+            .map(|(ask, session)| {
+                let why = std::fs::read_to_string(error_path(home, session))
+                    .unwrap_or_else(|_| "its hook wrote no questions".to_owned());
+                format!("the dialog of ask {ask} in session {session} was never answered: {why}")
+            })
+            .collect()
+    }
+
     /// Hands over the answers of every dialog whose questions are written: the sheet's, for each question of the call. The
     /// first question is marked by the ask itself, the others here.
     pub(super) fn settle(
@@ -204,5 +252,27 @@ impl Dialogs {
         }
         self.pending = left;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a failed fixture fails the test")]
+mod tests {
+    use super::*;
+    use crate::test_tmp::tempdir;
+
+    #[test]
+    fn a_hook_that_finds_no_ask_or_fails_says_why() {
+        let dir = tempdir();
+        let store = Store::open(&dir.path().join("state.db")).unwrap();
+        let call = json!({ "questions": [{ "question": "Go?", "options": [{ "label": "Yes" }] }] });
+        let patience = Patience {
+            ask: Duration::ZERO,
+            answer: Duration::ZERO,
+        };
+        let said = answer_asked(dir.path(), &store, "s-1", "app-x", &call, patience).unwrap();
+        assert_eq!(said, None);
+        let why = std::fs::read_to_string(error_path(dir.path(), "app-x")).unwrap();
+        assert!(why.contains("opened no ask"), "{why}");
     }
 }
