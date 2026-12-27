@@ -797,7 +797,7 @@ exception is the smoke run `headwork update` makes over a scratch copy of the ho
 **How the home is told.** `Home::at` takes `HEADWORK_HOME` (or a command's `--home`) as written and as it resolves through
 symbolic links. Either one being a sandbox path makes a sandbox, and the home is then the resolved path; a path written as
 a sandbox that resolves to a folder that is not one (`target/headwork-dev/evil -> ~/.headwork`) is refused for every
-command. Over a sandbox Claude Code's state file and the user's Claude folder are `<home>/.claude.json` and
+command. Over a sandbox Claude Code's state file and the user's Claude folder are `<home>/claude/.claude.json` and
 `<home>/claude`, and the config is confined (`Home::confine`): a project whose main checkout lies outside the home is
 refused, and the notes folder exports write to (`[hooks] brief_writable`), the gate slots and the store
 copies are `<home>/notes`, `<home>/gates` and `<home>/backups`, whatever the config says; no push
@@ -890,7 +890,8 @@ export HEADWORK_HOME=<checkout>/target/headwork-eval/case-1
 | Git host | the home's own forge (below); GitHub is never asked |
 | Tick | leaves out `tick::MACHINE_STAGES`: gate slots, updates, desks, migration notes, installed builds (a sandbox too). Disks read as roomy, so a small volume pauses no queue (a sandbox too) |
 | MCP tools | only `ops::sandbox::EVAL_TOOLS`, for workers and the console alike; tests hold it to the commands |
-| Claude's files | `<home>/.claude.json` and `<home>/claude` |
+| Claude's files | `<home>/claude`, which `launch` names in `CLAUDE_CONFIG_DIR`, with the state file `.claude.json` (folder trust) and the transcripts in it |
+| Sessions | no `--remote-control`; the user's logins for Claude and `gh` are taken out of the environment, and Claude updates nothing and clones no marketplace |
 
 The caller's role is read from the home's store, as in an ordinary home. A worker session may not point `HEADWORK_HOME` at an
 eval home from Bash: the guard opens only sandbox homes.
@@ -974,7 +975,7 @@ headwork eval run --baseline b.json --json
 | `--cases` | only these cases, comma-separated; default all, by name |
 | `--binary` | the headwork under test (default this program); every command over an eval home is a subprocess of it |
 | `--fake-claude` | default `fake-claude` beside this program |
-| `--tier` | `fake` (default); `live` is #906 and refused |
+| `--tier` | `fake` (default), or `live`: the real `claude`, which costs money ("The live tier") |
 | `-k` | runs of each case, default 1 |
 | `--baseline`, `--save-baseline` | compare with, or write, a baseline |
 
@@ -985,11 +986,11 @@ A case is `evals/cases/<case>/` (kebab-case):
 
 | File | Holds |
 |---|---|
-| `case.toml` | `check` (the hidden test's argv, required), `ci` (default `["git", "--version"]`), `timeout_s` (default 1200), `ask_timeout_s` (default 600), `review` (the items' review level, default 0), `epic`, `[[item]]`, `[[comment]]`, `restarts` (below); no other field |
+| `case.toml` | `[live]` (its `timeout_s` replaces the case's in the live tier; a case without the table is refused there), `check` (the hidden test's argv, required), `ci` (default `["git", "--version"]`), `timeout_s` (default 1200), `ask_timeout_s` (default 600), `review` (the items' review level, default 0), `epic`, `[[item]]`, `[[comment]]`, `restarts` (below); no other field |
 | `seed/` | the repository's files |
 | `ticket.md` | the brief; its first non-empty line, without `#`, is the item's text and title |
-| `answers.toml` | optional `[[answer]]` entries: `question` (a substring, any case), `answer` (an option), `unexpected` |
-| `script.toml` | the fake claude's script, required: what a session with no script of its own plays |
+| `answers.toml` | optional `[[answer]]` entries: `question` (a substring, any case), `answer` (an option; else the first option that starts with it, else that holds it, any case), `unexpected` |
+| `script.toml` | the fake claude's script, required in the fake tier: what a session with no script of its own plays |
 | `scripts/<session name>.toml` | optional scripts of single sessions, by the `-n` name |
 | `hidden/` | copied over a fresh clone of the origin before `check` |
 
@@ -1034,6 +1035,32 @@ models and a hash of the Claude configuration (`AGENTS.md`, `CLAUDE.md`, `machin
 marks, touches, asks, quiet gaps, lost tasks or sessions, restarts or hygiene failures, or less passed, hidden passed,
 merged or untouched. Wall time, quiet hours and cost are only reported. A case the baseline lacks, and other versions,
 models or configuration, are noted.
+
+### The live tier
+
+`headwork eval run --tier live` starts the `claude` found on `PATH` in the home's own Zellij session `hw-eval-eval-<case>-<n>`
+(`docs/decisions/2026-12-27-live-eval-sessions.md`). Every run is paid usage: an agent asks the user first, with an `Allow`
+question that names the command and the expected cost.
+
+**Login.** Run `claude setup-token` in a terminal and save the token it prints as the only line of
+`~/.headwork/claude-eval-token`. Without the file the tier is refused. Do not set `CLAUDE_CODE_OAUTH_TOKEN` for the whole user:
+it comes before the normal login and switches Remote Control off in every session. Only the runner reads the file. It hands the
+token on as `HEADWORK_EVAL_TOKEN`, which only the terminal session of an eval home keeps, and `launch` gives it to `claude`
+as `CLAUDE_CODE_OAUTH_TOKEN`. A tool the session starts inherits it.
+
+**The home.** A file `<home>/live` marks it. `<home>/claude` holds a copy, made for each run, of the files the config hash covers;
+the copied `settings.json` has Remote Control off, `claudeMdExcludes` for the instructions in the folders above the home, and
+no `apiKeyHelper`, `statusLine`, plugins or login variables. `<home>/bin/headwork` is the headwork under test.
+
+**Dialogs.** The plugin of a live home has a second `PreToolUse` hook for `AskUserQuestion`, `headwork eval answer-dialog`. It
+waits for headwork's own hook to open the ask (15 s, else it says nothing: the call was refused), writes the call's questions to
+`<home>/answers/<session name>.asked.json`, and waits for `<home>/answers/<session name>`, where the runner puts the sheet's answer
+to each question. It returns the call allowed with the answers in it, so no dialog shows and nothing is typed.
+
+**Also checked:** `session` (the run ended its terminal session) and `token` (no file of the home outside `bin/` and `projects/`
+holds the token). `gh` commands the forge refused are listed in the run's JSON (`refused`) and in `summary.md`; they are gaps in
+the suite and fail nothing. `ci-retry`, `review-comment`, `crash` and `overlap` need a fault only the script causes, so they have
+no `[live]` table yet (#1049).
 
 ### The cases
 
