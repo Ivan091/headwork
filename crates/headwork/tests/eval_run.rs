@@ -11,11 +11,16 @@
 mod common;
 mod eval_common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use anyhow::Context as _;
 use eval_common::{eval_run, headwork};
+use headwork::ops::eval::{ReleaseRun, Report, Tier, baseline};
+use headwork::ops::update::sha256_file;
+use headwork_adapters::release::{Asset, FakeReleases, ReleaseInfo, SUMS_NAME, asset_name};
 use headwork_adapters::spawn::Logged as _;
+use headwork_core::update::Version;
 use serde_json::{Value, json};
 
 const PASSES: &str = "a_trivial_case_passes_and_saves_a_baseline";
@@ -25,6 +30,106 @@ const MARKS: &str = "a_failed_step_marks_the_run_even_when_a_later_session_makes
 const KILLS: &str = "the_runner_ends_the_session_after_its_first_commit";
 const REDS: &str = "the_runner_fails_the_first_ci_run";
 const MISSES: &str = "a_fault_that_never_happened_marks_the_run";
+const STORES: &str = "a_release_is_fetched_played_and_stored_as_its_baseline";
+const REFUSES: &str = "a_release_that_cannot_be_played_is_refused_before_any_run";
+
+/// A release of the test's own, its program the bytes of `program`; `hashed` is what `SHA256SUMS` says it is.
+fn publish(releases: &FakeReleases, tag: &str, program: &Path, hashed: &Path) {
+    let asset = asset_name().unwrap();
+    let file = |name: &str| Asset {
+        name: name.to_owned(),
+        url: format!("fake:{tag}/{name}"),
+    };
+    let sums = format!("{}  {asset}\n", sha256_file(hashed).unwrap());
+    let files = vec![
+        (file(asset).url, std::fs::read(program).unwrap()),
+        (file(SUMS_NAME).url, sums.into_bytes()),
+    ];
+    releases.publish(
+        ReleaseInfo {
+            tag: tag.to_owned(),
+            published_at: String::new(),
+            assets: vec![file(asset), file(SUMS_NAME)],
+        },
+        files,
+    );
+}
+
+/// `eval baseline` of the release `tag` in the fake tier, keeping what it stores in `<checkout>/home`.
+fn baseline_of(
+    checkout: &Path,
+    releases: &FakeReleases,
+    tag: &str,
+    said: &mut Vec<u8>,
+) -> anyhow::Result<(Report, PathBuf)> {
+    baseline(
+        checkout,
+        &ReleaseRun {
+            releases,
+            repo: "owner/headwork",
+            asset: asset_name()?,
+            home: &checkout.join("home"),
+            tag: Version::from_tag(tag).context("a release tag")?,
+            cases: Vec::new(),
+            runs: 1,
+            tier: Tier::Fake,
+            fake_claude: Some(std::env::current_exe()?),
+        },
+        said,
+    )
+}
+
+fn a_release_is_fetched_played_and_stored() {
+    let dir = checkout(None);
+    let releases = FakeReleases::new();
+    let program = Path::new(eval_common::HEADWORK);
+    publish(&releases, "v2027.01.05.1", program, program);
+    let (found, stored) =
+        baseline_of(dir.path(), &releases, "v2027.01.05.1", &mut Vec::new()).unwrap();
+    assert!(found.ok(), "{}", found.markdown());
+    let home = dir.path().join("home");
+    assert_eq!(
+        stored,
+        home.join("eval-baselines/v2027.01.05.1.json"),
+        "stored under the tag"
+    );
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&stored).unwrap()).unwrap();
+    assert_eq!(kept["headwork"], found.versions.headwork, "{kept}");
+    assert_eq!(kept["claude"], "fake", "{kept}");
+    assert_eq!(kept["cases"]["greet"]["passed"]["min"], 1.0, "{kept}");
+    assert!(
+        home.join("eval-releases/v2027.01.05.1")
+            .join(asset_name().unwrap())
+            .is_file(),
+        "downloaded apart"
+    );
+    assert!(!home.join("updates").exists(), "the updater is not touched");
+}
+
+fn a_release_that_cannot_be_played_is_refused() {
+    let dir = checkout(None);
+    let releases = FakeReleases::new();
+    let old = std::env::current_exe().unwrap();
+    let program = Path::new(eval_common::HEADWORK);
+    publish(&releases, "v2026.12.26.2", &old, &old);
+    publish(&releases, "v2027.01.05.1", program, &old);
+    let mut said = Vec::new();
+    for (tag, why) in [
+        ("v2026.12.26.2", "has no live eval support"),
+        ("v2027.01.05.1", "SHA-256"),
+        ("v2027.01.06.1", "no such release"),
+    ] {
+        let refused = baseline_of(dir.path(), &releases, tag, &mut said).unwrap_err();
+        let refused = format!("{refused:#}");
+        assert!(refused.contains(why), "{tag}: {refused}");
+    }
+    assert!(said.is_empty(), "nothing was announced");
+    assert!(!dir.path().join("target").exists(), "nothing was run");
+    assert!(
+        !dir.path().join("home/eval-baselines").exists(),
+        "nothing stored"
+    );
+}
 
 /// A first session that dies without a word, as a session killed does.
 const CRASH: &str = r#"{ do = "crash" }"#;
@@ -350,6 +455,8 @@ fn main() -> ExitCode {
         (KILLS, &the_runner_ends_the_session_after_its_first_commit),
         (REDS, &the_runner_fails_the_first_ci_run),
         (MISSES, &a_fault_that_never_happened_marks_the_run),
+        (STORES, &a_release_is_fetched_played_and_stored),
+        (REFUSES, &a_release_that_cannot_be_played_is_refused),
         (REGRESSES, &a_lost_session_is_a_regression),
     ])
 }

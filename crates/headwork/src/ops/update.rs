@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::disk::Disks;
 use headwork_adapters::host::TerminalHost;
 use headwork_adapters::release::{Fetched, ReleaseError, ReleaseInfo, ReleaseSource, SUMS_NAME};
@@ -1121,6 +1121,50 @@ fn fetch_and_check(
     Ok(downloaded)
 }
 
+/// Downloads `release`'s program `asset_name` and `SHA256SUMS` into `dir`, checks the hash and makes it runnable.
+fn fetch_program(
+    releases: &dyn ReleaseSource,
+    release: &ReleaseInfo,
+    asset_name: &str,
+    dir: &Path,
+) -> Result<PathBuf, StepFailure> {
+    std::fs::create_dir_all(dir).map_err(|error| {
+        StepFailure::transient("download", format!("creating {}: {error}", dir.display()))
+    })?;
+    let asset = release.asset(asset_name).ok_or_else(|| {
+        StepFailure::deterministic("download", format!("{} has no {asset_name}", release.tag))
+    })?;
+    let sums = release.asset(SUMS_NAME).ok_or_else(|| {
+        StepFailure::deterministic("download", format!("{} has no {SUMS_NAME}", release.tag))
+    })?;
+    let program = dir.join(asset_name);
+    let sums_path = dir.join(SUMS_NAME);
+    for (url, to) in [(&asset.url, &program), (&sums.url, &sums_path)] {
+        releases
+            .download(url, to)
+            .map_err(|error| StepFailure::of_release("download", &error))?;
+    }
+    check_hash(&program, &sums_path, asset_name)?;
+    make_runnable(&program).map_err(|error| StepFailure::transient("download", error))?;
+    Ok(program)
+}
+
+/// The program of the release tagged `tag` of `repo`, downloaded into `dir` with the same hash check as an update.
+/// It reads and writes nothing of the installed build or the update state.
+pub(in crate::ops) fn fetch_release(
+    releases: &dyn ReleaseSource,
+    repo: &str,
+    tag: &str,
+    asset: &str,
+    dir: &Path,
+) -> Result<PathBuf> {
+    let release = releases
+        .tagged(repo, tag)
+        .with_context(|| format!("asking for the release {tag} of {repo}"))?;
+    fetch_program(releases, &release, asset, dir)
+        .map_err(|failure| anyhow!("fetching the release {tag}: {}", failure.error))
+}
+
 /// Downloads a release's program and `SHA256SUMS` into its folder, checks the hash and reads its `--version`.
 fn download(
     env: &UpdateEnv<'_>,
@@ -1128,24 +1172,7 @@ fn download(
     release: &ReleaseInfo,
 ) -> Result<(Downloaded, PathBuf), StepFailure> {
     let dir = env.updates_dir().join(tag.tag());
-    std::fs::create_dir_all(&dir).map_err(|error| {
-        StepFailure::transient("download", format!("creating {}: {error}", dir.display()))
-    })?;
-    let asset = release.asset(env.asset).ok_or_else(|| {
-        StepFailure::deterministic("download", format!("{} has no {}", release.tag, env.asset))
-    })?;
-    let sums = release.asset(SUMS_NAME).ok_or_else(|| {
-        StepFailure::deterministic("download", format!("{} has no {SUMS_NAME}", release.tag))
-    })?;
-    let program = dir.join(env.asset);
-    let sums_path = dir.join(SUMS_NAME);
-    for (url, to) in [(&asset.url, &program), (&sums.url, &sums_path)] {
-        env.releases
-            .download(url, to)
-            .map_err(|error| StepFailure::of_release("download", &error))?;
-    }
-    check_hash(&program, &sums_path, env.asset)?;
-    make_runnable(&program).map_err(|error| StepFailure::transient("download", error))?;
+    let program = fetch_program(env.releases, release, env.asset, &dir)?;
     let printed = env
         .builds
         .version(&program)

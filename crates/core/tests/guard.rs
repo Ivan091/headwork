@@ -3,8 +3,8 @@
 use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::stop::{MAX_BLOCKS, StopFacts, check_stop, closes_on_stop};
 use headwork_core::guard::{
-    DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Scope, ToolCall, check_tool,
-    repo_from_url,
+    DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Scope, ToolCall, check_tool, commands,
+    names_pattern, repo_from_url,
 };
 use headwork_core::quiet::StuckCause;
 use headwork_core::wait::WaitTarget;
@@ -5580,6 +5580,72 @@ fn the_release_command_is_refused_with_a_hint_at_the_tool_and_its_dry_run_is_ope
         ] {
             assert_eq!(rule(&check_tool(&scope, &bash(command))), None, "{command}");
         }
+    }
+}
+
+#[test]
+fn a_paid_eval_command_needs_the_users_allow() {
+    let paid = [
+        (
+            "headwork eval baseline --release v2027.01.05.1",
+            "headwork eval baseline",
+        ),
+        (
+            "headwork eval run --tier live -k 3",
+            "headwork eval run --tier live",
+        ),
+        (
+            "headwork.exe eval run -k 3 --tier=live",
+            "headwork eval run --tier live",
+        ),
+        (
+            "cargo run -q -p headwork -- eval run --cases a --tier live",
+            "headwork eval run --tier live",
+        ),
+    ];
+    for (command, pattern) in paid {
+        let scope = worker("sand");
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            Some(RuleId::UserOnly),
+            "{command}"
+        );
+        let allowed = Scope {
+            allowed_user_only: vec![pattern.to_owned()],
+            ..worker("sand")
+        };
+        assert_eq!(
+            rule(&check_tool(&allowed, &bash(command))),
+            None,
+            "{command}"
+        );
+        assert!(
+            commands(command)
+                .iter()
+                .any(|named| names_pattern(named, pattern)),
+            "an `Allow` ask naming `{command}` grants it"
+        );
+    }
+    let other = Scope {
+        allowed_user_only: vec!["headwork eval baseline".to_owned()],
+        ..worker("sand")
+    };
+    assert_eq!(
+        rule(&check_tool(&other, &bash("headwork eval run --tier live"))),
+        Some(RuleId::UserOnly),
+        "one allowance is not the other"
+    );
+    for command in [
+        "headwork eval run",
+        "headwork eval run --tier fake -k 3",
+        "headwork eval run --help",
+        "headwork eval support",
+    ] {
+        assert_eq!(
+            rule(&check_tool(&worker("sand"), &bash(command))),
+            None,
+            "{command}"
+        );
     }
 }
 

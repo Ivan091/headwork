@@ -1,9 +1,44 @@
-//! The arithmetic of `headwork eval run` (`docs/operations.md`, "Eval runner"): the figures of a run, the baseline made of
+//! The arithmetic of `headwork eval run` (`docs/evals.md`): the figures of a run, the baseline made of
 //! several runs and the regressions against it. Pure.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+
+/// The paid command that makes a release's baseline, as an `Allow` ask names it.
+pub const RELEASE_BASELINE: &str = "headwork eval baseline";
+
+/// The paid command that plays the live tier, as an `Allow` ask names it.
+pub const LIVE_RUN: &str = "headwork eval run --tier live";
+
+/// The paid command that the words after `headwork` run, when they run one. Asking for help runs none.
+#[must_use]
+pub fn paid_command(args: &[String]) -> Option<&'static str> {
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help"))
+    {
+        return None;
+    }
+    let mut words = args
+        .iter()
+        .map(String::as_str)
+        .filter(|arg| !arg.starts_with('-'));
+    if words.next()? != "eval" {
+        return None;
+    }
+    match words.next()? {
+        "baseline" => Some(RELEASE_BASELINE),
+        "run" => {
+            let live = args.iter().any(|arg| arg == "--tier=live")
+                || args
+                    .windows(2)
+                    .any(|pair| pair[0] == "--tier" && pair[1] == "live");
+            live.then_some(LIVE_RUN)
+        }
+        _ => None,
+    }
+}
 
 /// Which way a figure gets worse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +199,8 @@ pub struct Regression {
     pub figure: Figure,
     /// The worst value of these runs.
     pub value: f64,
+    /// The range of these runs.
+    pub now: Range,
     /// The baseline's range.
     pub baseline: Range,
 }
@@ -204,6 +241,7 @@ pub fn compare(baseline: &Baseline, current: &Baseline) -> Comparison {
                 case: case.clone(),
                 figure,
                 value,
+                now: *now,
                 baseline: range,
             });
         }
@@ -215,8 +253,8 @@ fn changes(before: &Versions, now: &Versions) -> Vec<String> {
     let models = |versions: &Versions| versions.models.join(", ");
     [
         ("headwork", before.headwork.clone(), now.headwork.clone()),
-        ("claude", before.claude.clone(), now.claude.clone()),
-        ("models", models(before), models(now)),
+        ("Claude Code", before.claude.clone(), now.claude.clone()),
+        ("model", models(before), models(now)),
         (
             "config hash",
             before.config_hash.clone(),
@@ -295,6 +333,39 @@ mod tests {
             1,
             "one difference: {:?}",
             found.changed
+        );
+    }
+
+    #[test]
+    fn only_the_live_run_and_the_release_baseline_are_paid() {
+        let cases = [
+            ("eval baseline --release v1", Some(RELEASE_BASELINE)),
+            ("--despite-pause eval baseline", Some(RELEASE_BASELINE)),
+            ("eval run --tier live", Some(LIVE_RUN)),
+            ("eval run -k 3 --tier=live --cases a", Some(LIVE_RUN)),
+            ("eval run", None),
+            ("eval run --tier fake", None),
+            ("eval run --tier live --help", None),
+            ("eval baseline -h", None),
+            ("eval init live", None),
+            ("eval support", None),
+            ("board", None),
+        ];
+        for (line, paid) in cases {
+            let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+            assert_eq!(paid_command(&args), paid, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_regression_holds_the_spread_of_these_runs() {
+        let before = baseline("a", &[&[(Figure::Touches, 0.0)]]);
+        let now = baseline("a", &[&[(Figure::Touches, 2.0)], &[(Figure::Touches, 0.0)]]);
+        let found = compare(&before, &now);
+        assert_eq!(
+            found.regressions[0].now,
+            Range { min: 0.0, max: 2.0 },
+            "spread"
         );
     }
 

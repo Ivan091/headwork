@@ -2,13 +2,15 @@
 //!
 //! `eval init` makes an eval home under the checkout's `target/headwork-eval/<name>`, where the real lifecycle runs over
 //! the home's own projects (`docs/operations.md`, "Eval homes"). `eval run` plays the checkout's cases in such homes and
-//! scores them ("Eval runner").
+//! scores them (`docs/evals.md`).
 
+mod baselines;
 mod case;
 mod dialog;
 mod harness;
 mod inject;
 mod live;
+mod release;
 mod report;
 mod run;
 mod score;
@@ -18,7 +20,8 @@ mod versions;
 
 pub(crate) use dialog::HOOK_TIMEOUT_S;
 pub use dialog::{Patience, answer_dialog};
-pub use report::{Hygiene, Report, RunResult};
+pub use release::{ReleaseRun, SUPPORT, baseline};
+pub use report::{Against, Hygiene, Report, RunResult};
 pub use suite::{Options, Tier, suite};
 
 use std::path::Path;

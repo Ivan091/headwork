@@ -1,10 +1,12 @@
 //! `headwork eval run`: every case, `-k` times, then the report and the baseline.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use headwork_core::eval::{Versions, compare};
 
+use super::baselines;
 use super::case;
 use super::harness::Harness;
 use super::live::{self, Live};
@@ -42,6 +44,8 @@ pub struct Options {
     pub baseline: Option<PathBuf>,
     /// Where to save these runs as a baseline.
     pub save_baseline: Option<PathBuf>,
+    /// The headwork home whose stored baselines a live run with no `baseline` compares with.
+    pub stored: Option<PathBuf>,
 }
 
 fn program(path: &Path) -> Result<PathBuf> {
@@ -62,14 +66,29 @@ fn fake_claude(given: Option<&Path>, own: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Says what a paid run is about to start.
+fn announce(said: &mut impl Write, cases: usize, runs: u32) -> Result<()> {
+    let paid = u64::try_from(cases)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(u64::from(runs));
+    writeln!(
+        said,
+        "live tier: {cases} cases, {runs} runs of each, {paid} paid runs; starting"
+    )
+    .and_then(|()| said.flush())
+    .context("saying what the run pays for")
+}
+
 /// Runs the cases of `checkout`, writes the report under its `target/headwork-eval-results/` and returns it.
+///
+/// The live tier writes how many cases and runs it pays for to `said` before the first one starts.
 ///
 /// # Errors
 ///
 /// Fails when there is no case, the live tier has no login token, a case cannot be read, a program or the baseline is
 /// missing, or a file cannot be written.
 /// A run that cannot be played is a failed result, not an error.
-pub fn suite(checkout: &Path, options: &Options) -> Result<Report> {
+pub fn suite(checkout: &Path, options: &Options, said: &mut impl Write) -> Result<Report> {
     if options.tier == Tier::Live && options.fake_claude.is_some() {
         bail!(
             "`--fake-claude` is of the fake tier: the live tier runs the real `claude`, so give one of the two"
@@ -89,11 +108,11 @@ pub fn suite(checkout: &Path, options: &Options) -> Result<Report> {
         Tier::Fake => FAKE.to_owned(),
         Tier::Live => live::claude_version()?,
     };
-    let baseline = options
-        .baseline
-        .as_deref()
-        .map(report::read_baseline)
-        .transpose()?;
+    let (against, baseline) = baselines::choose(
+        options.tier,
+        options.baseline.as_deref(),
+        options.stored.as_deref(),
+    )?;
     let harness = Harness::new(&binary, checkout);
     let headwork = harness.run(&["--version"])?.trim().to_owned();
     let config_hash = match config_dir() {
@@ -106,6 +125,9 @@ pub fn suite(checkout: &Path, options: &Options) -> Result<Report> {
         player,
     };
     let folder = report::results_folder(checkout)?;
+    if options.tier == Tier::Live {
+        announce(said, cases.len(), options.runs.max(1))?;
+    }
     let mut runs = Vec::new();
     for case in &cases {
         for n in 1..=options.runs.max(1) {
@@ -124,6 +146,7 @@ pub fn suite(checkout: &Path, options: &Options) -> Result<Report> {
             config_hash,
         },
         runs,
+        against,
         comparison: None,
     };
     let current = found.baseline();
@@ -149,7 +172,19 @@ mod tests {
             fake_claude: Some(PathBuf::from("fake-claude")),
             ..Options::default()
         };
-        let refused = format!("{:#}", suite(dir.path(), &options).unwrap_err());
+        let refused = suite(dir.path(), &options, &mut Vec::new()).unwrap_err();
+        let refused = format!("{refused:#}");
         assert!(refused.contains("--fake-claude"), "{refused}");
+    }
+
+    #[test]
+    fn a_paid_run_says_its_cases_and_runs() {
+        let mut said = Vec::new();
+        announce(&mut said, 8, 3).unwrap();
+        let said = String::from_utf8(said).unwrap();
+        assert!(
+            said.contains("8 cases, 3 runs of each, 24 paid runs"),
+            "{said}"
+        );
     }
 }

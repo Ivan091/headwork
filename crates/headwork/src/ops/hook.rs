@@ -27,7 +27,7 @@ use headwork_core::guard::grants::brief_grants;
 use headwork_core::guard::stop::{StopFacts, check_stop, closes_on_stop, stops_unfinished};
 use headwork_core::guard::{
     ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Rewrite,
-    Scope, SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
+    Scope, SimpleCommand, ToolCall, check_tool, commands, names_pattern, repo_from_url,
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
@@ -2432,7 +2432,7 @@ fn allowed_patterns(config: &Config, asked: &Value, response: &Value) -> Vec<Str
                 .collect();
             user_only
                 .iter()
-                .filter(|pattern| named.iter().any(|command| command.runs(pattern)))
+                .filter(|pattern| named.iter().any(|command| names_pattern(command, pattern)))
                 .cloned()
                 .collect::<Vec<_>>()
         })
