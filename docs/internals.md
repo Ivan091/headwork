@@ -69,6 +69,13 @@ A task may deliver in several pull requests: close and the tick find them throug
 URLs, the stored branch, the branch checked out; a pull request opened before the task, such as a teammate's, is adopted by `report` with `pr`, `docs/decisions/2026-12-16-adopt-pr-by-report.md`; the `report` reply notes a pull request URL only in `links`), a later pull request takes a `merged` task back to `in_review`, and
 `finish` takes a close claim (`<home>/closing/<id>.lock`) so two finishers never run one close; `headwork clean` deletes the lock files of closed tasks that no finisher holds
 (`locks` in its report, `docs/decisions/2026-11-29-clean-sweeps-close-locks.md`).
+While it runs a claimed close keeps its step and that step's start in `<home>/closing/<id>.step` (`ops/close_steps.rs`); a
+finisher that finds the claim held names them in `close-claimed` (`step`, `for_s`) and in its report ("another finisher is
+closing this task: removing the worktree, for 42 s"). The file goes with the claim; a missing or unreadable one, or one
+older than the claim, is ignored, and `clean` sweeps a left one with the lock. A claimed close that took over 10 s, the
+`finish` wait for the launcher included, logs `close-slow` with each step's milliseconds and the total, also when it ended
+refused, pending or with an error. Git Bash's `ps` is ended after 10 s and its table then counts as unread
+(`docs/decisions/2026-12-27-close-records-its-step.md`).
 A lead gets helper worktrees for its parts from the worker tool `worktree_add` (`ops/helpers.rs`, migration 0012): made by
 the project's `worktree_new` at `worktree_path` with the part's slug, writable for the task, removed at close (one that
 holds work stays and is logged). A worktree a worker makes itself with `git worktree add` is recorded the same way by the

@@ -11,15 +11,18 @@ use common::git;
 use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::clean::{BranchOutcome, CleanOptions, clean};
-use headwork::ops::close::{CLOSER_ASKS, SelfExit, close, finish, reap, self_exit_after};
+use headwork::ops::close::{
+    CLOSER_ASKS, SelfExit, close, finish, finish_after, reap, self_exit_after,
+};
 use headwork::ops::exit::{Asked, ExitTarget, ask};
 use headwork::ops::helpers::add as add_helper;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump, spawn_shaped};
-use headwork_adapters::host::fake::FakeHost;
+use headwork_adapters::host::fake::{FAKE_PID_BASE, FakeHost};
 use headwork_adapters::host::{SurfaceId, TerminalHost};
 use headwork_core::config::ParkPolicy;
 use headwork_core::exit::ExitMode;
@@ -616,7 +619,7 @@ fn a_close_from_outside_waits_for_the_finisher_that_holds_the_claim() {
         .unwrap();
     claim.try_lock().unwrap();
     let holder = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        std::thread::sleep(Duration::from_secs(3));
         drop(claim);
     });
     let env = env!(w);
@@ -1916,7 +1919,7 @@ fn the_exit_ladder_asks_several_sessions_in_one_pass_and_stops_for_those_that_le
         "each input goes into every pane before the next: {calls:?}"
     );
     assert!(
-        took < std::time::Duration::from_secs(12),
+        took < Duration::from_secs(12),
         "one ladder of three 2 s graces, not one per session: {took:?}"
     );
 }
@@ -2657,5 +2660,221 @@ fn a_close_waiting_on_its_worktree_logs_no_pane_left_unknown() {
     assert!(
         !kinds.iter().any(|kind| kind == "pane-left-unknown"),
         "{kinds:?}"
+    );
+}
+
+/// Holds the close claim of `task` as a finisher that took it a minute ago would.
+fn hold_claim(w: &World, task: &Task) -> std::fs::File {
+    let folder = w.home.root().join("closing");
+    std::fs::create_dir_all(&folder).unwrap();
+    let claim = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join(format!("{}.lock", task.id)))
+        .unwrap();
+    claim.try_lock().unwrap();
+    claim
+        .set_modified(SystemTime::now() - Duration::from_secs(60))
+        .unwrap();
+    claim
+}
+
+fn step_file(w: &World, task: &Task) -> PathBuf {
+    w.home
+        .root()
+        .join("closing")
+        .join(format!("{}.step", task.id))
+}
+
+/// Writes the step file of `task` as a step that began `ago_s` seconds ago.
+fn leave_step(w: &World, task: &Task, ago_s: u64) {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .checked_sub(Duration::from_secs(ago_s))
+        .unwrap();
+    let marker = format!(
+        "{{\"step\":\"removing the worktree\",\"since_ms\":{}}}",
+        since.as_millis()
+    );
+    let path = step_file(w, task);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, marker).unwrap();
+}
+
+fn event_data(store: &Store, task: &Task, kind: &str) -> Vec<serde_json::Value> {
+    store
+        .events(EventFilter {
+            task: Some(task.id),
+            limit: 200,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == kind)
+        .map(|event| event.data)
+        .collect()
+}
+
+fn force_closing(w: &mut World, slug: &str) -> Task {
+    let (task, _) = spawn_task(w, slug, false, false);
+    w.store
+        .transition(task.id, &Trigger::ForceClose, Actor::User)
+        .unwrap();
+    task
+}
+
+#[test]
+fn a_held_claim_with_a_step_file_names_the_step_and_its_age() {
+    let mut w = world();
+    let task = force_closing(&mut w, "sand");
+    let claim = hold_claim(&w, &task);
+    leave_step(&w, &task, 42);
+    let env = env!(w);
+    let report = finish(&mut w.store, &env, task.id).unwrap();
+    drop(claim);
+    let data = event_data(&w.store, &task, "close-claimed").pop().unwrap();
+    let for_s = data["for_s"].as_u64().unwrap();
+    assert!((42..60).contains(&for_s), "{data}");
+    assert_eq!(data["step"], "removing the worktree", "{data}");
+    assert_eq!(data["note"], "another finisher holds this close", "{data}");
+    assert_eq!(
+        report.pending.as_deref(),
+        Some(
+            format!("another finisher is closing this task: removing the worktree, for {for_s} s")
+                .as_str()
+        )
+    );
+}
+
+#[test]
+fn a_held_claim_without_a_usable_step_file_says_only_that_it_is_held() {
+    let mut w = world();
+    let task = force_closing(&mut w, "sand");
+    let claim = hold_claim(&w, &task);
+    let env = env!(w);
+    for case in ["missing", "broken", "older than the claim"] {
+        match case {
+            "broken" => std::fs::write(step_file(&w, &task), "{\"step\":").unwrap(),
+            "older than the claim" => leave_step(&w, &task, 3600),
+            _ => {}
+        }
+        let report = finish(&mut w.store, &env, task.id).unwrap();
+        assert_eq!(
+            report.pending.as_deref(),
+            Some("another finisher is closing this task"),
+            "{case}"
+        );
+        assert_eq!(
+            event_data(&w.store, &task, "close-claimed").first(),
+            Some(&serde_json::json!({ "note": "another finisher holds this close" })),
+            "{case}"
+        );
+    }
+    drop(claim);
+}
+
+/// A remove command that copies the step file it runs under to `seen-step` beside the main checkout, then fails.
+const REMOVE_SEES_STEP: &str =
+    "cat '{main}'/../home/closing/*.step > '{main}'/../seen-step; exit 1";
+
+#[test]
+fn the_step_file_is_there_during_the_close_and_gone_after_it_succeeds_is_refused_or_fails() {
+    let mut w = world_removing(REMOVE_SEES_STEP);
+    let (done, _) = spawn_task(&mut w, "done", false, false);
+    let (refused, _) = spawn_task(&mut w, "held", false, false);
+    let (failed, _) = spawn_task(&mut w, "lost", false, false);
+    std::fs::write(w.dir.path().join("demo-held").join("notes.txt"), "mine").unwrap();
+    let env = env!(w);
+
+    let report = close(&mut w.store, &env, done.id, None).unwrap();
+    assert_eq!(report.state, TaskState::Closed, "{report:?}");
+    let seen = std::fs::read_to_string(w.dir.path().join("seen-step")).unwrap();
+    assert!(
+        seen.contains("\"step\":\"removing the worktree\""),
+        "{seen}"
+    );
+    assert!(!step_file(&w, &done).exists(), "gone after success");
+
+    let report = close(&mut w.store, &env, refused.id, None).unwrap();
+    assert_eq!(report.state, TaskState::Closing, "{report:?}");
+    assert!(!step_file(&w, &refused).exists(), "gone after a refusal");
+
+    w.store
+        .transition(failed.id, &Trigger::ForceClose, Actor::User)
+        .unwrap();
+    leave_step(&w, &failed, 3600);
+    let elsewhere = Config::parse_tuned("[machine]\n", "test").unwrap();
+    let env = Env {
+        config: &elsewhere,
+        ..env!(w)
+    };
+    finish(&mut w.store, &env, failed.id).unwrap_err();
+    assert!(!step_file(&w, &failed).exists(), "gone after an error");
+}
+
+#[test]
+fn a_slow_close_is_logged_once_however_it_ends_and_a_quick_one_not_at_all() {
+    let mut w = world_removing("exit 1");
+    let (quick, _) = spawn_task(&mut w, "quick", false, false);
+    let env = env!(w);
+    close(&mut w.store, &env, quick.id, None).unwrap();
+    assert!(
+        event_data(&w.store, &quick, "close-slow").is_empty(),
+        "a quick close logs nothing"
+    );
+
+    w.home = w.home.clone().with_slow_close(Duration::ZERO);
+    let (done, _) = spawn_task(&mut w, "done", false, false);
+    let (refused, _) = spawn_task(&mut w, "held", false, false);
+    let (failed, _) = spawn_task(&mut w, "lost", false, false);
+    std::fs::write(w.dir.path().join("demo-held").join("notes.txt"), "mine").unwrap();
+    let env = env!(w);
+    for (task, state) in [(&done, TaskState::Closed), (&refused, TaskState::Closing)] {
+        let report = close(&mut w.store, &env, task.id, None).unwrap();
+        assert_eq!(report.state, state, "{report:?}");
+        let logged = event_data(&w.store, task, "close-slow");
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        let steps = logged[0]["steps"].as_array().unwrap();
+        assert!(
+            steps
+                .iter()
+                .any(|step| step["step"] == "removing the worktree"),
+            "{logged:?}"
+        );
+        let sum: u64 = steps.iter().map(|step| step["ms"].as_u64().unwrap()).sum();
+        let total = logged[0]["total_ms"].as_u64().unwrap();
+        assert!(
+            total.abs_diff(sum) <= u64::try_from(steps.len()).unwrap(),
+            "the total is that of the steps: {logged:?}"
+        );
+    }
+
+    w.store
+        .transition(failed.id, &Trigger::ForceClose, Actor::User)
+        .unwrap();
+    let elsewhere = Config::parse_tuned("[machine]\n", "test").unwrap();
+    let failing = Env {
+        config: &elsewhere,
+        ..env!(w)
+    };
+    finish(&mut w.store, &failing, failed.id).unwrap_err();
+    let logged = event_data(&w.store, &failed, "close-slow");
+    assert_eq!(logged.len(), 1, "logged for an error too: {logged:?}");
+}
+
+#[test]
+fn a_slow_close_counts_the_wait_for_the_launcher() {
+    let mut w = world();
+    let task = force_closing(&mut w, "sand");
+    w.home = w.home.clone().with_slow_close(Duration::ZERO);
+    let env = env!(w);
+    let report = finish_after(&mut w.store, &env, task.id, FAKE_PID_BASE).unwrap();
+    assert_eq!(report.state, TaskState::Closed, "{report:?}");
+    let logged = event_data(&w.store, &task, "close-slow");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(
+        logged[0]["steps"][0]["step"], "waiting for the launcher to end",
+        "{logged:?}"
     );
 }

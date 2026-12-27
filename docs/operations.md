@@ -387,6 +387,10 @@ A merged task, or one that reported `done`, whose session ended is closed with n
 While a job, a part or a review of a finished task still runs, headwork waits for its end and does not ask.
 Nothing is asked while the machine parks, is parked or resumes.
 
+A close that seems stuck says what it waits for: `headwork finish` of the task, or its `close-claimed` event, names the step
+of the finisher that holds it and for how long. A close that took over 10 s leaves a `close-slow` event with every step's
+time (`headwork log`).
+
 - **Where you see it:** under Needs you on the board and in the digest, in `headwork control`, as a notification, and through the newest desk:
   headwork types one line into it, only when its prompt is empty, no turn runs and it has rested for a minute; the desk then asks you. A notice needs
   an open terminal or a desk. With neither, the question waits and the notice is tried again on every full pass.

@@ -34,6 +34,7 @@ use headwork_store::{
 };
 use serde::Serialize;
 
+use super::close_steps::{CloseSteps, Step, running_step};
 use super::hook::{Git, GitProbe};
 use super::refusal::Refusal;
 use super::session_procs;
@@ -369,10 +370,17 @@ pub fn close_forced(
         "force-finish",
         &serde_json::json!({ "prs": found.seen.iter().map(|pr| pr.url.as_str()).collect::<Vec<_>>() }),
     )?;
-    let Some(_claim) = claim_close(env, id, CLAIM_WAIT)? else {
-        return report(store, id, Some(ANOTHER_FINISHER.to_owned()));
+    let Some(claim) = claim_close(env, id, CLAIM_WAIT)? else {
+        let (pending, _) = another_finisher(env, id);
+        return report(store, id, Some(pending));
     };
-    finish_claimed(store, env, id, true)
+    finish_claimed(
+        store,
+        env,
+        id,
+        true,
+        CloseSteps::new(claim, env.home.root(), id, None),
+    )
 }
 
 /// Closes a worker's own task through the checked path.
@@ -845,7 +853,7 @@ pub fn end_closing(
             !session_procs::runs(env.home, &target) && !session_procs::runs(env.home, &launcher)
         });
     }
-    finish_within(store, env, id, FINISHER_WAIT)
+    finish_within(store, env, id, FINISHER_WAIT, None)
 }
 
 /// Starts the detached closer of a self-close from the `headwork close` command: `headwork self-exit`, which waits for
@@ -982,28 +990,48 @@ fn remove_brief(env: &Env<'_>, brief: &str) {
 ///
 /// Fails when the store fails or the task is not closing.
 pub fn finish(store: &mut Store, env: &Env<'_>, id: TaskId) -> Result<CloseReport> {
-    finish_within(store, env, id, CLAIM_WAIT)
+    finish_within(store, env, id, CLAIM_WAIT, None)
 }
 
 /// [`finish`], waiting up to `wait` for a finisher that holds the claim; once it lets go, the close it ran is
-/// reported as it ended.
+/// reported as it ended. `launcher_wait` is how long the caller waited for the launcher before.
 fn finish_within(
     store: &mut Store,
     env: &Env<'_>,
     id: TaskId,
     wait: Duration,
+    launcher_wait: Option<Duration>,
 ) -> Result<CloseReport> {
-    let Some(_claim) = claim_close(env, id, wait)? else {
-        store.append_event(
-            env.actor,
-            Some(id),
-            None,
-            "close-claimed",
-            &serde_json::json!({ "note": "another finisher holds this close" }),
-        )?;
-        return report(store, id, Some(ANOTHER_FINISHER.to_owned()));
+    let Some(claim) = claim_close(env, id, wait)? else {
+        let (pending, data) = another_finisher(env, id);
+        store.append_event(env.actor, Some(id), None, "close-claimed", &data)?;
+        return report(store, id, Some(pending));
     };
-    finish_claimed(store, env, id, false)
+    let steps = CloseSteps::new(claim, env.home.root(), id, launcher_wait);
+    finish_claimed(store, env, id, false, steps)
+}
+
+/// What a finisher reports, and the data of its `close-claimed` event, when another one holds the claim: with the step
+/// that one is in and how long it has run, when its step file tells.
+fn another_finisher(env: &Env<'_>, id: TaskId) -> (String, serde_json::Value) {
+    let note = "another finisher holds this close";
+    running_step(env.home.root(), id).map_or_else(
+        || {
+            (
+                ANOTHER_FINISHER.to_owned(),
+                serde_json::json!({ "note": note }),
+            )
+        },
+        |running| {
+            (
+                format!(
+                    "{ANOTHER_FINISHER}: {}, for {} s",
+                    running.step, running.for_s
+                ),
+                serde_json::json!({ "note": note, "step": running.step, "for_s": running.for_s }),
+            )
+        },
+    )
 }
 
 /// What a finisher reports when another one already runs the same close.
@@ -1059,11 +1087,25 @@ fn claim_close(env: &Env<'_>, id: TaskId, wait: Duration) -> Result<Option<std::
     }
 }
 
+/// Runs the close under its claim, then logs it when it was slow, however it ended.
 fn finish_claimed(
     store: &mut Store,
     env: &Env<'_>,
     id: TaskId,
     force: bool,
+    mut steps: CloseSteps,
+) -> Result<CloseReport> {
+    let ended = close_claimed(store, env, id, force, &mut steps);
+    steps.finish(store, env.actor, id, env.home.slow_close());
+    ended
+}
+
+fn close_claimed(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: TaskId,
+    force: bool,
+    steps: &mut CloseSteps,
 ) -> Result<CloseReport> {
     let task = store.task(id)?;
     match task.state {
@@ -1085,7 +1127,9 @@ fn finish_claimed(
     let mut pane_gone = true;
     let mut pane_unknown = None;
     if let Some(session) = &session {
+        steps.enter(Step::AskingToLeave);
         super::exit::ask_session(store, env, ExitMode::Outside, Some(id), session)?;
+        steps.enter(Step::ClosingPane);
         match close_pane(store, env, &task, session) {
             Ok(gone) => pane_gone = gone,
             Err(error) if super::is_unknown(&error) => {
@@ -1093,22 +1137,28 @@ fn finish_claimed(
             }
             Err(error) => return Err(error),
         }
+        steps.enter(Step::EndingProcesses);
         session_procs::end_all(env.home, session)?.log(store, env.actor, Some(id), &session.id)?;
     }
     let records = session
         .as_ref()
         .map(SessionRow::processes)
         .unwrap_or_default();
+    steps.enter(Step::WaitingForProcesses);
     let processes_gone = wait_until(PROCESS_GRACE, || {
         !records
             .iter()
             .any(|record| session_procs::runs(env.home, record))
     });
+    steps.enter(Step::EndingJobs);
     finalize_jobs(store, env, id)?;
     let worktree = if processes_gone {
         store.end_task_sessions(id, env.actor)?;
+        steps.enter(Step::EndingLeftovers);
         super::reap::end_task_leftovers(store, env, id)?;
+        steps.enter(Step::RemovingHelpers);
         super::helpers::remove_all(store, env, id)?;
+        steps.enter(Step::RemovingWorktree);
         if !force
             && let Some(waiting) =
                 removal_status(store, id)?.and_then(|status| status.waiting_note())
@@ -1129,6 +1179,7 @@ fn finish_claimed(
     } else {
         WorktreeEnd::Present
     };
+    steps.enter(Step::RecordingEnd);
     let facts = CleanupFacts {
         pane_gone: pane_counts_as_gone(pane_gone, pane_unknown.is_some(), processes_gone),
         processes_gone,
@@ -1919,13 +1970,15 @@ fn pinned(store: &Store, session: &str) -> Result<bool> {
 ///
 /// Fails when the store fails.
 pub fn finish_after(store: &mut Store, env: &Env<'_>, id: TaskId, pid: u32) -> Result<CloseReport> {
+    let started = Instant::now();
     wait_until(LAUNCHER_GRACE, || !proc::is_alive(pid).unwrap_or(false));
+    let launcher_wait = started.elapsed();
     if let Some(session) = store.session_of(id)?
         && matches!(session.state, SessionState::Starting | SessionState::Live)
     {
         store.session_ended(&session.id, None)?;
     }
-    let report = finish(store, env, id)?;
+    let report = finish_within(store, env, id, CLAIM_WAIT, Some(launcher_wait))?;
     super::spawn::pump(store, env)?;
     Ok(report)
 }

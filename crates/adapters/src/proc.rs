@@ -6,10 +6,12 @@
 //! the child leads its own process group, and ending the group ends the tree.
 
 use crate::spawn::Logged;
+use crate::timed::{self, TimedError};
 use std::io;
 use std::panic::Location;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
+use std::time::Duration;
 
 pub use headwork_core::process::{Liveness, ProcessIdentity, RecordedPid};
 use headwork_core::test_guard::Process;
@@ -499,7 +501,33 @@ const GIT_BASH_PS: [&str; 3] = [
     "C:/Program Files (x86)/Git/usr/bin/ps.exe",
 ];
 
-/// Git Bash's own parent links, by Windows pid; `None` when Git Bash's `ps` cannot be run.
+/// How long one `ps` of Git Bash may run before it is ended.
+const PS_LIMIT: Duration = Duration::from_secs(10);
+
+/// What the first of these commands that runs and succeeds prints; `None` when none does. A command still running after
+/// `limit` is ended and no later one is tried, so the caller waits for one limit at most.
+fn first_output(commands: impl IntoIterator<Item = Command>, limit: Duration) -> Option<String> {
+    for mut command in commands {
+        match timed::run(&mut command, limit) {
+            Ok(ran) if ran.success() => return Some(ran.stdout),
+            Err(TimedError::TimedOut { .. }) => return None,
+            Ok(_) | Err(TimedError::Start { .. }) => {}
+        }
+    }
+    None
+}
+
+/// What `ps -el` of Git Bash prints, from the first of [`GIT_BASH_PS`] that works.
+fn git_bash_ps() -> Option<String> {
+    let commands = GIT_BASH_PS.iter().map(|program| {
+        let mut command = Command::new(program);
+        command.arg("-el");
+        command
+    });
+    first_output(commands, PS_LIMIT)
+}
+
+/// Git Bash's own parent links, by Windows pid; `None` when Git Bash's `ps` cannot be run or takes over 10 s.
 ///
 /// Each Git Bash process maps to the Windows pid of its Git Bash parent, or to `None` when that parent is not a Git
 /// Bash process (it started from a Windows program, or its parent ended).
@@ -513,34 +541,19 @@ pub fn git_bash_parents() -> Option<std::collections::HashMap<u32, Option<u32>>>
     if !cfg!(windows) {
         return Some(std::collections::HashMap::new());
     }
-    GIT_BASH_PS.iter().find_map(|program| {
-        let output = Command::new(program).arg("-el").output_logged().ok()?;
-        output
-            .status
-            .success()
-            .then(|| parse_git_bash_ps(&String::from_utf8_lossy(&output.stdout)))
-    })
+    git_bash_ps().map(|text| parse_git_bash_ps(&text))
 }
 
-/// The Git Bash (MSYS) pids of the running Git Bash processes, as a script's `$$` names itself; `None` when Git Bash's
-/// `ps` cannot be run. Only Windows has such pids: elsewhere a script's pid is the system's.
+/// The Git Bash (MSYS) pids of the running Git Bash processes, as a script's `$$` names itself.
+///
+/// `None` when Git Bash's `ps` cannot be run or takes over 10 s. Only Windows has such pids: elsewhere a script's pid is
+/// the system's.
 #[must_use]
 pub fn git_bash_pids() -> Option<std::collections::HashSet<u32>> {
     if !cfg!(windows) {
         return None;
     }
-    GIT_BASH_PS.iter().find_map(|program| {
-        let output = Command::new(program)
-            .arg("-el")
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output_logged()
-            .ok()?;
-        output
-            .status
-            .success()
-            .then(|| parse_git_bash_pids(&String::from_utf8_lossy(&output.stdout)))
-    })
+    git_bash_ps().map(|text| parse_git_bash_pids(&text))
 }
 
 /// The `PID` column of Git Bash's `ps -el`, each line perhaps led by a status letter.
@@ -980,6 +993,47 @@ mod tests {
             row(53, 52, "bash", 903, &[]),
             row(54, 51, "sh", 904, &[]),
         ]
+    }
+
+    /// A program that runs for half a minute.
+    fn hanging() -> Command {
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            ("ping", &["-n", "30", "127.0.0.1"])
+        } else {
+            ("sleep", &["30"])
+        };
+        let mut command = Command::new(program);
+        command.args(args);
+        command
+    }
+
+    /// A program that prints and succeeds at once.
+    fn answering() -> Command {
+        let mut command = Command::new("git");
+        command.arg("--version");
+        command
+    }
+
+    #[test]
+    fn a_ps_that_hangs_ends_at_its_limit_and_no_later_one_is_tried() {
+        let started = std::time::Instant::now();
+        let printed = first_output([hanging(), answering()], Duration::from_millis(300));
+        assert_eq!(printed, None, "unknown");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "ended at the limit, not at its own end: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_ps_that_does_not_start_leaves_the_next_one_to_answer() {
+        let missing = Command::new("headwork-no-such-program");
+        let printed = first_output([missing, answering()], Duration::from_secs(60));
+        assert!(
+            printed.is_some_and(|text| text.starts_with("git version")),
+            "the second program answered"
+        );
     }
 
     #[derive(Default)]

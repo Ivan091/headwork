@@ -17,7 +17,8 @@ use headwork_core::{JobState, ProjectConfig, ProjectName, SessionState, TaskStat
 use headwork_store::{Store, StoreError, TaskId, WorktreeRow};
 use serde::Serialize;
 
-use super::close::{RemovalMode, close_lock_folder, close_lock_task};
+use super::close::{RemovalMode, close_lock_folder, close_lock_path, close_lock_task};
+use super::close_steps::step_task;
 use super::{Env, slashed};
 
 /// The folder, inside a main checkout, where Claude Code puts its agents' worktrees.
@@ -194,8 +195,8 @@ pub fn clean(store: &mut Store, env: &Env<'_>, options: CleanOptions) -> Result<
     })
 }
 
-/// Deletes `<home>/closing/<id>.lock` files of closed tasks that no finisher holds; a lock of any other task, one
-/// held now or a file not named after a task stays. Counts what went (or would go in a dry run) and keeps every
+/// Deletes the `<home>/closing/<id>.lock` and left `<id>.step` files of closed tasks that no finisher holds; a file of
+/// any other task, of a claim held now or not named after a task stays. Counts what went (or would go in a dry run) and keeps every
 /// failure it met as text.
 fn sweep_close_locks(store: &Store, env: &Env<'_>, dry_run: bool) -> LockSweep {
     let folder = close_lock_folder(env.home.root());
@@ -212,7 +213,7 @@ fn sweep_close_locks(store: &Store, env: &Env<'_>, dry_run: bool) -> LockSweep {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Some(id) = close_lock_task(&path) else {
+        let Some(id) = close_lock_task(&path).or_else(|| step_task(&path)) else {
             continue;
         };
         match store.task(TaskId(id)) {
@@ -223,28 +224,37 @@ fn sweep_close_locks(store: &Store, env: &Env<'_>, dry_run: bool) -> LockSweep {
                 continue;
             }
         }
-        let file = match std::fs::OpenOptions::new().write(true).open(&path) {
-            Ok(file) => file,
+        let lock = close_lock_path(env.home.root(), TaskId(id));
+        let claim = match std::fs::OpenOptions::new().write(true).open(&lock) {
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && path != lock => None,
             Err(error) => {
                 sweep
                     .errors
-                    .push(format!("opening {}: {error}", path.display()));
+                    .push(format!("opening {}: {error}", lock.display()));
                 continue;
             }
         };
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => continue,
-            Err(std::fs::TryLockError::Error(error)) => {
+        match claim.as_ref().map(std::fs::File::try_lock) {
+            None | Some(Ok(())) => {}
+            Some(Err(std::fs::TryLockError::WouldBlock)) => continue,
+            Some(Err(std::fs::TryLockError::Error(error))) => {
                 sweep
                     .errors
-                    .push(format!("locking {}: {error}", path.display()));
+                    .push(format!("locking {}: {error}", lock.display()));
                 continue;
             }
         }
         if !dry_run {
-            drop(file);
-            if let Err(error) = std::fs::remove_file(&path) {
+            let held = if path == lock {
+                drop(claim);
+                None
+            } else {
+                claim
+            };
+            let removed = std::fs::remove_file(&path);
+            drop(held);
+            if let Err(error) = removed {
                 sweep
                     .errors
                     .push(format!("removing {}: {error}", path.display()));
@@ -259,7 +269,7 @@ fn sweep_close_locks(store: &Store, env: &Env<'_>, dry_run: bool) -> LockSweep {
 /// What the sweep of close-claim locks did.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct LockSweep {
-    /// Lock files of closed tasks deleted, or in a dry run that would be.
+    /// Lock and step files of closed tasks deleted, or in a dry run that would be.
     pub removed: usize,
     /// What went wrong, one line each; the sweep goes on past each.
     pub errors: Vec<String>,
