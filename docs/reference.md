@@ -1014,7 +1014,7 @@ Play the checkout's cases through the real lifecycle in fresh eval homes and sco
 - `--cases`: Only these cases of `evals/cases/`, comma-separated; all of them when absent
 - `--binary`: The headwork under test; this program when absent
 - `--fake-claude`: The fake claude; `fake-claude` beside this program when absent
-- `--tier` (fake|live): Which claude plays the sessions; `live` is not built
+- `--tier` (fake|live): Which claude plays the sessions: the fake one, or with `live` the real one, which costs money and logs in with the token of `~/.headwork/claude-eval-token`
 - `-k`: Runs of each case
 - `--baseline`: Compare with the baseline in this file
 - `--save-baseline`: Write these runs as a baseline to this file
