@@ -920,7 +920,8 @@ run fail, and `Repo::comment` adds a comment.
 `fake-claude` (`crates/eval`, `cargo build -p headwork-eval`) stands in for Claude Code. Installed as `<home>/bin/claude`
 (`claude.exe` on Windows), it is what `launch` starts over that home, since `launch` puts `bin` first on the session's
 `PATH`; no other home gets that prefix. It runs over an eval home only, and nothing installs it there by itself (`eval
-init` installs only `gh`): without it a spawn over the home starts the real `claude` found later on `PATH`, and pays for it.
+init` installs only `gh`): without it a spawn over the home starts the real `claude` found later on `PATH`, with the home's own
+empty Claude folder and no login.
 
 It reads `<home>/scripts/<session name>.toml`, the `-n` name it was started with, else `<home>/scripts/default.toml`. Each
 `[[session]]` is one launch of that name, in order, counted in `<name>.launches`; a launch past the last plays the last.
@@ -1014,7 +1015,8 @@ without the `GIT_DIR` family of variables.
 
 **The scripted user** answers every waiting ask: the sheet's `answer`, else the option marked `(Recommended)`, else the
 first. It uses `headwork answer`; a session's own dialog refuses that, so the answer goes to `<home>/answers/<session
-name>`, which the fake claude reads. The scripted user types nothing into a pane. It marks an ask the sheet calls unexpected, an ask for
+name>`, which the fake claude reads; in the live tier the dialog hook reads it, in another form ("The live tier"). The scripted
+user types nothing into a pane. It marks an ask the sheet calls unexpected, an ask for
 free text, an ask still waiting after `ask_timeout_s` or when the run ends, a failed `headwork tick` (once per exit status
 and message) and an answer that could not be handed over. A run is also marked when a session ended on a failed script step
 (exit 70), which a resumed session could otherwise make good, when `restarts` differs, and when a `[[comment]]` was never
