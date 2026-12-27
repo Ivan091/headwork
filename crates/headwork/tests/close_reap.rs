@@ -2766,7 +2766,7 @@ fn a_held_claim_without_a_usable_step_file_says_only_that_it_is_held() {
             "{case}"
         );
         assert_eq!(
-            event_data(&w.store, &task, "close-claimed").first(),
+            event_data(&w.store, &task, "close-claimed").last(),
             Some(&serde_json::json!({ "note": "another finisher holds this close" })),
             "{case}"
         );

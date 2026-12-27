@@ -1036,6 +1036,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_ps_that_fails_leaves_the_next_one_to_answer() {
+        let mut failing = Command::new("git");
+        failing.arg("--headwork-no-such-option");
+        let printed = first_output([failing, answering()], Duration::from_secs(60));
+        assert!(
+            printed.is_some_and(|text| text.starts_with("git version")),
+            "the second program answered"
+        );
+    }
+
     #[derive(Default)]
     struct Calls {
         judged: Vec<u32>,

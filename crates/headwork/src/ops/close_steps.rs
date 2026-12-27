@@ -173,3 +173,34 @@ impl Drop for CloseSteps {
         drop(std::fs::remove_file(&self.file));
     }
 }
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "tests")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_claim_outdates_the_step_file_a_dead_finisher_left() {
+        let home = crate::test_tmp::tempdir();
+        let id = TaskId(1);
+        std::fs::create_dir_all(close_lock_folder(home.path())).unwrap();
+        let lock = File::create(close_lock_path(home.path(), id)).unwrap();
+        lock.set_modified(SystemTime::now() - Duration::from_secs(7200))
+            .unwrap();
+        let left = Marker {
+            step: Step::RemovingWorktree.label().to_owned(),
+            since_ms: unix_ms(SystemTime::now() - Duration::from_secs(3600)),
+        };
+        std::fs::write(
+            step_path(home.path(), id),
+            serde_json::to_string(&left).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            running_step(home.path(), id).is_some(),
+            "newer than the lock"
+        );
+        let _steps = CloseSteps::new(lock, home.path(), id, None);
+        assert_eq!(running_step(home.path(), id), None);
+    }
+}
