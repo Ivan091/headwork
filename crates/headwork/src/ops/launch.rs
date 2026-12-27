@@ -154,8 +154,8 @@ pub fn claude_command_with(
 }
 
 /// What keeps a session of the eval home `home` to itself: its programs first on `PATH`, its own Claude folder, no login of
-/// the user's for Claude or the real `gh`, no update of the user's `claude` and no plugin marketplace cloned. Over a live home it logs in with `token`,
-/// which goes nowhere but this environment.
+/// the user's for Claude or the real `gh`, no update of the user's `claude` and no plugin marketplace cloned. Over a live home it
+/// logs in with `token`, which goes nowhere but this environment.
 fn eval_environment(home: &Home, command: &mut Command, token: Option<OsString>) -> Result<()> {
     command
         .env(

@@ -66,7 +66,8 @@ fn fake_claude(given: Option<&Path>, own: &Path) -> Result<PathBuf> {
 ///
 /// # Errors
 ///
-/// Fails when there is no case, the live tier has no login token, a case cannot be read, a program or the baseline is missing, or a file cannot be written.
+/// Fails when there is no case, the live tier has no login token, a case cannot be read, a program or the baseline is
+/// missing, or a file cannot be written.
 /// A run that cannot be played is a failed result, not an error.
 pub fn suite(checkout: &Path, options: &Options) -> Result<Report> {
     let own = std::env::current_exe().context("finding the headwork program")?;
