@@ -472,3 +472,81 @@ fn a_gh_outside_an_eval_home_does_nothing() {
         stderr(&ran)
     );
 }
+
+#[test]
+fn only_a_conflicting_merge_and_a_resolved_conflict_are_recorded() {
+    let world = World::new();
+    std::fs::write(world.gate.join("go"), "").unwrap();
+    let conflicts = || world.repo.conflicts().unwrap();
+    let none: [&str; 0] = [];
+    world.commit("feature", "ok");
+    world.push("feature");
+    assert_eq!(conflicts(), none, "a first push");
+    world.commit("feature", "again");
+    world.push("feature");
+    assert_eq!(conflicts(), none, "an ordinary second push");
+    git(
+        &world.clone,
+        &["commit", "--quiet", "--amend", "-m", "amended"],
+    );
+    git(
+        &world.clone,
+        &["push", "--quiet", "--force", "origin", "feature"],
+    );
+    assert_eq!(conflicts(), none, "an amend with the base unmoved");
+    world.gh(&["pr", "create", "-t", "feature", "-b", "b"]);
+
+    git(&world.clone, &["checkout", "--quiet", "master"]);
+    world.commit("master", "other");
+    world.push("master");
+    git(&world.clone, &["checkout", "--quiet", "feature"]);
+    world.gh_refuses(&["pr", "merge", "--rebase"], "cannot be fast-forwarded");
+    assert_eq!(conflicts(), none, "a refused fast-forward");
+
+    git(
+        &world.clone,
+        &["checkout", "--quiet", "-b", "clash", "master~1"],
+    );
+    std::fs::write(world.clone.join("other"), "clash\n").unwrap();
+    world.commit("clash", "ok");
+    world.push("clash");
+    world.gh(&["pr", "create", "-t", "clash", "-b", "b"]);
+    world.gh_refuses(&["pr", "merge", "--merge"], "cannot be cleanly created");
+    let refused = "merge of #2 refused: conflicting";
+    assert_eq!(conflicts(), [refused], "a conflicting merge");
+
+    git(&world.clone, &["checkout", "--quiet", "feature"]);
+    git(&world.clone, &["merge", "--quiet", "--no-edit", "master"]);
+    world.push("feature");
+    assert_eq!(conflicts(), [refused], "a clean merge of a moved base");
+    git(
+        &world.clone,
+        &["checkout", "--quiet", "-b", "clean", "master~1"],
+    );
+    world.commit("clean", "ok");
+    world.push("clean");
+    git(&world.clone, &["rebase", "--quiet", "master"]);
+    git(
+        &world.clone,
+        &["push", "--quiet", "--force", "origin", "clean"],
+    );
+    assert_eq!(conflicts(), [refused], "a clean rebase onto a moved base");
+
+    git(&world.clone, &["checkout", "--quiet", "clash"]);
+    git(
+        &world.clone,
+        &["rebase", "--quiet", "-X", "theirs", "master"],
+    );
+    git(
+        &world.clone,
+        &["push", "--quiet", "--force", "origin", "clash"],
+    );
+    assert_eq!(
+        conflicts(),
+        [
+            refused,
+            "branch clash took in a moved master it conflicted with"
+        ],
+        "a resolved conflict"
+    );
+}

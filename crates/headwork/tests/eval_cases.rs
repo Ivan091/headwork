@@ -13,7 +13,7 @@ mod eval_common;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Output};
 
 use headwork_adapters::spawn::Logged as _;
 
@@ -93,6 +93,18 @@ fn every_hidden_test_fails_on_its_seed() {
     }
 }
 
+/// Runs headwork with `args` against the eval home `home`.
+fn headwork(checkout: &Path, home: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .args(args)
+        .current_dir(checkout)
+        .env_remove("HEADWORK_SESSION")
+        .env_remove("HEADWORK_ROLE")
+        .env("HEADWORK_HOME", home)
+        .output_logged()
+        .unwrap()
+}
+
 /// What the eval home `home` records of a failed run: its items and its last events, so a failure on a CI runner says
 /// what held it up.
 fn story(checkout: &Path, home: &str) -> String {
@@ -103,14 +115,7 @@ fn story(checkout: &Path, home: &str) -> String {
     asked
         .iter()
         .map(|args| {
-            let output = Command::new(env!("CARGO_BIN_EXE_headwork"))
-                .args(*args)
-                .current_dir(checkout)
-                .env_remove("HEADWORK_SESSION")
-                .env_remove("HEADWORK_ROLE")
-                .env("HEADWORK_HOME", home)
-                .output_logged()
-                .unwrap();
+            let output = headwork(checkout, home, args);
             format!(
                 "headwork {}:\n{}{}",
                 args.join(" "),
@@ -140,6 +145,14 @@ fn passes(case: &str) {
         story(dir.path(), home)
     );
     assert!(output.status.success(), "{said}");
+    if case == "overlap" {
+        let conflicts = found["runs"][0]["conflicts"].as_array().unwrap();
+        assert!(!conflicts.is_empty(), "the script causes one: {said}");
+        let shown = headwork(dir.path(), home, &["backlog", "show", "2", "--json"]);
+        let item: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+        let brief = item["brief"].as_str().unwrap_or_default();
+        assert!(brief.contains("Add the line `beta`"), "{item}");
+    }
 }
 
 fn main() -> ExitCode {

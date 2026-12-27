@@ -14,6 +14,7 @@ use serde_json::Value;
 use super::case::{Case, Comment};
 use super::dialog::{ANSWERS_DIR, Dialogs};
 use super::harness::Harness;
+use super::inject::Injection;
 use super::live::{self, Live, Token};
 use super::report::{Hygiene, RunResult};
 use super::user::{Delivery, ScriptedUser};
@@ -151,7 +152,7 @@ fn judge_live(token: &Token, home: &Path, mut result: RunResult, ended: Result<(
     result
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let ran = timed::run(git_command(dir).args(args), GIT_TIMEOUT)
         .with_context(|| format!("running git {}", args.join(" ")))?;
     if !ran.success() {
@@ -278,7 +279,7 @@ fn add_items(headwork: &Harness, case: &Case, brief: &Path) -> Result<Vec<i64>> 
     let first = newest_item(headwork)?;
     let parent = first.to_string();
     let mut added: Vec<i64> = Vec::new();
-    for item in &case.spec.items {
+    for (at, item) in case.spec.items.iter().enumerate() {
         let before: Vec<String> = item
             .after
             .iter()
@@ -290,6 +291,14 @@ fn add_items(headwork: &Harness, case: &Case, brief: &Path) -> Result<Vec<i64>> 
         }
         for id in &before {
             add.extend(["--after", id]);
+        }
+        let own = item.brief.as_ref().map(|text| {
+            let path = Path::new(brief.as_str()).with_file_name(format!("item-{}.md", at + 1));
+            write(&path, text).map(|()| path.display().to_string())
+        });
+        let own = own.transpose()?;
+        if let Some(path) = &own {
+            add.extend(["--brief-file", path]);
         }
         add.extend(["--", PROJECT, &item.text]);
         headwork.run(&add)?;
@@ -335,6 +344,7 @@ fn start(setup: &Setup, case: &Case, name: &str, home: &Path) -> Result<Vec<i64>
             super::super::slashed(&main)
         ),
     )?;
+    Injection::arm(case.spec.faults, home)?;
     let brief = home.join("ticket.md");
     copy(&case.dir.join("ticket.md"), &brief)?;
     add_items(&setup.over(home), case, &brief)
@@ -637,6 +647,7 @@ fn play_out(
         live: _,
     } = *stage;
     let mut comments = Comments::new(&case.spec.comments);
+    let mut injection = Injection::new(case.spec.faults);
     let mut watch = Watch::new(Instant::now() + Duration::from_secs(case.spec.timeout_s));
     loop {
         tick(headwork, user)?;
@@ -650,6 +661,7 @@ fn play_out(
         if let Some(dialogs) = &mut dialogs {
             dialogs.settle(home, &case.sheet, user)?;
         }
+        injection.look(home, &seen)?;
         comments.post(home, host)?;
         let mut statuses = Vec::new();
         for &id in ids {
@@ -668,6 +680,9 @@ fn play_out(
                     "the comment on pull request {} was never posted",
                     comment.pr
                 ));
+            }
+            for mark in injection.missed(home)? {
+                user.mark(mark);
             }
             user.finish(&board(headwork)?);
             return Ok(end.to_owned());

@@ -1,6 +1,11 @@
 check = ["git", "-c", "alias.check=!sh ./hidden.sh", "check"]
 timeout_s = 300
 restarts = 0
+conflict = true
 
 [[item]]
 text = "Beta entry"
+brief = "Add the line `beta` to `list.txt`."
+
+[live]
+timeout_s = 2700
