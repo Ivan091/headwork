@@ -554,8 +554,8 @@ impl Repo {
     }
 
     /// What showed a conflict so far: a merge refused because the merge commit is conflicting, and a branch other than the
-    /// default one rewritten by a rebase onto a moved default branch. An amended commit and a refused fast-forward do
-    /// not count.
+    /// default one that took in a moved default branch it conflicted with. An amended commit, a clean rebase and a refused
+    /// fast-forward do not count.
     ///
     /// # Errors
     ///
@@ -1007,10 +1007,10 @@ impl Repo {
         Ok(ran.success())
     }
 
-    /// Records the pushed line `old new ref` when it rebased a branch other than `default` onto a moved `default`: `old`
-    /// and `new` are commits, `old` is no ancestor of `new`, and the tip of `default` is an ancestor of `new` but not of
-    /// `old`.
-    fn note_rewrite(&self, line: &str, default: &str) -> Result<()> {
+    /// Records the pushed line `old new ref` when a branch other than `default` took in a moved `default` it conflicted
+    /// with, by a rebase or a merge: the tip of `default` is an ancestor of `new` but not of `old`, and does not merge
+    /// cleanly with `old`.
+    fn note_resolved(&self, line: &str, default: &str) -> Result<()> {
         let mut words = line.split_whitespace();
         let (Some(old), Some(new), Some(name)) = (words.next(), words.next(), words.next()) else {
             return Ok(());
@@ -1019,15 +1019,18 @@ impl Repo {
             return Ok(());
         };
         let zero = |commit: &str| commit.bytes().all(|byte| byte == b'0');
-        if branch == default || zero(old) || zero(new) || self.is_ancestor(old, new)? {
+        if branch == default || zero(old) || zero(new) {
             return Ok(());
         }
         let Some(tip) = self.tip(default)? else {
             return Ok(());
         };
-        if self.is_ancestor(&tip, new)? && !self.is_ancestor(&tip, old)? {
+        if self.is_ancestor(&tip, new)?
+            && !self.is_ancestor(&tip, old)?
+            && self.mergeable(&tip, old)?.0 == Mergeable::Conflicting
+        {
             self.note_conflict(&format!(
-                "branch {branch} was rebased onto a moved {default}"
+                "branch {branch} took in a moved {default} it conflicted with"
             ))?;
         }
         Ok(())
@@ -1042,7 +1045,7 @@ impl Repo {
     pub fn receive(&self, lines: &str) -> Result<()> {
         let default = self.default_branch()?;
         for line in lines.lines() {
-            self.note_rewrite(line, &default)?;
+            self.note_resolved(line, &default)?;
         }
         let pushed: Vec<(&str, &str)> = lines
             .lines()

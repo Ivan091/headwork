@@ -22,7 +22,7 @@ The user decided: one set of eight cases for both tiers, the runner injects the 
 - **`[[item]]` takes a `brief`.** "Second stage" does not tell a real claude what to write. The `text` stays, since session
   names and the scripts' file names come from it.
 - **`conflict` is reported, not required.** The forge records a merge refused because it is conflicting, and a branch
-  rebased onto a moved base; an amend or a behind-only fast-forward refusal does not count. A conflict a worker solves
+  that took in a moved base it conflicted with; an amend, a clean rebase or a behind-only fast-forward refusal does not count. A conflict a worker solves
   before its first push leaves no trace and shows as none.
 - **`overlap`'s hidden test takes the two lines in either order.**
 

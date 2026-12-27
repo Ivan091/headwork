@@ -474,7 +474,7 @@ fn a_gh_outside_an_eval_home_does_nothing() {
 }
 
 #[test]
-fn a_conflicting_merge_and_a_rebase_onto_a_moved_base_are_the_only_conflicts() {
+fn only_a_conflicting_merge_and_a_resolved_conflict_are_recorded() {
     let world = World::new();
     std::fs::write(world.gate.join("go"), "").unwrap();
     let conflicts = || world.repo.conflicts().unwrap();
@@ -516,14 +516,37 @@ fn a_conflicting_merge_and_a_rebase_onto_a_moved_base_are_the_only_conflicts() {
     assert_eq!(conflicts(), [refused], "a conflicting merge");
 
     git(&world.clone, &["checkout", "--quiet", "feature"]);
+    git(&world.clone, &["merge", "--quiet", "--no-edit", "master"]);
+    world.push("feature");
+    assert_eq!(conflicts(), [refused], "a clean merge of a moved base");
+    git(
+        &world.clone,
+        &["checkout", "--quiet", "-b", "clean", "master~1"],
+    );
+    world.commit("clean", "ok");
+    world.push("clean");
     git(&world.clone, &["rebase", "--quiet", "master"]);
     git(
         &world.clone,
-        &["push", "--quiet", "--force", "origin", "feature"],
+        &["push", "--quiet", "--force", "origin", "clean"],
+    );
+    assert_eq!(conflicts(), [refused], "a clean rebase onto a moved base");
+
+    git(&world.clone, &["checkout", "--quiet", "clash"]);
+    git(
+        &world.clone,
+        &["rebase", "--quiet", "-X", "theirs", "master"],
+    );
+    git(
+        &world.clone,
+        &["push", "--quiet", "--force", "origin", "clash"],
     );
     assert_eq!(
         conflicts(),
-        [refused, "branch feature was rebased onto a moved master"],
-        "a rebase onto a moved base"
+        [
+            refused,
+            "branch clash took in a moved master it conflicted with"
+        ],
+        "a resolved conflict"
     );
 }
