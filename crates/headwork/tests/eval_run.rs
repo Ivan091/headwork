@@ -18,7 +18,7 @@ use anyhow::Context as _;
 use eval_common::{eval_run, headwork};
 use headwork::ops::eval::{ReleaseRun, Report, Tier, baseline};
 use headwork::ops::update::sha256_file;
-use headwork_adapters::release::{Asset, FakeReleases, ReleaseInfo, SUMS_NAME, asset_name};
+use headwork_adapters::release::{Asset, FakeReleases, ReleaseInfo, SUMS_NAME};
 use headwork_adapters::spawn::Logged as _;
 use headwork_core::update::Version;
 use serde_json::{Value, json};
@@ -35,23 +35,29 @@ const REFUSES: &str = "a_release_that_cannot_be_played_is_refused_before_any_run
 const SUSPECT: &str = "a_suspect_run_of_a_release_keeps_the_stored_baseline";
 const DROPS: &str = "a_baseline_that_would_drop_a_case_is_refused_before_anything_is_played";
 
+/// The file name of the test releases' program; real releases have none for the system the pull request gate runs on.
+const ASSET: &str = if cfg!(windows) {
+    "headwork-test.exe"
+} else {
+    "headwork-test"
+};
+
 /// A release of the test's own, its program the bytes of `program`; `hashed` is what `SHA256SUMS` says it is.
 fn publish(releases: &FakeReleases, tag: &str, program: &Path, hashed: &Path) {
-    let asset = asset_name().unwrap();
     let file = |name: &str| Asset {
         name: name.to_owned(),
         url: format!("fake:{tag}/{name}"),
     };
-    let sums = format!("{}  {asset}\n", sha256_file(hashed).unwrap());
+    let sums = format!("{}  {ASSET}\n", sha256_file(hashed).unwrap());
     let files = vec![
-        (file(asset).url, std::fs::read(program).unwrap()),
+        (file(ASSET).url, std::fs::read(program).unwrap()),
         (file(SUMS_NAME).url, sums.into_bytes()),
     ];
     releases.publish(
         ReleaseInfo {
             tag: tag.to_owned(),
             published_at: String::new(),
-            assets: vec![file(asset), file(SUMS_NAME)],
+            assets: vec![file(ASSET), file(SUMS_NAME)],
         },
         files,
     );
@@ -68,7 +74,7 @@ fn baseline_of(
         &ReleaseRun {
             releases,
             repo: "owner/headwork",
-            asset: asset_name()?,
+            asset: ASSET,
             home: &checkout.join("home"),
             tag: Version::from_tag(tag).context("a release tag")?,
             cases: Vec::new(),
@@ -99,7 +105,7 @@ fn a_release_is_fetched_played_and_stored() {
     assert_eq!(kept["cases"]["greet"]["passed"]["min"], 1.0, "{kept}");
     assert!(
         home.join("eval-releases/v2027.01.05.1")
-            .join(asset_name().unwrap())
+            .join(ASSET)
             .is_file(),
         "downloaded apart"
     );
