@@ -1009,7 +1009,7 @@ Eval homes, where the evaluation suite runs the real lifecycle over projects of 
 
 ### `headwork eval run`
 
-Play the checkout's cases through the real lifecycle in fresh eval homes and score them; exit 1 on a failed run or a regression against `--baseline` (`docs/operations.md`, "Eval runner")
+Play the checkout's cases through the real lifecycle in fresh eval homes and score them; exit 1 on a failed run or a regression against `--baseline` (`docs/evals.md`)
 
 - `--cases`: Only these cases of `evals/cases/`, comma-separated; all of them when absent
 - `--binary`: The headwork under test; this program when absent
@@ -1018,6 +1018,16 @@ Play the checkout's cases through the real lifecycle in fresh eval homes and sco
 - `-k`: Runs of each case
 - `--baseline`: Compare with the baseline in this file
 - `--save-baseline`: Write these runs as a baseline to this file
+- `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork eval baseline`
+
+Play the live tier with a release's own program and store the result as that release's baseline, which a later `eval run --tier live` compares with. It costs money (`docs/evals.md`)
+
+- `--release`: The release, such as `v2027.01.05.1`
+- `--cases`: Only these cases of `evals/cases/`, comma-separated; all of them when absent
+- `-k`: Runs of each case
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 

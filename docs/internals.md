@@ -649,9 +649,14 @@ A worker's `board` is scoped to its lead and parts; the CLI shows the whole mach
 The spawn's user-only check (`core::user_go::check_go`, called from `ops::spawn`) refuses a brief that names a
 configured user-only command unless the kind is main-only. A task of kind `explore` is exempt: an
 explorer edits nothing, and the `user_only` guard refuses the command itself for every task, so it may quote the name
-(`docs/decisions/2026-12-14-replan-loop.md`). `headwork release` is a
-built-in pattern (`Config::all_allowable`): an `Allow` ask may name it without config, and naming it asks for no main-only
-kind, since it runs on GitHub. `plan_add`, `plan_edit` and
+(`docs/decisions/2026-12-14-replan-loop.md`).
+
+The built-in `Allow` commands (`Config::all_allowable`) are `headwork release`, `headwork eval baseline` and
+`headwork eval run --tier live`. None needs config: each is refused with no `user_only` entry, and an `Allow` ask may name it.
+A brief that names any of them asks for no main-only kind, and a lead's part needs no lead allowance for it (`check_go`):
+a release runs on GitHub, the evals over eval homes of the task's own checkout. The two eval commands are matched by
+subcommand and `--tier` (`--tier live` or `--tier=live`), wherever the flags stand; with `-h` or `--help` they are not paid
+runs (`core::eval::paid_command`). `plan_add`, `plan_edit` and
 `analysis_brief` run the same check on the planned brief, with the planned kind (default `code`) and the item's project,
 so the planner sees the refusal while it can still forbid the name (`never run \`x\``) or drop it.
 

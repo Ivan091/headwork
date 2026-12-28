@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use headwork_core::process::ProcessIdentity;
+use headwork_core::process::{ProcessIdentity, RecordedPid};
 use headwork_core::test_guard::Spawned;
 use headwork_core::{Actor, PermissionMode, PlaceKind, Role, SessionState};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -393,6 +393,41 @@ impl Store {
     /// Returns a read error, also for a file that is no store.
     pub fn recorded_processes_at(path: &Path) -> Result<Vec<Spawned>, StoreError> {
         recorded_processes(&read_only(path)?)
+    }
+
+    /// The `claude` recorded for a task's latest session in the store file at `path`, whatever its schema, like
+    /// [`Store::recorded_processes_at`]: the headwork that keeps the store may be an older or a newer one than this.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error, also for a file that is no store.
+    pub fn task_claude_at(path: &Path, task: TaskId) -> Result<Option<RecordedPid>, StoreError> {
+        let found = read_only(path)?
+            .query_row(
+                "SELECT claude_pid, claude_image, claude_started, pids_at FROM sessions WHERE task_id = ?1
+                 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+                params![task.0],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((claude, image, started, pids_at)) = found else {
+            return Ok(None);
+        };
+        let Some(claude) = pid(claude)? else {
+            return Ok(None);
+        };
+        Ok(Some(RecordedPid {
+            pid: claude,
+            identity: identity(image, started)?,
+            recorded_at: seconds(pids_at)?,
+        }))
     }
 
     /// Every session that ended or was found gone, oldest first, with its processes and times, for `reap`.

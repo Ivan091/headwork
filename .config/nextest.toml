@@ -23,6 +23,12 @@ binary(park_resume) & test(a_logon_resume)
 '''
 retries = 2
 
+[[profile.default.overrides]]
+filter = '''
+binary(eval_run) & test(a_release_is_fetched_played_and_stored)
+'''
+threads-required = "num-test-threads"
+
 [profile.default.env]
 HEADWORK_TEST_TMP = { value = "tmp", relative-to = "target" }
 TMP = { value = "tmp", relative-to = "target" }

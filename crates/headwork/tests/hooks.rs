@@ -1488,6 +1488,42 @@ fn an_allow_ask_for_a_headwork_release_is_recorded_without_config() {
 }
 
 #[test]
+fn an_allow_ask_lets_one_task_run_a_paid_eval_command_without_config() {
+    for (pattern, named) in [
+        (
+            "headwork eval baseline",
+            "headwork --despite-pause eval baseline --release v1",
+        ),
+        (
+            "headwork eval run --tier live",
+            "headwork eval run -k 3 --tier=live",
+        ),
+    ] {
+        let mut w = world("enforce = true", false);
+        w.start();
+        let paid = json!({ "command": named });
+        assert_eq!(w.pre("Bash", &paid).exit, 2, "{named}: the user's alone");
+        answer_allow(&mut w, named, "Keep it mine");
+        assert_eq!(
+            w.pre("Bash", &paid).exit,
+            2,
+            "{named}: refused stays refused"
+        );
+        answer_allow(&mut w, named, "Allow it for this task (Recommended)");
+        assert_eq!(
+            w.pre("Bash", &paid),
+            HookReply::default(),
+            "{named}: allowed"
+        );
+        assert_eq!(
+            w.store.user_only_allowed(w.task.id).unwrap(),
+            [pattern],
+            "{named}"
+        );
+    }
+}
+
+#[test]
 fn a_raw_release_dispatch_is_refused_for_the_update_project_only() {
     for (project, exit) in [("demo", 2), ("headwork", 0)] {
         let hooks = format!("enforce = true\n\n[update]\nproject = \"{project}\"");

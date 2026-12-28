@@ -2016,12 +2016,20 @@ impl Config {
         all
     }
 
-    /// Every command an `Allow` ask may name: [`Self::all_user_only`] and the built-in `headwork release`, which the
-    /// guard refuses by a rule of its own and the `release` tool runs once the user allowed it.
+    /// Every command an `Allow` ask may name: [`Self::all_user_only`], the built-in `headwork release`, which the
+    /// guard refuses by a rule of its own and the `release` tool runs once the user allowed it, and the two built-in paid
+    /// eval commands ([`crate::eval::paid_command`]).
     #[must_use]
     pub fn all_allowable(&self) -> Vec<String> {
         let mut all = self.all_user_only();
-        all.push(crate::release::COMMAND.to_owned());
+        all.extend(
+            [
+                crate::release::COMMAND,
+                crate::eval::LIVE_RUN,
+                crate::eval::RELEASE_BASELINE,
+            ]
+            .map(str::to_owned),
+        );
         all.sort();
         all.dedup();
         all

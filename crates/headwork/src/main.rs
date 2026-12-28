@@ -8,6 +8,7 @@ mod sandboxed;
 
 use headwork_adapters::spawn::Logged;
 use headwork_core::backlog::LoopChange;
+use headwork_core::update::Version;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -409,7 +410,7 @@ enum Command {
         /// Install this release (such as v2026.12.10.1), newer or older; refused when it knows an older store schema,
         /// unless `--restore-store` puts back a store copy it can open.
         #[arg(long, value_name = "TAG", value_parser = parse_tag)]
-        to: Option<headwork_core::update::Version>,
+        to: Option<Version>,
         /// With `--to`: roll back across a migration. Needs `headwork park` first. Puts back the newest store copy the
         /// release can open, or the copy named (a path, or a file name in the backup folders); the replaced store is kept.
         #[arg(long, value_name = "COPY", num_args = 0..=1, default_missing_value = "", requires = "to", conflicts_with = "wait")]
@@ -813,12 +814,35 @@ struct EvalRunArgs {
     json: bool,
 }
 
+/// The arguments of `eval baseline`.
+#[derive(Debug, clap::Args)]
+struct EvalBaselineArgs {
+    /// The release, such as `v2027.01.05.1`.
+    #[arg(long, value_parser = parse_tag)]
+    release: Version,
+    /// Only these cases of `evals/cases/`, comma-separated; all of them when absent.
+    #[arg(long, value_delimiter = ',')]
+    cases: Vec<String>,
+    /// Runs of each case.
+    #[arg(short = 'k', default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+    runs: u32,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    json: bool,
+}
+
 /// What `eval` does.
 #[derive(Debug, Subcommand)]
 enum EvalAction {
     /// Play the checkout's cases through the real lifecycle in fresh eval homes and score them; exit 1 on a failed run or
-    /// a regression against `--baseline` (`docs/operations.md`, "Eval runner").
+    /// a regression against `--baseline` (`docs/evals.md`).
     Run(EvalRunArgs),
+    /// Play the live tier with a release's own program and store the result as that release's baseline, which a later
+    /// `eval run --tier live` compares with. It costs money (`docs/evals.md`).
+    Baseline(EvalBaselineArgs),
+    /// Say that this program has a live eval tier: what `eval baseline` asks a release before paying for it.
+    #[command(hide = true)]
+    Support,
     /// Answer the dialog of a session of a live eval home: the hook its plugin runs beside headwork's own, with the
     /// event's JSON on stdin.
     #[command(hide = true)]
@@ -2503,6 +2527,11 @@ fn dev_command(action: DevAction, out: &mut impl Write) -> Result<ExitCode> {
 fn eval_command(action: EvalAction, out: &mut impl Write) -> Result<ExitCode> {
     let (name, force, json) = match action {
         EvalAction::Run(args) => return eval_run_command(args, out),
+        EvalAction::Baseline(args) => return eval_baseline_command(args, out),
+        EvalAction::Support => {
+            writeln!(out, "{}", headwork::ops::eval::SUPPORT)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         EvalAction::AnswerDialog => return answer_dialog_command(out),
         EvalAction::Init { name, force, json } => (name, force, json),
     };
@@ -2554,13 +2583,55 @@ fn eval_run_command(args: EvalRunArgs, out: &mut impl Write) -> Result<ExitCode>
             runs: args.runs,
             baseline: args.baseline,
             save_baseline: args.save_baseline,
+            stored: Some(Home::locate()?.root().to_owned()),
         },
+        &mut io::stderr().lock(),
     )?;
     if args.json {
         json_out(out, &report)?;
     } else {
         out.write_all(report.markdown().as_bytes())?;
         writeln!(out, "\nresults in {}", report.folder)?;
+    }
+    Ok(if report.ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn eval_baseline_command(args: EvalBaselineArgs, out: &mut impl Write) -> Result<ExitCode> {
+    let here = std::env::current_dir().context("reading the current directory")?;
+    let home = Home::locate()?;
+    let config = home.load_config()?;
+    let repo = config.update_repo().context(
+        "no repository to take releases from: set `allowed_repos` of the `[update]` project",
+    )?;
+    let (report, stored) = headwork::ops::eval::baseline(
+        &headwork::ops::dev::checkout_root(&here)?,
+        &headwork::ops::eval::ReleaseRun {
+            releases: &Curl::discovered(),
+            repo: repo.as_str(),
+            asset: headwork_adapters::release::asset_name()?,
+            home: home.root(),
+            tag: args.release,
+            cases: args.cases,
+            runs: args.runs,
+            tier: headwork::ops::eval::Tier::Live,
+            fake_claude: None,
+        },
+        &mut io::stderr().lock(),
+    )?;
+    if args.json {
+        json_out(out, &report)?;
+    } else {
+        out.write_all(report.markdown().as_bytes())?;
+        writeln!(
+            out,
+            "\nresults in {}\nbaseline stored in {}",
+            report.folder,
+            stored.display()
+        )?;
     }
     Ok(if report.ok() {
         ExitCode::SUCCESS
@@ -4083,8 +4154,8 @@ fn parse_scene_arg(text: &str) -> Result<String, headwork_core::backlog::SceneEr
     headwork_core::backlog::check_scene(text).map(str::to_owned)
 }
 
-fn parse_tag(text: &str) -> Result<headwork_core::update::Version, String> {
-    headwork_core::update::Version::from_tag(text)
+fn parse_tag(text: &str) -> Result<Version, String> {
+    Version::from_tag(text)
         .ok_or_else(|| format!("`{text}` is not a release tag such as v2026.12.10.1"))
 }
 
@@ -4117,7 +4188,7 @@ fn update_command(
         let text = headwork::version::text();
         let this = ThisBuild {
             text: &text,
-            release: headwork::version::release().and_then(headwork_core::update::Version::parse),
+            release: headwork::version::release().and_then(Version::parse),
             commit: headwork::version::commit(),
         };
         let report = after(&env, from, this)?;

@@ -616,12 +616,27 @@ fn changed_dir(places: &Places, cwd: &str, command: &SimpleCommand) -> Option<St
     (target != "-").then(|| places.resolve(cwd, target).as_str().to_owned())
 }
 
+/// Whether a command an `Allow` ask names in backticks runs `pattern`: a paid eval command by its subcommand and tier,
+/// wherever the flags stand, any other pattern by its first words.
+#[must_use]
+pub fn names_pattern(command: &SimpleCommand, pattern: &str) -> bool {
+    paid_eval(command) == Some(pattern) || command.runs(pattern)
+}
+
+fn paid_eval(command: &SimpleCommand) -> Option<&'static str> {
+    headwork_args(command).and_then(crate::eval::paid_command)
+}
+
 fn user_only(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
-    scope
+    let configured = scope
         .user_only
         .iter()
-        .filter(|pattern| !scope.allowed_user_only.contains(pattern))
-        .find(|pattern| command.runs(pattern))
+        .map(String::as_str)
+        .filter(|pattern| command.runs(pattern));
+    paid_eval(command)
+        .into_iter()
+        .chain(configured)
+        .find(|pattern| !scope.allowed_user_only.iter().any(|allowed| allowed == pattern))
         .map(|pattern| {
             let ask = if scope.task_name.is_some() {
                 format!(
@@ -633,7 +648,7 @@ fn user_only(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
             };
             Decision::deny(
                 RuleId::UserOnly,
-                format!("`{pattern}` is the user's alone (publishing, uploads, releases, logins); {ask}"),
+                format!("`{pattern}` is the user's alone (publishing, uploads, releases, logins, paid runs); {ask}"),
             )
         })
 }

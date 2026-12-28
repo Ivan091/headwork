@@ -9,6 +9,7 @@
 //! A command in backticks that the words right before it forbid ("never run `x`") names nothing.
 
 use crate::config::EXPLORE_KIND;
+use crate::eval;
 use crate::guard::{SimpleCommand, commands};
 use crate::names::ProjectName;
 use crate::release;
@@ -122,9 +123,9 @@ pub fn check_go(facts: &GoFacts<'_>) -> Result<(), GoRefusal> {
 }
 
 /// Whether a user-only pattern runs in the main checkout and so needs a main-only kind: all but `headwork release`,
-/// which runs on GitHub.
+/// which runs on GitHub, and the paid eval commands, which run over eval homes of the task's own checkout.
 fn needs_main_only(pattern: &str) -> bool {
-    pattern != release::COMMAND
+    ![release::COMMAND, eval::LIVE_RUN, eval::RELEASE_BASELINE].contains(&pattern)
 }
 
 /// The user-only patterns the commands of a brief run, in configured order.
@@ -329,6 +330,21 @@ mod tests {
             brief,
             lead_allowed: Some(&lead_allowed),
         })
+    }
+
+    #[test]
+    fn a_paid_eval_command_forces_no_kind_and_no_lead_allowance() {
+        let project = ProjectName::new("headwork").unwrap();
+        let user_only = strings(&[eval::LIVE_RUN, eval::RELEASE_BASELINE]);
+        check_go(&GoFacts {
+            project: &project,
+            main_only: &[],
+            user_only: &user_only,
+            kind: "code",
+            brief: "Tell the user to run `headwork eval baseline` and `headwork eval run --tier live -k 3`.",
+            lead_allowed: Some(&[]),
+        })
+        .unwrap();
     }
 
     #[test]

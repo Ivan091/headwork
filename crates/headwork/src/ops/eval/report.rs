@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use headwork_core::eval::{Baseline, Comparison, Figure, Figures, Versions};
+use headwork_core::eval::{Baseline, Comparison, Figure, Figures, Range, Versions};
 use headwork_core::numbers::utc_seconds;
 use serde::Serialize;
 use serde_json::Value;
@@ -58,6 +58,19 @@ pub struct RunResult {
 }
 
 impl RunResult {
+    /// The runner could not play the run to the end, or could not judge all of it.
+    #[must_use]
+    pub fn could_not_be_played(&self) -> bool {
+        self.error.is_some() || self.ended == "error"
+    }
+
+    /// The run says nothing sure about the headwork under test: it could not be played, or it failed without its items
+    /// getting done, as a timeout or a block from an expired login or a usage limit does. A baseline of releases must not
+    /// hold it unasked.
+    pub(super) fn is_suspect(&self) -> bool {
+        self.could_not_be_played() || (!self.passed && self.ended != "done")
+    }
+
     /// The result of a run that could not be played.
     pub(super) fn failed(case: &str, run: u32, error: &str, wall: Duration) -> Self {
         let mut figures: Figures = [Figure::HiddenPassed, Figure::Merged, Figure::Untouched]
@@ -129,6 +142,44 @@ struct RunFile<'a> {
     config_hash: &'a str,
 }
 
+/// What the runs were compared with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "from", rename_all = "snake_case")]
+pub enum Against {
+    /// Nothing: none was asked for.
+    Nothing,
+    /// The file `--baseline` named.
+    File {
+        /// The file.
+        path: String,
+    },
+    /// The stored baseline of the newest release that has one.
+    Release {
+        /// The release.
+        tag: String,
+        /// The file.
+        path: String,
+    },
+    /// A live run found no stored baseline.
+    NoneStored,
+}
+
+impl Against {
+    /// The line of `summary.md` that says it, empty when there is nothing to say.
+    fn line(&self) -> String {
+        match self {
+            Self::Nothing => String::new(),
+            Self::File { path } => format!("Compared with the baseline `{path}`.\n\n"),
+            Self::Release { tag, path } => format!(
+                "Compared with the stored baseline of release {tag}, the newest release that has one (`{path}`).\n\n"
+            ),
+            Self::NoneStored => "No stored baseline, so nothing is compared. Make one with \
+                                 `headwork eval baseline --release <tag>`.\n\n"
+                .to_owned(),
+        }
+    }
+}
+
 /// Everything `eval run` found.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Report {
@@ -138,7 +189,9 @@ pub struct Report {
     pub versions: Versions,
     /// The runs, by case and number.
     pub runs: Vec<RunResult>,
-    /// Against `--baseline`, when one was given.
+    /// What the runs were compared with.
+    pub against: Against,
+    /// The comparison, when there was something to compare with.
     pub comparison: Option<Comparison>,
 }
 
@@ -175,6 +228,8 @@ impl Report {
             versions.models.join(", "),
             versions.config_hash
         );
+        text.push_str(&self.against.line());
+        text.push_str(&self.differences());
         let shown: Vec<Figure> = [
             Figure::Merged,
             Figure::Untouched,
@@ -243,25 +298,63 @@ impl Report {
             for regression in &found.regressions {
                 let _ = writeln!(
                     text,
-                    "- {}: {} {} (baseline {} to {})",
+                    "- {}: {} {} (these runs {}, baseline {})",
                     regression.case,
                     regression.figure.name(),
                     regression.value,
-                    regression.baseline.min,
-                    regression.baseline.max
+                    span(regression.now),
+                    span(regression.baseline)
                 );
             }
             for case in &found.new_cases {
                 let _ = writeln!(text, "\n{case} is not in the baseline.");
             }
-            if !found.changed.is_empty() {
-                text.push_str("\nMade with something else than the baseline:\n\n");
-                for line in &found.changed {
-                    let _ = writeln!(text, "- {line}");
-                }
-            }
         }
+        text.push_str(&self.spread());
         text
+    }
+
+    /// What the runs were made with that the baseline was not, empty when nothing differs.
+    fn differences(&self) -> String {
+        let mut text = String::new();
+        for line in self.comparison.iter().flat_map(|found| &found.changed) {
+            let _ = writeln!(text, "- {line}");
+        }
+        if text.is_empty() {
+            return text;
+        }
+        format!("## Differs from the baseline\n\n{text}\n")
+    }
+
+    /// For each case run more than once, how many runs passed and the figures that differ between them.
+    fn spread(&self) -> String {
+        let mut text = String::new();
+        for (case, ranges) in self.baseline().cases {
+            let runs: Vec<&RunResult> = self.runs.iter().filter(|run| run.case == case).collect();
+            if runs.len() < 2 {
+                continue;
+            }
+            let passed = runs.iter().filter(|run| run.passed).count();
+            let differing: Vec<String> = ranges
+                .iter()
+                .filter(|(figure, range)| **figure != Figure::Passed && range.min < range.max)
+                .map(|(figure, &range)| format!("{} {}", figure.name(), span(range)))
+                .collect();
+            let differing = if differing.is_empty() {
+                "every figure the same".to_owned()
+            } else {
+                differing.join(", ")
+            };
+            let _ = writeln!(
+                text,
+                "- {case}: passed {passed} of {}; {differing}",
+                runs.len()
+            );
+        }
+        if text.is_empty() {
+            return text;
+        }
+        format!("\n## Spread of the runs\n\n{text}")
     }
 
     /// The part of `summary.md` that says whether the runs meant to conflict did, empty when none was.
@@ -318,6 +411,10 @@ impl Report {
     }
 }
 
+fn span(range: Range) -> String {
+    format!("{} to {}", range.min, range.max)
+}
+
 const fn yes(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
@@ -370,7 +467,7 @@ pub(super) fn results_folder(checkout: &Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use headwork_core::eval::{Comparison, Range, Regression};
+    use headwork_core::eval::{Comparison, Regression};
 
     use super::*;
 
@@ -395,6 +492,7 @@ mod tests {
             folder: String::new(),
             versions: Versions::default(),
             runs,
+            against: Against::Nothing,
             comparison,
         }
     }
@@ -449,6 +547,66 @@ mod tests {
     }
 
     #[test]
+    fn what_differs_comes_above_the_regressions_and_the_spread_is_shown() {
+        let mut first = passing();
+        first.figures.insert(Figure::Asks, 1.0);
+        let mut second = passing();
+        second.run = 2;
+        second.figures.insert(Figure::Asks, 2.0);
+        let comparison = Comparison {
+            changed: vec!["model: baseline `a`, now `b`".to_owned()],
+            regressions: vec![Regression {
+                case: "a".to_owned(),
+                figure: Figure::Asks,
+                value: 2.0,
+                now: Range { min: 1.0, max: 2.0 },
+                baseline: Range { min: 0.0, max: 1.0 },
+            }],
+            ..Comparison::default()
+        };
+        let mut found = report(vec![first, second], Some(comparison));
+        found.against = Against::Release {
+            tag: "v2027.01.01.1".to_owned(),
+            path: "b.json".to_owned(),
+        };
+        let text = found.markdown();
+        let at = |what: &str| text.find(what).unwrap_or(usize::MAX);
+        assert!(at("release v2027.01.01.1") < at("## Differs"), "{text}");
+        assert!(at("- model: baseline `a`") < at("## Regressions"), "{text}");
+        assert!(
+            text.contains("- a: asks 2 (these runs 1 to 2, baseline 0 to 1)"),
+            "{text}"
+        );
+        assert!(text.contains("- a: passed 2 of 2; asks 1 to 2"), "{text}");
+    }
+
+    #[test]
+    fn a_run_with_an_error_or_ended_in_one_could_not_be_played() {
+        let mut run = passing();
+        assert!(!run.could_not_be_played(), "played");
+        run.add_error("unread store");
+        assert!(run.could_not_be_played(), "an error");
+        let mut run = passing();
+        run.ended = "error".to_owned();
+        assert!(run.could_not_be_played(), "ended in one");
+    }
+
+    #[test]
+    fn a_run_is_suspect_when_unplayed_or_failed_without_getting_done() {
+        assert!(!passing().is_suspect(), "passed");
+        for ended in ["done", "cancelled", "blocked", "timeout", "error"] {
+            let mut run = passing();
+            run.ended = ended.to_owned();
+            run.hidden_passed = false;
+            run.settle_passed();
+            assert_eq!(run.is_suspect(), ended != "done", "{ended}");
+        }
+        let mut run = passing();
+        run.add_error("unread store");
+        assert!(run.is_suspect(), "done, but not all of it was judged");
+    }
+
+    #[test]
     fn a_regression_makes_the_report_not_ok() {
         assert!(
             report(vec![passing()], Some(Comparison::default())).ok(),
@@ -459,6 +617,7 @@ mod tests {
                 case: "a".to_owned(),
                 figure: Figure::Asks,
                 value: 1.0,
+                now: Range { min: 0.0, max: 1.0 },
                 baseline: Range { min: 0.0, max: 0.0 },
             }],
             ..Comparison::default()
