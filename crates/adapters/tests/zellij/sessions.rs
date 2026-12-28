@@ -6,7 +6,7 @@ use crate::support::{
     Recorder, TIMED_OUT, TestClock, host, json_pane, listing, live, plugin, ready, tabs, ws,
 };
 use headwork_adapters::host::zellij::{Clock, OnlySession, Zellij};
-use headwork_adapters::host::{SurfaceId, Target, TerminalHost, WorkspaceId};
+use headwork_adapters::host::{HostError, SurfaceId, Target, TerminalHost, WorkspaceId};
 
 #[test]
 fn an_existing_session_is_not_created_again_and_a_new_one_is_made_in_the_folder() {
@@ -535,6 +535,26 @@ fn a_live_session_with_no_terminal_is_ended_and_made_again() {
     assert_eq!(notes.len(), 1, "one note: {notes:?}");
     assert!(notes[0].contains("no terminal"), "says why: {notes:?}");
     assert_eq!(zellij.take_reset_sessions(), ["hw"], "numbers start over");
+}
+
+#[test]
+fn an_elevated_process_ends_no_session_it_could_not_make_again() {
+    let labels = common::tempdir();
+    let mut answers = vec![live(&["hw"]).text()];
+    answers.extend(listed_for_the_whole_look(&listing(&[plugin()])));
+    let recorder = Recorder {
+        would_hide: true,
+        ..answering(&answers)
+    };
+    let zellij = host(&recorder, labels.path());
+    let refused = zellij.ensure_workspace("hw", Path::new("C:/Code"));
+    assert!(
+        matches!(refused, Err(HostError::Elevated { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(recorder.asked("kill-session"), 0, "nothing ended");
+    assert_eq!(recorder.asked("delete-session"), 0, "nothing deleted");
+    assert!(zellij.take_reset_sessions().is_empty(), "nothing forgotten");
 }
 
 #[test]

@@ -853,7 +853,8 @@ fn resume_brings_each_lead_back_before_its_parts_and_the_parts_become_tabs_again
     );
 }
 
-/// Crashes a lead, applies `damage` to its recorded workspace, resumes it, and returns the workspace before and after.
+/// Crashes a lead, applies `damage` to its recorded workspace, resumes it, checks that it started, and returns the
+/// workspace before and after.
 fn resumed_after(damage: impl FnOnce(&FakeHost, &WorkspaceId)) -> (String, String) {
     let mut w = world_with(LEADS);
     let (lead, lead_session, lead_pid) = w.working("plan");
@@ -862,7 +863,7 @@ fn resumed_after(damage: impl FnOnce(&FakeHost, &WorkspaceId)) -> (String, Strin
     damage(&w.host, &WorkspaceId(old.clone()));
     let claude_dir = claude_dir_with(&w, &[&lead_session]);
     let env = env!(w);
-    resume(
+    let report = resume(
         &mut w.store,
         &env,
         &ResumeOptions {
@@ -872,6 +873,10 @@ fn resumed_after(damage: impl FnOnce(&FakeHost, &WorkspaceId)) -> (String, Strin
         },
     )
     .unwrap();
+    assert!(
+        matches!(report.tasks[0].outcome, TaskOutcome::Fresh { .. }),
+        "{report:?}"
+    );
     let new = workspace_of(&w, &lead);
     (old, new)
 }
@@ -884,7 +889,10 @@ fn a_recorded_workspace_without_a_terminal_is_not_resumed_into() {
 
 #[test]
 fn a_recorded_workspace_whose_surfaces_cannot_be_listed_is_resumed_into() {
-    let (old, new) = resumed_after(FakeHost::fail_surfaces);
+    let (old, new) = resumed_after(|host, workspace| {
+        host.strand(workspace);
+        host.fail_surfaces(workspace);
+    });
     assert_eq!(new, old, "nothing is known, so nothing changes");
 }
 

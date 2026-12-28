@@ -405,11 +405,12 @@ pub fn open(
     let dir = run_dir_of(home, &profile, start.project.as_deref())?;
     host.ping().context("the terminal host is not running")?;
     let title = free_title(&profile, &live, start.title.as_deref());
-    let (workspace, fresh) = host
-        .ensure_control_tab(profile.workspace, &title, &profile_dir(home, &profile)?)
-        .with_context(|| format!("opening the {}'s workspace", profile.name))?;
+    let ensured = host.ensure_control_tab(profile.workspace, &title, &profile_dir(home, &profile)?);
     super::place::record_host_notes(store, host, Actor::User, None)?;
+    super::place::forget_reset_places(store, host, Actor::User, None)?;
     super::place::record_host_events(store, host, Actor::User, None)?;
+    let (workspace, fresh) =
+        ensured.with_context(|| format!("opening the {}'s workspace", profile.name))?;
     let mut argv = vec![
         super::slashed(exe),
         profile.command.to_owned(),

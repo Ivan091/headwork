@@ -225,20 +225,11 @@ pub(super) fn workspace_for(
         }
         let ensured = env
             .host
-            .ensure_workspace_in(Some(task.project().as_str()), &title, main)?;
+            .ensure_workspace_in(Some(task.project().as_str()), &title, main);
         record_host_notes(store, env.host, env.actor, Some(task.id))?;
-        for session in env.host.take_reset_sessions() {
-            let forgot = store.forget_gone_places_in(&session)?;
-            store.append_event(
-                env.actor,
-                Some(task.id),
-                None,
-                "host-places-forgotten",
-                &serde_json::json!({ "host_session": session, "sessions": forgot }),
-            )?;
-        }
+        forget_reset_places(store, env.host, env.actor, Some(task.id))?;
         record_host_events(store, env.host, env.actor, Some(task.id))?;
-        return Ok(ensured);
+        return Ok(ensured?);
     };
     Ok((lead_workspace(store, env, parent)?, false))
 }
@@ -288,6 +279,31 @@ pub(super) fn record_host_notes(
             None,
             "host-session-reset",
             &serde_json::json!({ "note": note }),
+        )?;
+    }
+    Ok(())
+}
+
+/// Forgets the recorded places in the sessions the host made anew, where surface numbers start over. Called after every
+/// ensure, also a failed one, which may have ended a session before it failed.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub(super) fn forget_reset_places(
+    store: &Store,
+    host: &dyn TerminalHost,
+    actor: Actor,
+    task: Option<TaskId>,
+) -> Result<()> {
+    for session in host.take_reset_sessions() {
+        let forgot = store.forget_gone_places_in(&session)?;
+        store.append_event(
+            actor,
+            task,
+            None,
+            "host-places-forgotten",
+            &serde_json::json!({ "host_session": session, "sessions": forgot }),
         )?;
     }
     Ok(())

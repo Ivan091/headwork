@@ -2919,14 +2919,16 @@ impl<R: Runner> Zellij<R> {
             if self.holds_terminal(session, Some(open.tab_id)) != Some(false) {
                 return Ok((found, false));
             }
+            let last = tabs.len() == 1;
             self.close_workspace(&found)?;
             self.record_note(format!(
                 "closed the tab `{title}` of the Zellij session `{session}`, which held no terminal pane"
             ));
             self.forget_snapshot();
-            if self
-                .session_list_afresh()
-                .is_ok_and(|list| !list.is_live(session))
+            if last
+                || self
+                    .session_list_afresh()
+                    .is_ok_and(|list| !list.is_live(session))
             {
                 self.forget_session(session);
                 return self.ensure_project_tab(session, title, cwd);

@@ -1664,7 +1664,7 @@ enum ControlAction {
     },
     /// Restart the whole `headwork-control` session: every desk and console comes back with its title and
     /// conversation, and ones in the old `headwork-desk` and `headwork-console` sessions move into it. With
-    /// `zellij_sessions = "one"` the session `headwork-all` is never ended. Task sessions are left alone. Runs detached.
+    /// `zellij_sessions = "one"` the session `headwork-all` is not restarted. Task sessions are left alone. Runs detached.
     Restart {
         /// Run here and now instead of detached.
         #[arg(long, hide = true)]

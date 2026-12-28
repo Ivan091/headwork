@@ -1,4 +1,4 @@
-# Dead Zellij tabs are closed before a launch (#1066)
+# 2026-12-28: dead Zellij tabs are closed before a launch (#1066)
 
 When the last program of a tab ends by itself with no client attached, Zellij 0.46.2 often keeps the tab with only its bar
 plugins and refuses every new pane (measured on Windows: 14 of 19 tries). headwork checked only that the tab or session
@@ -11,4 +11,5 @@ exists.
 - A task's recorded workspace with no surface is not resumed into directly: it is ensured again. What `refused` rejects
   is unchanged.
 - Left as they were: the 120 s wait after a failed start, and no match on Zellij's error text.
-- Not covered: a part or helper opens in its lead's recorded tab without this look, since a running lead holds a terminal.
+- Not covered: a part or helper opens in its lead's recorded tab without this look. It never creates a workspace, so it
+  fails there until the lead is resumed.

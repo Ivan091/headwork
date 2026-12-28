@@ -190,7 +190,8 @@ desk and every worker end with it.
 - `control_session` is `headwork-all`, so `headwork control` attaches there. `end_control_sessions` never sends
   `kill-session` or `delete-session` for it: it ends only an old `headwork-control`, `headwork-desk` and
   `headwork-console`. A restarted desk or console closes its pane through the normal end path; a tab that stays (the sidebar
-  pane alone, before its permission is granted) is found by title and reused.
+  pane alone, before its permission is granted) holds no terminal pane, so the next open closes it and makes it again, and
+  a `headwork-all` with no terminal pane in any tab is ended and made again (see "Tabs").
 
 ## Sidebar
 

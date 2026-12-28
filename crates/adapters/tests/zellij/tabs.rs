@@ -830,7 +830,6 @@ fn closing_a_dead_tab_that_ends_its_session_makes_the_session_again() {
     answers.extend([
         String::new(),
         "other\n".to_owned(),
-        "other\n".to_owned(),
         ready(),
         ready(),
         tabs(&[(0, 0, "Tab #1")]),
