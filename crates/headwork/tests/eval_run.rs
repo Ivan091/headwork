@@ -32,7 +32,6 @@ const REDS: &str = "the_runner_fails_the_first_ci_run";
 const MISSES: &str = "a_fault_that_never_happened_marks_the_run";
 const STORES: &str = "a_release_is_fetched_played_and_stored_as_its_baseline";
 const REFUSES: &str = "a_release_that_cannot_be_played_is_refused_before_any_run";
-const SUSPECT: &str = "a_suspect_run_of_a_release_keeps_the_stored_baseline";
 const DROPS: &str = "a_baseline_that_would_drop_a_case_is_refused_before_anything_is_played";
 
 /// The file name of the test releases' program; real releases have none for the system the pull request gate runs on.
@@ -112,14 +111,7 @@ fn a_release_is_fetched_played_and_stored() {
     assert!(!home.join("updates").exists(), "the updater is not touched");
     let (_, replaced) = baseline_of(dir.path(), &releases, "v2027.01.05.1").unwrap();
     assert_eq!(replaced, stored, "the same cases replace it");
-}
 
-fn a_suspect_run_keeps_the_stored_baseline() {
-    let dir = checkout(None);
-    let releases = FakeReleases::new();
-    let program = Path::new(eval_common::HEADWORK);
-    publish(&releases, "v2027.01.05.1", program, program);
-    let (_, stored) = baseline_of(dir.path(), &releases, "v2027.01.05.1").unwrap();
     let good = std::fs::read_to_string(&stored).unwrap();
     broken_case(&dir.path().join("evals/cases"));
     let refused = baseline_of(dir.path(), &releases, "v2027.01.05.1").unwrap_err();
@@ -524,7 +516,6 @@ fn main() -> ExitCode {
         (MISSES, &a_fault_that_never_happened_marks_the_run),
         (STORES, &a_release_is_fetched_played_and_stored),
         (REFUSES, &a_release_that_cannot_be_played_is_refused),
-        (SUSPECT, &a_suspect_run_keeps_the_stored_baseline),
         (
             DROPS,
             &a_baseline_that_would_drop_a_case_is_refused_before_anything_is_played,
