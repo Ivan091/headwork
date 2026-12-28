@@ -475,6 +475,9 @@ const TAB_MARK: char = '#';
 /// How long [`Zellij`] waits for its hidden client to be listed before it gives up on a tab.
 const CLIENT_WAIT: Duration = Duration::from_secs(5);
 
+/// How long a session or tab must be listed without a terminal pane before it counts as dead.
+const TERMINAL_WAIT: Duration = Duration::from_secs(5);
+
 /// A tab's title without the mark `show_blocked` adds.
 #[must_use]
 pub fn tab_title(name: &str) -> &str {
@@ -2852,6 +2855,35 @@ impl<R: Runner> Zellij<R> {
         )))
     }
 
+    /// Whether `session`, or its tab `tab`, holds a terminal pane. A tab whose last program ended with no client
+    /// attached may stay with only its plugins, and no pane opens in it. `Some(false)` only when Zellij answered without
+    /// one for [`TERMINAL_WAIT`], since another process may just be creating it; a listing that fails or is late says
+    /// nothing.
+    fn holds_terminal(&self, session: &str, tab: Option<u32>) -> Option<bool> {
+        let until = self.clock.now() + TERMINAL_WAIT;
+        loop {
+            let listed = self.list_panes_until(session, self.clock.now()).ok()?;
+            if listed
+                .iter()
+                .any(|pane| pane.is_terminal() && pane.in_tab(tab))
+            {
+                return Some(true);
+            }
+            if self.clock.now() >= until {
+                return Some(false);
+            }
+            self.clock.sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// Drops what is kept about a session that ended, whose pane numbers start over when it is made again.
+    fn forget_session(&self, session: &str) {
+        drop(std::fs::remove_dir_all(self.labels.join(session)));
+        if let Ok(mut resets) = self.resets.lock() {
+            resets.push(session.to_owned());
+        }
+    }
+
     fn ensure_project_tab(
         &self,
         session: &str,
@@ -2883,7 +2915,22 @@ impl<R: Runner> Zellij<R> {
             return Ok((tab_workspace(session, first.tab_id), true));
         }
         if let Some(open) = tabs.iter().find(|tab| tab_title(&tab.name) == title) {
-            return Ok((tab_workspace(session, open.tab_id), false));
+            let found = tab_workspace(session, open.tab_id);
+            if self.holds_terminal(session, Some(open.tab_id)) != Some(false) {
+                return Ok((found, false));
+            }
+            self.close_workspace(&found)?;
+            self.record_note(format!(
+                "closed the tab `{title}` of the Zellij session `{session}`, which held no terminal pane"
+            ));
+            self.forget_snapshot();
+            if self
+                .session_list_afresh()
+                .is_ok_and(|list| !list.is_live(session))
+            {
+                self.forget_session(session);
+                return self.ensure_project_tab(session, title, cwd);
+            }
         }
         let tab = self.new_tab(session, title, cwd)?;
         Ok((tab_workspace(session, tab), true))
@@ -3256,19 +3303,23 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     fn ensure_workspace(&self, title: &str, cwd: &Path) -> Result<(WorkspaceId, bool), HostError> {
         let name = session_name(title);
         let sessions = self.session_list()?;
-        if sessions.is_live(&name) {
+        let live = sessions.is_live(&name);
+        if live && self.holds_terminal(&name, None) != Some(false) {
             self.touch(&name);
             return Ok((WorkspaceId(name), false));
         }
         for note in self.may_create(&sessions, &name)? {
             self.record_note(note);
         }
-        if sessions.is_exited(&name) {
+        if live {
+            self.end_session(&name)?;
+            self.forget_session(&name);
+            self.record_note(format!(
+                "ended the Zellij session `{name}`, which held no terminal pane, before creating it again"
+            ));
+        } else if sessions.is_exited(&name) {
             self.send_session_verb("delete-session", &name)?;
-            drop(std::fs::remove_dir_all(self.labels.join(&name)));
-            if let Ok(mut resets) = self.resets.lock() {
-                resets.push(name.clone());
-            }
+            self.forget_session(&name);
             self.record_note(format!(
                 "deleted the exited Zellij session `{name}` before creating it again, so its old panes are not resurrected"
             ));
