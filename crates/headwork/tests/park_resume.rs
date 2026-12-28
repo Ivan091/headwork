@@ -24,7 +24,7 @@ use headwork::ops::recap::mechanical;
 use headwork::ops::resume::{ResumeOptions, TaskOutcome, last_mode, resume};
 use headwork::ops::spawn::{Outcome, SpawnRequest, pump, spawn_shaped};
 use headwork_adapters::host::fake::FakeHost;
-use headwork_adapters::host::{SurfaceState, TerminalHost};
+use headwork_adapters::host::{SurfaceState, TerminalHost, WorkspaceId};
 use headwork_adapters::proc::is_alive;
 use headwork_core::config::ParkPolicy;
 use headwork_core::lifecycle::SessionFacts;
@@ -809,9 +809,7 @@ fn resume_brings_each_lead_back_before_its_parts_and_the_parts_become_tabs_again
     w.crash(&review, review_pid);
     w.crash(&lead, lead_pid);
     let old = workspace_of(&w, &lead);
-    w.host
-        .close_workspace(&headwork_adapters::host::WorkspaceId(old.clone()))
-        .unwrap();
+    w.host.close_workspace(&WorkspaceId(old.clone())).unwrap();
     let claude_dir = claude_dir_with(&w, &[&lead_session, &review_session, &render_session]);
     let env = env!(w);
     let report = resume(
@@ -853,6 +851,49 @@ fn resume_brings_each_lead_back_before_its_parts_and_the_parts_become_tabs_again
         ["new-workspace plan", "new-workspace plan"],
         "only the lead makes a workspace, at spawn and at resume"
     );
+}
+
+/// Crashes a lead, applies `damage` to its recorded workspace, resumes it, checks that it started, and returns the
+/// workspace before and after.
+fn resumed_after(damage: impl FnOnce(&FakeHost, &WorkspaceId)) -> (String, String) {
+    let mut w = world_with(LEADS);
+    let (lead, lead_session, lead_pid) = w.working("plan");
+    w.crash(&lead, lead_pid);
+    let old = workspace_of(&w, &lead);
+    damage(&w.host, &WorkspaceId(old.clone()));
+    let claude_dir = claude_dir_with(&w, &[&lead_session]);
+    let env = env!(w);
+    let report = resume(
+        &mut w.store,
+        &env,
+        &ResumeOptions {
+            logon: false,
+            wait_for_host: Duration::ZERO,
+            claude_dir,
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(report.tasks[0].outcome, TaskOutcome::Fresh { .. }),
+        "{report:?}"
+    );
+    let new = workspace_of(&w, &lead);
+    (old, new)
+}
+
+#[test]
+fn a_recorded_workspace_without_a_terminal_is_not_resumed_into() {
+    let (old, new) = resumed_after(FakeHost::strand);
+    assert_ne!(new, old, "a new workspace");
+}
+
+#[test]
+fn a_recorded_workspace_whose_surfaces_cannot_be_listed_is_resumed_into() {
+    let (old, new) = resumed_after(|host, workspace| {
+        host.strand(workspace);
+        host.fail_surfaces(workspace);
+    });
+    assert_eq!(new, old, "nothing is known, so nothing changes");
 }
 
 #[test]
@@ -3826,9 +3867,7 @@ fn a_resume_whose_session_may_not_be_opened_leaves_the_task_as_it_is() {
         }
         let before = w.state(&task);
         w.host
-            .close_workspace(&headwork_adapters::host::WorkspaceId(workspace_of(
-                &w, &task,
-            )))
+            .close_workspace(&WorkspaceId(workspace_of(&w, &task)))
             .unwrap();
         w.host.refuse_opening("demo");
         let claude_dir = claude_dir_with(&w, &[&session]);
@@ -3868,7 +3907,7 @@ fn a_resume_into_its_open_recorded_workspace_asks_for_no_new_session() {
 
 fn hide_workspace(w: &World, workspace: String) {
     w.host.hide(
-        &headwork_adapters::host::WorkspaceId(workspace.clone()),
+        &WorkspaceId(workspace.clone()),
         headwork_adapters::host::UnreachableSession {
             listed: "0123456789ab".to_owned(),
             cached_name: Some(workspace),
@@ -3947,7 +3986,7 @@ fn park_goes_on_when_the_pane_of_one_session_is_hidden() {
     let workspace = workspace_of(&w, &sand);
     assert_ne!(workspace, workspace_of(&w, &mist), "one hidden, one not");
     w.host.hide(
-        &headwork_adapters::host::WorkspaceId(workspace.clone()),
+        &WorkspaceId(workspace.clone()),
         headwork_adapters::host::UnreachableSession {
             listed: "0123456789ab".to_owned(),
             cached_name: Some(workspace),

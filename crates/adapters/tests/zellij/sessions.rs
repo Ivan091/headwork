@@ -2,14 +2,16 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::common;
-use crate::support::{Recorder, host, json_pane, listing, live, plugin, ready, tabs, ws};
-use headwork_adapters::host::zellij::{OnlySession, Zellij};
-use headwork_adapters::host::{SurfaceId, Target, TerminalHost, WorkspaceId};
+use crate::support::{
+    Recorder, TIMED_OUT, TestClock, host, json_pane, listing, live, plugin, ready, tabs, ws,
+};
+use headwork_adapters::host::zellij::{Clock, OnlySession, Zellij};
+use headwork_adapters::host::{HostError, SurfaceId, Target, TerminalHost, WorkspaceId};
 
 #[test]
 fn an_existing_session_is_not_created_again_and_a_new_one_is_made_in_the_folder() {
     let labels = common::tempdir();
-    let existing = Recorder::answering(&[&live(&["hw", "other"]).text()]);
+    let existing = Recorder::answering(&[&live(&["hw", "other"]).text(), &ready()]);
     let (id, created) = host(&existing, labels.path())
         .ensure_workspace("hw", Path::new("C:/Code"))
         .unwrap();
@@ -84,11 +86,11 @@ fn an_exited_session_of_the_same_name_is_deleted_before_a_new_one_is_made() {
     );
     assert!(zellij.take_reset_sessions().is_empty(), "drained");
 
-    let running = Recorder::answering(&[&live(&["hw"]).text()]);
+    let running = Recorder::answering(&[&live(&["hw"]).text(), &ready()]);
     host(&running, labels.path())
         .ensure_workspace("hw", Path::new("C:/Code"))
         .unwrap();
-    assert_eq!(running.calls().len(), 1, "a live session deletes nothing");
+    assert_eq!(running.calls().len(), 2, "a live session deletes nothing");
 }
 
 fn fresh_session(zellij: &Zellij<&Recorder>) {
@@ -170,7 +172,7 @@ fn a_burst_of_opens_costs_the_one_touch_of_the_new_session() {
         recorder
             .answers
             .borrow_mut()
-            .push_back(Ok(live(&["my-project"]).text()));
+            .extend([Ok(live(&["my-project"]).text()), Ok(ready())]);
         zellij
             .ensure_workspace("my-project", Path::new("C:/Code"))
             .unwrap();
@@ -179,7 +181,7 @@ fn a_burst_of_opens_costs_the_one_touch_of_the_new_session() {
     recorder
         .answers
         .borrow_mut()
-        .push_back(Ok(live(&["my-project"]).text()));
+        .extend([Ok(live(&["my-project"]).text()), Ok(ready())]);
     zellij
         .ensure_workspace("my-project", Path::new("C:/Code"))
         .unwrap();
@@ -193,7 +195,7 @@ fn a_burst_of_opens_costs_the_one_touch_of_the_new_session() {
 #[test]
 fn an_existing_session_with_no_marker_is_touched_once_when_it_is_opened() {
     let labels = common::tempdir();
-    let recorder = Recorder::answering(&[&live(&["my-project"]).text()]);
+    let recorder = Recorder::answering(&[&live(&["my-project"]).text(), &ready()]);
     let zellij = host(&recorder, labels.path());
     let (_, created) = zellij
         .ensure_workspace("my-project", Path::new("C:/Code"))
@@ -211,7 +213,7 @@ fn an_entered_session_opened_again_is_not_touched() {
     let labels = common::tempdir();
     std::fs::create_dir_all(labels.path().join("my-project")).unwrap();
     std::fs::write(labels.path().join("my-project/.entered"), b"").unwrap();
-    let recorder = Recorder::answering(&[&live(&["my-project"]).text()]);
+    let recorder = Recorder::answering(&[&live(&["my-project"]).text(), &ready()]);
     let zellij = host(&recorder, labels.path());
     let (_, created) = zellij
         .ensure_workspace("my-project", Path::new("C:/Code"))
@@ -501,4 +503,102 @@ fn a_host_kept_to_one_session_sees_and_reaches_no_other() {
         "no command named it: {:?}",
         recorder.calls()
     );
+}
+
+/// The answers of a session or tab listed with `panes` for the whole of the 5 s look.
+fn listed_for_the_whole_look(panes: &str) -> Vec<String> {
+    vec![panes.to_owned(); 26]
+}
+
+fn answering(answers: &[String]) -> Recorder {
+    Recorder::answering(&answers.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+#[test]
+fn a_live_session_with_no_terminal_is_ended_and_made_again() {
+    let labels = common::tempdir();
+    let old = labels.path().join("hw");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("3.label"), "old").unwrap();
+    let mut answers = vec![live(&["hw"]).text()];
+    answers.extend(listed_for_the_whole_look(&listing(&[plugin()])));
+    answers.extend([String::new(), String::new(), ready(), ready()]);
+    let recorder = answering(&answers);
+    let zellij = host(&recorder, labels.path());
+    let (id, created) = zellij.ensure_workspace("hw", Path::new("C:/Code")).unwrap();
+    assert_eq!((id.as_str(), created), ("hw", true), "made again");
+    assert_eq!(recorder.asked("kill-session hw"), 1, "ended");
+    assert_eq!(recorder.asked("delete-session hw"), 1, "and deleted");
+    assert_eq!(recorder.attached.borrow().as_slice(), ["hw in C:/Code"]);
+    assert!(!old.join("3.label").exists(), "the old labels are gone");
+    let notes = zellij.take_notes();
+    assert_eq!(notes.len(), 1, "one note: {notes:?}");
+    assert!(notes[0].contains("no terminal"), "says why: {notes:?}");
+    assert_eq!(zellij.take_reset_sessions(), ["hw"], "numbers start over");
+}
+
+#[test]
+fn an_elevated_process_ends_no_session_it_could_not_make_again() {
+    let labels = common::tempdir();
+    let mut answers = vec![live(&["hw"]).text()];
+    answers.extend(listed_for_the_whole_look(&listing(&[plugin()])));
+    let recorder = Recorder {
+        would_hide: true,
+        ..answering(&answers)
+    };
+    let zellij = host(&recorder, labels.path());
+    let refused = zellij.ensure_workspace("hw", Path::new("C:/Code"));
+    assert!(
+        matches!(refused, Err(HostError::Elevated { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(recorder.asked("kill-session"), 0, "nothing ended");
+    assert_eq!(recorder.asked("delete-session"), 0, "nothing deleted");
+    assert!(zellij.take_reset_sessions().is_empty(), "nothing forgotten");
+}
+
+#[test]
+fn a_terminal_that_appears_during_the_look_keeps_the_session() {
+    let labels = common::tempdir();
+    let empty = listing(&[plugin()]);
+    let recorder = Recorder::answering(&[&live(&["hw"]).text(), &empty, &empty, &ready()]);
+    let (_, created) = host(&recorder, labels.path())
+        .ensure_workspace("hw", Path::new("C:/Code"))
+        .unwrap();
+    assert!(!created, "reused");
+    assert_eq!(recorder.asked("list-panes"), 3, "looked until it was there");
+    assert_eq!(recorder.asked("kill-session"), 0, "nothing ended");
+}
+
+#[test]
+fn a_listing_that_fails_or_is_late_ends_nothing() {
+    let labels = common::tempdir();
+    for failure in ["no such luck", TIMED_OUT] {
+        let recorder = Recorder::answering(&[&live(&["hw"]).text()]).then_failing(failure);
+        let zellij = host(&recorder, labels.path());
+        let (_, created) = zellij.ensure_workspace("hw", Path::new("C:/Code")).unwrap();
+        assert!(!created, "reused as before: {failure}");
+        assert_eq!(
+            recorder.calls().len(),
+            2,
+            "{failure}: {:?}",
+            recorder.calls()
+        );
+        assert!(recorder.attached.borrow().is_empty(), "nothing made");
+        assert!(zellij.take_reset_sessions().is_empty(), "nothing forgotten");
+    }
+}
+
+#[test]
+fn a_session_with_a_terminal_is_reused_after_one_listing() {
+    let labels = common::tempdir();
+    let recorder = Recorder::answering(&[&live(&["hw"]).text(), &ready()]);
+    let clock = TestClock::default();
+    let (_, created) = host(&recorder, labels.path())
+        .with_clock(Box::new(clock.clone()))
+        .ensure_workspace("hw", Path::new("C:/Code"))
+        .unwrap();
+    assert!(!created, "reused");
+    assert_eq!(recorder.calls().len(), 2, "one extra call");
+    assert_eq!(clock.now(), Duration::ZERO, "no waiting");
 }

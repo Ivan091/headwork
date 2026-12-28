@@ -73,6 +73,8 @@ struct State {
     hidden: Vec<(WorkspaceId, UnreachableSession)>,
     unread: Vec<(WorkspaceId, String)>,
     broken: Vec<WorkspaceId>,
+    stranded: Vec<WorkspaceId>,
+    unlisted: Vec<WorkspaceId>,
     snapshot: Snapshot,
     reads: u32,
 }
@@ -298,6 +300,26 @@ impl FakeHost {
             .borrow_mut()
             .unread
             .retain(|(unread, _)| unread != workspace);
+    }
+
+    /// Leaves `workspace` without a terminal, as a Zellij tab whose last program ended with no client attached: it lists
+    /// no surface, and the next [`TerminalHost::ensure_workspace`] of its title replaces it.
+    pub fn strand(&self, workspace: &WorkspaceId) {
+        self.forget();
+        let mut state = self.state.borrow_mut();
+        state
+            .trees
+            .iter_mut()
+            .filter(|(open, _)| open == workspace)
+            .filter_map(|(_, tree)| first_leaf(tree))
+            .for_each(Vec::clear);
+        state.stranded.push(workspace.clone());
+    }
+
+    /// Makes only the surfaces of `workspace` fail to list, while it still exists.
+    pub fn fail_surfaces(&self, workspace: &WorkspaceId) {
+        self.forget();
+        self.state.borrow_mut().unlisted.push(workspace.clone());
     }
 
     /// Makes asking whether `workspace` exists, or which surfaces it holds, fail with an ordinary [`HostError`], as a
@@ -716,6 +738,9 @@ impl TerminalHost for FakeHost {
         self.runnable()?;
         self.forget();
         let mut state = self.state.borrow_mut();
+        let held = &mut *state;
+        held.workspaces
+            .retain(|w| w.title != title || !held.stranded.contains(&w.id));
         if let Some(found) = state.workspaces.iter().find(|w| w.title == title) {
             return Ok((found.id.clone(), false));
         }
@@ -960,6 +985,12 @@ impl TerminalHost for FakeHost {
         self.runnable()?;
         self.read();
         self.state.borrow().answer(workspace)?;
+        if self.state.borrow().unlisted.contains(workspace) {
+            return Err(HostError::Failed {
+                command: "list-panes".to_owned(),
+                message: "the listing failed".to_owned(),
+            });
+        }
         Ok(self
             .state
             .borrow()

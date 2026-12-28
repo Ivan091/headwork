@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use crate::common;
 use crate::support::{
-    CLIENTS_ONE, Recorder, host, json_pane, listing, projects, ready, surface, tabbed, tabs,
+    CLIENTS_ONE, Recorder, host, json_pane, listing, pane_in_tab, projects, ready, surface, tabbed,
+    tabs,
 };
 use headwork_adapters::host::zellij::{ALL_SESSION, Sidebar, Zellij, has_sidebar_pane};
 use headwork_adapters::host::{
@@ -42,7 +43,14 @@ fn one_session_opens_a_tab_named_after_its_group_and_title() {
     let labels = common::tempdir();
     let both = tabs(&[(0, 0, "a/x"), (5, 1, "b/x")]);
     let first = tabs(&[(0, 0, "a/x")]);
-    let recorder = Recorder::answering(&["headwork-all\n", &first, CLIENTS_ONE, "5\n", &both]);
+    let recorder = Recorder::answering(&[
+        "headwork-all\n",
+        &ready(),
+        &first,
+        CLIENTS_ONE,
+        "5\n",
+        &both,
+    ]);
     let found = one(&recorder, labels.path())
         .ensure_workspace_in(Some("b"), "x", Path::new("C:/Code"))
         .unwrap();
@@ -55,14 +63,14 @@ fn one_session_opens_a_tab_named_after_its_group_and_title() {
         recorder.calls()
     );
 
-    let again = Recorder::answering(&["headwork-all\n", &both]);
+    let again = Recorder::answering(&["headwork-all\n", &ready(), &both, &pane_in_tab(0)]);
     let found = one(&again, labels.path())
         .ensure_workspace_in(Some("a"), "x", Path::new("C:/Code"))
         .unwrap();
     assert_eq!(found, (WorkspaceId("headwork-all#0".to_owned()), false));
 
     let project = tabs(&[(2, 0, "proj")]);
-    let unprefixed = Recorder::answering(&["headwork-all\n", &project]);
+    let unprefixed = Recorder::answering(&["headwork-all\n", &ready(), &project, &pane_in_tab(2)]);
     let found = one(&unprefixed, labels.path())
         .ensure_workspace_in(Some("proj"), "proj", Path::new("C:/Code"))
         .unwrap();
@@ -73,7 +81,7 @@ fn one_session_opens_a_tab_named_after_its_group_and_title() {
 fn the_desk_tab_is_unprefixed_and_the_tab_of_an_ended_desk_is_reused() {
     let labels = common::tempdir();
     let listed = tabs(&[(0, 0, "a/x"), (4, 1, "desk")]);
-    let recorder = Recorder::answering(&["headwork-all\n", &listed]);
+    let recorder = Recorder::answering(&["headwork-all\n", &ready(), &listed, &pane_in_tab(4)]);
     let zellij = one(&recorder, labels.path());
     assert_eq!(zellij.control_session().as_deref(), Some(ALL_SESSION));
     let found = zellij

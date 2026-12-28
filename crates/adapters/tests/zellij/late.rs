@@ -9,7 +9,7 @@ use headwork_adapters::host::{HostError, Key, Pane, Target, TerminalHost, Worksp
 use crate::common;
 use crate::support::{
     CLIENTS_HEADER, CLIENTS_ONE, Recorder, TIMED_OUT, TestClock, host, json_pane, listing, live,
-    projects, surface, tabs, ws,
+    projects, ready, surface, tabs, ws,
 };
 
 const LATE_RUN: &str = "Action NewTiledPane did not complete within 1s, its outcome is unknown";
@@ -102,7 +102,7 @@ fn a_late_new_tab_uses_the_tab_that_came_up_and_makes_no_second() {
             let before = tabs(&[(0, 0, "other")]);
             let after = tabs(&[(0, 0, "other"), (4, 1, title)]);
             let mut answers = recorder.answers.borrow_mut();
-            answers.extend([Ok(BOTH.to_owned()), Ok(before.clone())]);
+            answers.extend([Ok(BOTH.to_owned()), Ok(ready()), Ok(before.clone())]);
             answers.push_back(Ok(clients.to_owned()));
             if hidden {
                 answers.push_back(Ok(CLIENTS_ONE.to_owned()));
@@ -132,7 +132,7 @@ fn a_late_new_tab_that_never_comes_up_opens_nothing_else() {
     for mode in 0..2 {
         let labels = common::tempdir();
         let other = tabs(&[(0, 0, "other")]);
-        let recorder = Recorder::answering(&[BOTH, &other, CLIENTS_ONE])
+        let recorder = Recorder::answering(&[BOTH, &ready(), &other, CLIENTS_ONE])
             .then_failing(LATE_TAB)
             .always_answering(&other);
         let hosts = tabbed_hosts(&recorder, labels.path());
@@ -150,7 +150,7 @@ fn late_clients_never_lead_to_a_session_of_its_own() {
     for mode in 0..2 {
         for waiting_for_hidden in [false, true] {
             let labels = common::tempdir();
-            let recorder = Recorder::answering(&[BOTH, &tabs(&[(0, 0, "other")])]);
+            let recorder = Recorder::answering(&[BOTH, &ready(), &tabs(&[(0, 0, "other")])]);
             let recorder = if waiting_for_hidden {
                 recorder.then_answering(CLIENTS_HEADER)
             } else {
@@ -243,11 +243,12 @@ fn keys_and_a_host_that_may_not_wait_ask_once() {
 #[test]
 fn a_hidden_client_listed_after_a_late_answer_is_used() {
     let labels = common::tempdir();
-    let recorder = Recorder::answering(&[BOTH, &tabs(&[(0, 0, "other")]), CLIENTS_HEADER])
-        .then_failing(LATE_CLIENTS)
-        .then_answering(CLIENTS_ONE)
-        .then_answering("4\n")
-        .then_answering(&tabs(&[(0, 0, "other"), (4, 1, "alpha")]));
+    let recorder =
+        Recorder::answering(&[BOTH, &ready(), &tabs(&[(0, 0, "other")]), CLIENTS_HEADER])
+            .then_failing(LATE_CLIENTS)
+            .then_answering(CLIENTS_ONE)
+            .then_answering("4\n")
+            .then_answering(&tabs(&[(0, 0, "other"), (4, 1, "alpha")]));
     let (id, created) = open_tab(&projects(&recorder, labels.path())).unwrap();
     assert_eq!((id.as_str(), created), ("proj#4", true), "the new tab");
 }

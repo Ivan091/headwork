@@ -191,11 +191,19 @@ fn recorded_workspace_titled(
         .map(|w| w.id.clone()))
 }
 
+/// Whether the host answered that `workspace` holds no terminal, so no pane opens in it and it is ensured again. A
+/// failed or late answer says nothing.
+fn holds_no_terminal(host: &dyn TerminalHost, workspace: &WorkspaceId) -> bool {
+    host.surfaces(workspace)
+        .is_ok_and(|surfaces| surfaces.is_empty())
+}
+
 /// The workspace a task's session opens in, and whether it was just created.
 ///
-/// A lead or a plain task gets its newest recorded workspace of its sessions when it is still open and titled with the shown
-/// or the full name, else the workspace [`workspace_title`] names, created in `main` when missing. A part gets its
-/// lead's recorded workspace, by id, else the one titled with the lead's shown or full name; it never creates one.
+/// A lead or a plain task gets its newest recorded workspace of its sessions when it is still open, titled with the shown
+/// or the full name and not listed without a terminal, else the workspace [`workspace_title`] names, created in `main`
+/// when missing. A part gets its lead's recorded workspace, by id, else the one titled with the lead's shown or full
+/// name; it never creates one.
 ///
 /// # Errors
 ///
@@ -211,25 +219,17 @@ pub(super) fn workspace_for(
         let full = task.name.to_string();
         if let Some(id) =
             recorded_workspace_titled(store, env, task, &[title.as_str(), full.as_str()])?
+                .filter(|id| !holds_no_terminal(env.host, id))
         {
             return Ok((id, false));
         }
         let ensured = env
             .host
-            .ensure_workspace_in(Some(task.project().as_str()), &title, main)?;
+            .ensure_workspace_in(Some(task.project().as_str()), &title, main);
         record_host_notes(store, env.host, env.actor, Some(task.id))?;
-        for session in env.host.take_reset_sessions() {
-            let forgot = store.forget_gone_places_in(&session)?;
-            store.append_event(
-                env.actor,
-                Some(task.id),
-                None,
-                "host-places-forgotten",
-                &serde_json::json!({ "host_session": session, "sessions": forgot }),
-            )?;
-        }
+        forget_reset_places(store, env.host, env.actor, Some(task.id))?;
         record_host_events(store, env.host, env.actor, Some(task.id))?;
-        return Ok(ensured);
+        return Ok(ensured?);
     };
     Ok((lead_workspace(store, env, parent)?, false))
 }
@@ -279,6 +279,31 @@ pub(super) fn record_host_notes(
             None,
             "host-session-reset",
             &serde_json::json!({ "note": note }),
+        )?;
+    }
+    Ok(())
+}
+
+/// Forgets the recorded places in the sessions the host made anew, where surface numbers start over. Called after every
+/// ensure, also a failed one, which may have ended a session before it failed.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub(super) fn forget_reset_places(
+    store: &Store,
+    host: &dyn TerminalHost,
+    actor: Actor,
+    task: Option<TaskId>,
+) -> Result<()> {
+    for session in host.take_reset_sessions() {
+        let forgot = store.forget_gone_places_in(&session)?;
+        store.append_event(
+            actor,
+            task,
+            None,
+            "host-places-forgotten",
+            &serde_json::json!({ "host_session": session, "sessions": forgot }),
         )?;
     }
     Ok(())

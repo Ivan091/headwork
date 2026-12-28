@@ -8,7 +8,7 @@ use headwork_adapters::host::{
 };
 
 use crate::common;
-use crate::support::{Recorder, host, live, projects, ready, tabs};
+use crate::support::{Recorder, host, live, pane_in_tab, projects, ready, tabs};
 
 const HIDDEN_ID: &str = "8d1cc1bf1b9b";
 
@@ -74,7 +74,7 @@ fn an_elevated_process_opens_no_fallback_session() {
 #[test]
 fn an_elevated_process_uses_a_session_it_can_reach() {
     let labels = common::tempdir();
-    let recorder = elevated(Recorder::answering(&[&live(&["hw"]).text()]));
+    let recorder = elevated(Recorder::answering(&[&live(&["hw"]).text(), &ready()]));
     let (workspace, created) = host(&recorder, labels.path())
         .ensure_workspace("hw", Path::new("."))
         .unwrap();
@@ -112,7 +112,9 @@ fn a_session_listed_by_its_id_is_not_made_twice() {
 fn a_listed_session_that_refuses_access_is_not_replaced() {
     let labels = common::tempdir();
     let listing = live(&["headwork-control"]).text();
-    let recorder = Recorder::answering(&[&listing]).then_failing(DENIED);
+    let recorder = Recorder::answering(&[&listing])
+        .then_failing(DENIED)
+        .then_failing(DENIED);
     let refused =
         projects(&recorder, labels.path()).ensure_control_tab("desk", "desk", Path::new("."));
     assert_unreachable(&refused, None);
@@ -533,7 +535,9 @@ fn a_hidden_one_session_is_never_made_twice() {
         for (listed, id) in [(HIDDEN_ID, Some(HIDDEN_ID)), (ALL_SESSION, None)] {
             let labels = common::tempdir();
             let recorder = cached_as(
-                Recorder::answering(&[&live(&[listed]).text()]).then_failing(DENIED),
+                Recorder::answering(&[&live(&[listed]).text()])
+                    .then_failing(DENIED)
+                    .then_failing(DENIED),
                 ALL_SESSION,
             );
             let refused = open(&host(&recorder, labels.path()).with_one_session());
@@ -557,7 +561,9 @@ fn an_elevated_process_opens_a_tab_of_the_one_session_it_can_reach() {
 
     let recorder = elevated(Recorder::answering(&[
         &live(&[ALL_SESSION]).text(),
+        &ready(),
         &tabs(&[(3, 0, "proj/sand")]),
+        &pane_in_tab(3),
     ]));
     let (workspace, created) = host(&recorder, labels.path())
         .with_one_session()

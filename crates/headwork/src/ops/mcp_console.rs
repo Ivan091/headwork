@@ -546,7 +546,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
             "Restart the whole control session (`headwork-control` in Zellij) for when it or its server is broken: ",
             "every desk and console comes back with its title and conversation, and ones in the old `headwork-desk` ",
             "and `headwork-console` sessions move into it. With `zellij_sessions = \"one\"` the shared session `headwork-all` ",
-            "is never ended: only the desk and console panes. Task sessions are not touched. The caller ends too, being one of them."
+            "is not restarted: only the desk and console panes. Task sessions are not touched. The caller ends too, being one of them."
         ),
         schema: || object(json!({}), &[]),
     },

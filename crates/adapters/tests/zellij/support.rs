@@ -271,6 +271,13 @@ pub(crate) fn tabs(listed: &[(u32, u32, &str)]) -> String {
     format!("[{}]", items.join(","))
 }
 
+pub(crate) fn pane_in_tab(tab: u32) -> String {
+    listing(&[tabbed(
+        &json_pane(tab, "bash", None, (0, 1, 50, 48), "Idle"),
+        tab,
+    )])
+}
+
 pub(crate) fn rule(columns: usize) -> String {
     "\u{2500}".repeat(columns)
 }

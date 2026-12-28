@@ -524,7 +524,8 @@ pub trait TerminalHost: fmt::Debug {
     /// Returns the host's failure.
     fn workspaces(&self) -> Result<Vec<Workspace>, HostError>;
 
-    /// The workspace with this title, created in `cwd` when missing. Returns the id and whether it was created.
+    /// The workspace with this title, created in `cwd` when missing. Returns the id and whether it was created. A host
+    /// may replace one that holds no terminal, which counts as created.
     ///
     /// # Errors
     ///
