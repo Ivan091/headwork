@@ -36,9 +36,25 @@ No cost ceiling: nothing stops or asks because of cost. The model ladder is enfo
 
 Rules that only log, and tick stages that only shadow, added from now on get a verdict date at most 14 days after they are added, then are enforced or deleted. Those that exist on 2026-12-18 are all due 2027-01-08.
 
+### Frozen paths
+
+| Area | Paths |
+|---|---|
+| Review | `crates/headwork/src/ops/review*.rs`, `crates/headwork/src/ops/flows.rs`, `crates/core/src/review/*`, `crates/store/src/review*.rs`, `flows/**`, `rules/reviewer.md` |
+| Planning | `crates/headwork/src/ops/analysis*.rs`, `crates/headwork/src/ops/epic.rs`, `crates/headwork/src/ops/epic/*`, `crates/headwork/src/ops/explore.rs`, `crates/headwork/src/ops/propos*.rs`, `crates/core/src/proposals.rs`, `crates/store/src/analyses.rs`, `crates/store/src/epics.rs`, `crates/store/src/grill.rs`, `crates/store/src/proposals.rs`, `rules/explorer.md`, `plugin/skills/todo/*` |
+| Surfaces | `crates/headwork/src/ops/console.rs`, `crates/headwork/src/ops/control.rs`, `crates/headwork/src/ops/entry.rs`, `crates/headwork/src/ops/desk_reload.rs`, `crates/headwork/src/ops/item_digest.rs`, `crates/headwork/src/ops/sidebar*`, `crates/headwork/src/ops/title.rs`, `rules/console.md`, `rules/desk.md` |
+| Release machinery | `crates/headwork/src/ops/release*.rs`, `crates/headwork/src/ops/mcp_release.rs`, `crates/headwork/src/ops/update.rs`, `crates/headwork/src/ops/update/*`, `crates/headwork/src/ops/install.rs`, `crates/headwork/src/ops/installs.rs`, `crates/headwork/src/ops/build_watch.rs`, `crates/core/src/release.rs`, `crates/core/src/update.rs`, `crates/store/src/release.rs`, `crates/adapters/src/release.rs`, `.github/workflows/release.yml`, `scripts/release-*` |
+
+The paths are git globs from the repository root (`*` does not cross `/`). Files shared with allowed work (the item
+store, the board and digest, `mcp.rs`, `mcp_console.rs`, `config.rs`, `tick.rs`, `hook.rs`) are left out on purpose.
+`scripts/freeze-check.sh`, a step of `scripts/check.sh`, fails a branch whose `feat` commits add more than 20 net lines
+to these paths, unless the pull request body has the line `Freeze: go by the user, <YYYY-MM-DD> (#<item>)`. The check
+reads the form of the line only, not the store.
+
 ## May I build X?
 
-1. Is X in a frozen area? Only if it is a fix or a deletion.
+1. Is X in a frozen area? Only if it is a fix or a deletion, or the user ordered it, on record in the line
+   `Freeze: go by the user, <YYYY-MM-DD> (#<item>)`.
 2. Does X have a number named before the build, and a count to read it? If not, name one or do not build.
 3. Check the number 30 days after the merge. If it did not move, delete X.
 4. Does X work for all four projects (me-sim, me-studio, headwork, me-sim-site)? Where they conflict, me-sim wins.

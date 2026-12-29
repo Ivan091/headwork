@@ -64,6 +64,8 @@
   `Number: none (fix)`, `none (deletion)` or `none (docs)`; `analysis_finish` refuses a plan without it (`docs/feature-test.md`).
 - Plan `migration` (true when the task adds a store migration) and `scene` (the me-sim scene id it works on) for
   each task that does; headwork holds a second such task of the project until the first closes.
+- A `headwork` feature in a frozen area (`docs/charter.md`): a proposal names the area; the brief carries
+  `Freeze: go by the user, <date> (#<item>)`.
 - Plan `review` for each task. Name `model` only when it differs from the flag table's (the default model; Opus for
   `explore` and review 3). Leave `close`, `merge` and `effort` out unless the item or the user says otherwise: the table fills them.
 - Send the draft plan file with `SendUserFile`, then research until you have an opinion and answer your own questions, then put every open choice
@@ -72,19 +74,17 @@
   `SendUserFile` the file, a `PushNotification`, `ask_question` in `AskUserQuestion` headed `Proposals` with the options
   `Accept all and implement (Recommended)`, `Park` and `Drop`. The reply is an option, `3b`, `up to 4` or words; headwork reads it and the next
   round carries the open ones. Unread words: revise the proposals, run the next round. Never ask what you can look up. Ask the whole plan's design choices here (looks, colours, sound); the build asks only what needs a result.
-  `Accept all and implement` means call `analysis_finish` now, in the same turn, whatever the verdict (no `Go` ask; on a `reject` too, never leave it for later); nothing open means finish; `Park` (not now) or `Drop` (do not do it)
+  `Accept all and implement` means call `analysis_finish` in the same turn, whatever the verdict (no `Go` ask, a `reject` too); nothing open means finish; `Park` or `Drop`
   is recorded as the pick: call `analysis_finish`, headwork parks or cancels the item; any pushback keeps analysing. Put the accepted decisions into the
   `analysis_brief` or the children's briefs (headwork appends `## Decisions` to a plain item's brief).
 - Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later, and a `title` of 3 to 6 words
-  naming the topic when the item's own title is long or vague: the task spawned for it carries those words): it starts the item (its
+  when the item's own is long or vague: its task carries it): it starts the item (its
   task, or an epic's runner once you close). Pass `park` only when the user explicitly said to park the item (in the item
   text, a note, the `analyze` note, or what they typed in your pane), quoting their words; the item then goes back to the
   backlog. A `reject` verdict waits for the user as a `decision`, unless the user accepted all proposals: then the item is done and
   its dependents start. Accepted proposals that act on other items (a re-scope, a correction note, a dropped sibling) go in
-  `follow_ups` (`{item, note}`, other open items): headwork stores each as a decision output on that item; never leave them only
-  in the report text. Drop is the user's (`backlog cancel`); never cancel it.
-- Commit and push the plan file only when it lies under a notes root; a plan file in headwork's home (`<home>/ideas/`) is stored
-  on the ticket and never committed. Send the finished file again with `SendUserFile`, `report` one line
+  `follow_ups` (`{item, note}`, other open items), stored as a decision on each; never only in the report. Drop is the user's (`backlog cancel`); never cancel it.
+- Commit and push the plan file only under a notes root; one in headwork's home (`<home>/ideas/`) is never committed. Send the finished file again with `SendUserFile`, `report` one line
   "finished: analysis <path>, <verdict>, <pick>", then call `done` (refused before `analysis_finish`, rule
   `analysis-unfinished`). No `Backlog` ask, no `Close` ask.
 

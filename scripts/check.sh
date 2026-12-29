@@ -214,11 +214,9 @@ fi
 step "store migration names"
 bash scripts/migration-numbers.sh
 
-step "migration notes"
-cargo run -q --locked -p headwork -- migrate check .
+body_file=
 if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" && -f "${GITHUB_EVENT_PATH:-}" ]]; then
   body_file=$(mktemp)
-  changed_file=$(mktemp)
   number=$(node scripts/pr-body.js --number)
   live=false
   if [[ -n "${GH_TOKEN:-}" && -n "$number" ]]; then
@@ -229,36 +227,38 @@ if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" && -f "${GITHUB_EVENT_PATH:-}" 
   if [[ "$live" == false ]]; then
     node scripts/pr-body.js > "$body_file"
   fi
+fi
+
+step "migration notes"
+cargo run -q --locked -p headwork -- migrate check .
+if [[ -n "$body_file" ]]; then
+  changed_file=$(mktemp)
   git diff --name-only "origin/${GITHUB_BASE_REF:-master}...HEAD" > "$changed_file"
   bash scripts/migration-line.sh "$body_file" "$changed_file"
-  rm -f "$body_file" "$changed_file"
+  rm -f "$changed_file"
 else
   printf 'not a pull request run: the Migration: line of the body is checked in the pull request gate\n'
 fi
 
 step "rollback check"
-rollback_base=$(git rev-parse --verify -q origin/master || git rev-parse --verify -q master || true)
-if [[ -z "$rollback_base" ]]; then
+master_base=$(git rev-parse --verify -q origin/master || git rev-parse --verify -q master || true)
+if [[ -z "$master_base" ]]; then
   printf 'no master ref to compare against\n'
   exit 1
 fi
-if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" && -f "${GITHUB_EVENT_PATH:-}" ]]; then
-  rollback_body=$(mktemp)
-  number=$(node scripts/pr-body.js --number)
-  live=false
-  if [[ -n "${GH_TOKEN:-}" && -n "$number" ]]; then
-    if gh pr view "$number" --repo "${GITHUB_REPOSITORY:-}" --json body -q .body > "$rollback_body"; then
-      live=true
-    fi
-  fi
-  if [[ "$live" == false ]]; then
-    node scripts/pr-body.js > "$rollback_body"
-  fi
-  rollback_base="origin/${GITHUB_BASE_REF:-master}"
-  bash scripts/rollback-check.sh "$rollback_base" "$rollback_body"
-  rm -f "$rollback_body"
+if [[ -n "$body_file" ]]; then
+  master_base="origin/${GITHUB_BASE_REF:-master}"
+fi
+bash scripts/rollback-check.sh "$master_base" "$body_file"
+
+step "freeze check"
+if [[ -z "$body_file" && -n "${CI:-}" ]]; then
+  printf 'not a pull request run: frozen paths are checked in the pull request gate\n'
 else
-  bash scripts/rollback-check.sh "$rollback_base"
+  bash scripts/freeze-check.sh "$master_base" "$body_file"
+fi
+if [[ -n "$body_file" ]]; then
+  rm -f "$body_file"
 fi
 
 step "generated reference"
