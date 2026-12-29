@@ -81,7 +81,7 @@ pub fn settle(
     kept: &KeptWorktree,
     mode: Mode,
 ) -> Result<KeptEnd> {
-    if let Some(reason) = in_use(store, kept)? {
+    if let Some(reason) = in_use(store, worktrees, kept)? {
         return Ok(KeptEnd::Skipped { reason });
     }
     let folder = Path::new(&kept.path);
@@ -98,7 +98,7 @@ pub fn settle(
             },
         },
         (go @ (KeptPlan::Remove | KeptPlan::SaveAndRemove), Mode::Remove) => {
-            if let Some(reason) = in_use(store, kept)? {
+            if let Some(reason) = in_use(store, worktrees, kept)? {
                 return Ok(KeptEnd::Skipped { reason });
             }
             leave_folder(env, folder);
@@ -192,9 +192,9 @@ fn record(store: &mut Store, env: &Env<'_>, kept: &KeptWorktree, end: &KeptEnd) 
     Ok(())
 }
 
-/// Why the folder is not to be touched: its task is not closed or has a running session, the user said to keep it, or a
-/// task that is not closed records the same folder or one inside it.
-fn in_use(store: &Store, kept: &KeptWorktree) -> Result<Option<String>> {
+/// Why the folder is not to be touched: its task is not closed or has a running session, the user said to keep it
+/// and it still exists, or a task that is not closed records the same folder or one inside it.
+fn in_use(store: &Store, worktrees: &Worktrees, kept: &KeptWorktree) -> Result<Option<String>> {
     let task = store.task(kept.task)?;
     let session_live = store.session_of(task.id)?.is_some_and(|session| {
         matches!(session.state, SessionState::Live | SessionState::Starting)
@@ -213,7 +213,8 @@ fn in_use(store: &Store, kept: &KeptWorktree) -> Result<Option<String>> {
             break;
         }
     }
-    let told_to_keep = !kept.helper && was_told_to_keep(store, kept.task)?;
+    let told_to_keep =
+        !kept.helper && was_told_to_keep(store, kept.task)? && !worktrees.is_kept_gone(folder);
     Ok(untouchable(
         task.state,
         session_live,

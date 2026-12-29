@@ -2863,6 +2863,10 @@ fn answering_keep_to_an_older_ask_keeps_the_worktree_and_closes() {
     let detail = kept_finding(&w).unwrap();
     assert!(detail.contains("answered Keep"), "says why: {detail}");
     assert_eq!(told(&w, "could not remove the worktree"), 0, "not told");
+    std::fs::remove_dir_all(&dir).unwrap();
+    run_tick(&mut w);
+    assert!(kept_finding(&w).is_none(), "cleared once it is gone");
+    assert_eq!(worktree_state(&w, &task), "removed", "recorded");
 }
 
 fn notified(w: &World, needle: &str) -> bool {
