@@ -213,6 +213,15 @@ fn file_name(task: Option<&Task>, session: &str, round: u32) -> String {
     format!("{stem}-r{round}.md")
 }
 
+fn file_path(env: &Env<'_>, task: Option<&Task>, session: &str, round: u32) -> String {
+    env.home
+        .root()
+        .join(PROPOSALS_DIR)
+        .join(file_name(task, session, round))
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 /// Stores a new round for the calling session and writes its Markdown file.
 ///
 /// Refused while the newest round is unanswered. The new proposals are numbered after the
@@ -230,11 +239,14 @@ pub fn submit(
 ) -> Result<Submitted> {
     let owner = owner(store, task, session)?;
     let flow = Flow::load(store, owner)?;
-    if let Some(waiting) = flow.unanswered() {
+    if let Some((round, question)) = waiting_ask(&flow, task, session) {
+        let previous = flow.previous_reading();
         return Err(anyhow!(
-            "round {} is still unanswered: send it with SendUserFile and ask the `{PROPOSALS_HEADER}` question first; the next \
-             round starts from the user's reply",
-            waiting.round.number()
+            "round {number} is still unanswered; the next round starts from the user's reply. Print the report below in the session \
+             as it is, send `{path}` with SendUserFile, push, then ask this `{PROPOSALS_HEADER}` question:\n{question}\n\n{report}",
+            number = round.number(),
+            path = file_path(env, task, session, round.number()),
+            report = render_report(round, previous.as_ref()),
         ));
     }
     let previous = flow.previous_reading();
@@ -257,19 +269,20 @@ pub fn submit(
     let round = Round::next(number, carried, flow.highest_used(), drafts)?;
     let dir = env.home.root().join(PROPOSALS_DIR);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let file = dir.join(file_name(task, session, number));
-    std::fs::write(&file, render_markdown(&round, previous.as_ref()))
-        .with_context(|| format!("writing {}", file.display()))?;
-    store.record_proposals_round(owner, session, &round)?;
+    let path = file_path(env, task, session, number);
+    std::fs::write(&path, render_markdown(&round, previous.as_ref()))
+        .with_context(|| format!("writing {path}"))?;
+    let question = render_question(&round, previous.as_ref(), &file_name(task, session, number));
+    store.record_proposals_round(owner, session, (&round, &question))?;
     if let Some(task) = task {
         rebuild_output(store, env, task)?;
     }
     Ok(Submitted {
         round: number,
-        path: file.to_string_lossy().replace('\\', "/"),
+        path,
         header: PROPOSALS_HEADER,
         report: render_report(&round, previous.as_ref()),
-        ask_question: render_question(&round, previous.as_ref(), &file_name(task, session, number)),
+        ask_question: question,
         ask_options: ask_options(),
         open: round.proposals().len(),
         next: format!(
@@ -425,12 +438,15 @@ fn waiting_ask<'a>(
     task: Option<&Task>,
     session: &str,
 ) -> Option<(&'a Round, String)> {
-    let round = &flow.unanswered()?.round;
-    let question = render_question(
-        round,
-        flow.previous_reading().as_ref(),
-        &file_name(task, session, round.number()),
-    );
+    let stored = flow.unanswered()?;
+    let round = &stored.round;
+    let question = stored.question.clone().unwrap_or_else(|| {
+        render_question(
+            round,
+            flow.previous_reading().as_ref(),
+            &file_name(task, session, round.number()),
+        )
+    });
     Some((round, question))
 }
 

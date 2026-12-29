@@ -475,7 +475,7 @@ round of numbered proposals. The pure part is `core::proposals` (`docs/decisions
   report is not checked: text printed in the same message as the ask is not in the transcript when the hook runs
   (`docs/decisions/2026-12-29-proposals-one-report.md`). Rounds stored before it may hold answers that each decided only the
   proposals one question showed; `read_pieces` still reads them.
-- **Events.** No store migration. `proposals-round` `{task, item?, round, proposals}` and `proposals-decided` `{task, item?,
+- **Events.** No store migration. `proposals-round` `{task, item?, round, proposals, question}` and `proposals-decided` `{task, item?,
   round, reply, decisions, go, pick, unread}` (`item` is set when the task is linked to one). A reading is stored with its
   reply and read back by reading the reply against the stored round again, so `core::proposals::read_reply` is the only
   reader. A task's rounds are the events after the newest move of kind `analyze` that linked it (as `Store::grill_replies`),

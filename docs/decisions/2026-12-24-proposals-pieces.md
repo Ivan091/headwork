@@ -1,5 +1,7 @@
 # A long proposals round is asked in pieces
 
+Superseded by `2026-12-29-proposals-one-report.md`.
+
 - **The limit counts per string.** Claude Code refuses "a question, label or description (about 2,000 characters at most)", so
   each question has its own limit and one call may carry several long questions. The evidence is that message: no numeric
   constant was found in the binary and no live call was measured. `ASK_TEXT_LIMIT` is 1800 UTF-16 units, the safer count.

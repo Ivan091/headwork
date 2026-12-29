@@ -132,8 +132,8 @@ pub fn check_ask(questions: &[Question<'_>], facts: AskFacts) -> Decision {
 pub fn proposals_unstored() -> Decision {
     Decision::deny(
         RuleId::ProposalsUnstored,
-        "no proposals round waits for this ask: call the `proposals` tool first, send its file with SendUserFile, then ask the \
-         `Proposals` question with the question and options it returned",
+        "no proposals round waits for this ask: call the `proposals` tool first, print its `report`, send its file with \
+         SendUserFile, then ask the `Proposals` question with the question and options it returned",
     )
 }
 
@@ -154,8 +154,8 @@ pub fn proposals_question(question: &str) -> Decision {
     Decision::deny(
         RuleId::ProposalsUnstored,
         format!(
-            "a `Proposals` ask holds exactly one question, the waiting round's: print the round's `report` in the session, send \
-             its file with SendUserFile, then ask this unchanged:\n{question}"
+            "a `Proposals` ask holds exactly one question, the waiting round's: print the round's `report` in the session (without it, \
+             call `proposals` again: the refusal returns it), send its file with SendUserFile, then ask this unchanged:\n{question}"
         ),
     )
 }

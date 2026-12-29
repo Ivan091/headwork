@@ -628,7 +628,7 @@ mod proposals_events {
         let owner = ProposalsOwner::Session("desk-1");
         assert_eq!(store.proposals_rounds(owner).unwrap(), vec![]);
         store
-            .record_proposals_round(owner, "desk-1", &round(1))
+            .record_proposals_round(owner, "desk-1", (&round(1), "Q?"))
             .unwrap();
         let rounds = store.proposals_rounds(owner).unwrap();
         assert_eq!(rounds.len(), 1);

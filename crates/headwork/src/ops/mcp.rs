@@ -648,7 +648,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "proposals",
         description: concat!(
-            "1-10 numbered proposals for the user. Print `report` as is, SendUserFile `path`, then ask ",
+            "1-10 numbered proposals for the user. Print `report` as is, SendUserFile `path`, push, ask ",
             "`ask_question` headed `Proposals` with `ask_options`. ",
             "Each: 3+ alternatives A, B, C with trade-offs (`B: x - cost`); yes/no: none; round 1: approach variants. ",
             "Open carry over. Refused while unanswered.",

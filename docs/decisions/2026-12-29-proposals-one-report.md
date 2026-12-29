@@ -7,9 +7,10 @@ characters. The agent now prints the whole round as one report in the session, t
 
 - **No question limit matters.** The question holds the round's number, open count, read-as line, reply hint and file name,
   so no round is split and no proposal is refused for its length. A round may hold one proposal.
-- **The hook matches the question's text** against the one rebuilt from the stored round, spacing ignored, and records an
+- **The hook matches the question's text** against the one stored with the round (rebuilt for an older round), spacing ignored, and records an
   answer only for it. An answer to a piece asked before the update is not recorded, so `Accept all and implement` on a
-  piece can never accept the whole round. The refusal quotes the right question, so an older session recovers by itself.
+  piece can never accept the whole round. The refusal quotes the right question, and a `proposals` call on a waiting round
+  returns its report again, so an older or resumed session recovers by itself.
 - **Words headwork cannot read decide nothing**: they reach the agent, which answers or changes the proposals, prints the
   updated report and asks again.
 - **No rule checks that the report was printed**: text printed in the same message as the ask is not in the transcript yet

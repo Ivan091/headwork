@@ -4048,8 +4048,11 @@ fn the_proposals_tool_stores_a_round_and_refuses_a_second_before_the_reply() {
     );
     let (is_error, text) = w.worker(&analyzer, "proposals", &five_proposals());
     assert!(
-        is_error && text.contains("round 1 is still unanswered"),
-        "{text}"
+        is_error
+            && text.contains("round 1 is still unanswered")
+            && text.contains(round["report"].as_str().unwrap())
+            && text.contains(round["ask_question"].as_str().unwrap()),
+        "the refusal gives the waiting round back: {text}"
     );
     let (is_error, text) = w.worker(
         &analyzer,
