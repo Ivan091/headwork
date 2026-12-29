@@ -161,6 +161,7 @@ says 'Review: +30 net lines'
 says '+30 frozen/review.rs'
 
 git reset -q --hard HEAD~1
+mkdir -p docs
 table Review '`frozen/review*.rs`' > docs/charter.md
 grow 50 open/tool.rs
 commit 'feat: the first table and a feature outside it'
