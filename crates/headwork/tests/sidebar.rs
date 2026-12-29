@@ -65,6 +65,16 @@ fn installing_twice_downloads_once_and_writes_the_layout() {
         assert!(layout.contains(wanted), "{wanted}");
     }
     assert_eq!(layout.matches("density \"comfortable\"").count(), 3);
+    let blocks: Vec<&str> = layout
+        .split(&format!("location=\"file:{plugin}\""))
+        .skip(1)
+        .map(|rest| rest.split('}').next().unwrap())
+        .collect();
+    assert_eq!(blocks.len(), 3);
+    for block in blocks {
+        assert!(block.contains("header \"false\""), "{block}");
+        assert!(block.contains("glyphs \"nerd\""), "{block}");
+    }
     assert_eq!(layout.matches("pane size=\"23%\" {").count(), 3);
     assert!(!layout.contains("pane size=\"23%\" borderless"));
     assert!(!layout.contains("tab-bar") && !layout.contains("//\n") && !layout.contains("// "));
