@@ -18,16 +18,18 @@ use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::actions::{Action, WriteAction};
 use headwork::ops::hook::{
-    EVENT_UNSENT, GitProbe, HookEnv, HookEvent, HookReply, UNSENT_REASON, run_hook_within,
+    EVENT_UNSENT, GitProbe, HookEnv, HookEvent, HookReply, SINGLE_START, UNSENT_REASON,
+    run_hook_within,
 };
 use headwork::ops::identity::Identity;
 use headwork::ops::mcp::Server;
 use headwork::ops::rules::{
-    ASK_BEFORE_CLOSE_HEADING, CLOSE_WHEN_CLEAN_HEADING, CLOSING_HEADING, CONTEXT_LIMIT,
-    EXPLORER_PART_HEADING, EXPLORER_RULES, LOOP_HEADING, MERGE_WHEN_CLEAN_HEADING,
-    PLAIN_LEAD_HEADING, RuleFiles, WORKER_RULES, platform_words,
+    ANALYZER_HEADING, ASK_BEFORE_CLOSE_HEADING, CLOSE_WHEN_CLEAN_HEADING, CLOSING_HEADING,
+    CONTEXT_LIMIT, EPIC_EXPLORER_HEADING, EXPLORER_PART_HEADING, EXPLORER_REPORT_HEADING,
+    EXPLORER_RULES, LEAD_HEADING, LOOP_HEADING, MERGE_WHEN_CLEAN_HEADING, PARTS_HEADING,
+    PLAIN_LEAD_HEADING, RuleFiles, WORKER_RULES, chars, part_line, platform_words, rendered_path,
 };
-use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
+use headwork::ops::spawn::{Explored, SpawnRequest, spawn_shaped};
 use headwork::ops::standing::ReleaseVia;
 use headwork::ops::waiting::FakeSlots;
 use headwork_adapters::git::{
@@ -35,16 +37,19 @@ use headwork_adapters::git::{
 };
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::{SidebarStatus, SidebarTask};
-use headwork_core::backlog::LoopSpec;
+use headwork_core::backlog::{
+    BacklogActor, BacklogDraft, BacklogStatus, ItemKind, LoopSpec, MoveVia, Target,
+};
 use headwork_core::digest::DecidedBy;
 use headwork_core::review::{Level, ReviewTrigger};
 use headwork_core::usage::{Tokens, UsageLine};
 use headwork_core::{
     Actor, CloseMode, Config, MergeMode, Model, PermissionMode, Platform, ProjectName, Resolution,
-    ReviewState, Role, SILENT_KIND, SessionState, Slug, TaskRequest, TaskState, Trigger,
+    ReviewState, Role, SILENT_KIND, SessionState, Slug, TaskRequest, TaskShape, TaskState, Trigger,
 };
 use headwork_store::{
-    EventFilter, EventRecord, FileMark, NewSession, Store, Task, UsageBatch, UsageTag,
+    BacklogMove, EventFilter, EventRecord, FileMark, ItemShape, NewSession, Store, Task, TaskId,
+    UsageBatch, UsageTag,
 };
 use serde_json::{Value, json};
 
@@ -99,6 +104,7 @@ struct World {
     slots: FakeSlots,
     /// Whether the last hook had allowed its call before the side effects.
     allowed: std::sync::atomic::AtomicBool,
+    exe: &'static str,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
     dir: common::TestDir,
 }
@@ -132,6 +138,44 @@ fn world_flagged(
     kind: &str,
     close: CloseMode,
     review: Option<Level>,
+) -> World {
+    world_spawned(hooks, project, keep, kind, close, review, None)
+}
+
+/// A world whose task is the exploration of a new backlog item of `shape`: an analyzer of an item, an explorer of an epic.
+fn world_explored(hooks: &str, shape: ItemKind) -> World {
+    world_spawned(
+        hooks,
+        "",
+        false,
+        "explore",
+        CloseMode::default_for("explore"),
+        None,
+        Some(shape),
+    )
+}
+
+fn link_explored(store: &mut Store, task: TaskId, item: Option<Explored>) {
+    let (item, via) = match item {
+        Some(Explored::Analysis(item)) => (item, MoveVia::Analyze),
+        Some(Explored::Epic(item)) => (item, MoveVia::Spawn),
+        None => return,
+    };
+    let link = BacklogMove {
+        link: Some(task),
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true).with_via(via)
+    };
+    store.move_backlog_item(item, &link).unwrap();
+}
+
+fn world_spawned(
+    hooks: &str,
+    project: &str,
+    keep: bool,
+    kind: &str,
+    close: CloseMode,
+    review: Option<Level>,
+    explored: Option<ItemKind>,
 ) -> World {
     let dir = common::tempdir();
     let dir_text = dir.path().display().to_string().replace('\\', "/");
@@ -168,6 +212,13 @@ fn world_flagged(
     };
     std::fs::write(&brief, brief_text).unwrap();
     let host = FakeHost::new();
+    let item = explored.map(|shape| {
+        let item = new_item(&mut store, shape);
+        match shape {
+            ItemKind::Epic => Explored::Epic(item),
+            ItemKind::Item => Explored::Analysis(item),
+        }
+    });
     let request = SpawnRequest {
         holds: headwork_core::backlog::TaskHolds::default(),
         request: TaskRequest {
@@ -188,7 +239,7 @@ fn world_flagged(
         brief: &brief,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        epic: None,
+        epic: item,
     };
     let env = Env {
         home: &home,
@@ -198,13 +249,15 @@ fn world_flagged(
         actor: Actor::User,
     };
     let shape = if text.contains("[leads]") {
-        headwork_core::TaskShape::Lead
+        TaskShape::Lead
     } else {
-        headwork_core::TaskShape::Plain
+        TaskShape::Plain
     };
     let (task, _) = spawn_shaped(&mut store, &env, &request, shape).unwrap();
     let session = store.session_of(task.id).unwrap().unwrap().id;
+    link_explored(&mut store, task.id, item);
     World {
+        exe: EXE,
         dir,
         home,
         config,
@@ -232,7 +285,7 @@ impl World {
             host: &self.host,
             git: &self.git,
             prs: &self.prs,
-            exe: Path::new(EXE),
+            exe: Path::new(self.exe),
             temp: &temp,
             slots: &self.slots,
         };
@@ -1849,120 +1902,460 @@ fn unknown_sessions_are_left_alone() {
     assert!(w.denies().is_empty(), "nothing logged");
 }
 
-const SIZE_MARGIN_PERCENT: usize = 3;
+/// The longest a start string of a built-in role may be, 3% under Claude Code's limit per string.
+const STRING_BUDGET: usize = CONTEXT_LIMIT * 97 / 100;
 
-/// The rules of a loop's size case hold the loop section and not the lead's scope, so the size measured is no pointer's.
-fn assert_loop_rules(label: &str, text: &str) {
-    if !label.ends_with(" loop") {
-        return;
-    }
-    assert!(text.contains("## Improvement loop"), "{label}: {text}");
-    assert!(
-        !text.contains("You are the lead of this task"),
-        "{label}: {text}"
-    );
+/// Lets the size cases store tasks in the main checkout, which gives them a folder without a spawn.
+const MAIN_KINDS: &str = "main_only = [\"task\", \"explore\"]";
+
+const LIVE_EXE: &str = "C:/Users/User/AppData/Local/Programs/headwork/bin/headwork.exe";
+
+/// The loops and leads roles store their task through the store, since no spawn takes a loop.
+fn extra_task(w: &mut World, slug: &str, kind: &str, shape: TaskShape<TaskId>, looping: bool) {
+    let goal = "a goal of the length a user writes on a ticket ".repeat(4);
+    let new = headwork_store::NewTask {
+        loop_spec: looping
+            .then(|| LoopSpec::new(&goal, None, Some("bash scripts/count.sh".to_owned())).unwrap()),
+        request: TaskRequest {
+            project: ProjectName::new("demo").unwrap(),
+            slug: Slug::new(slug).unwrap(),
+            kind: kind.to_owned(),
+            model: Some(Model::Haiku),
+            effort: None,
+            in_main: true,
+            keep: looping,
+            close: CloseMode::default_for(kind),
+            review: None,
+            decision: None,
+            merge: MergeMode::Auto,
+        },
+        brief_path: w.dir.path().join("brief.md").display().to_string(),
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        shape,
+        holds: headwork_core::backlog::TaskHolds::default(),
+    };
+    let task = w.store.create_task(&w.config, &new, Actor::Worker).unwrap();
+    record_role(w, &format!("session-{slug}"), Some(task.id), Role::Worker);
+    w.task = task;
 }
 
-const EXPLORE_HOOKS: &str = "brief_writable = [\"@DIR@\", \"C:/\", \"/\", \"\\\\\"]";
+fn record_role(w: &mut World, id: &str, task: Option<TaskId>, role: Role) {
+    w.store
+        .record_session(
+            &NewSession {
+                id: id.to_owned(),
+                task_id: task,
+                role,
+                rc_name: id.to_owned(),
+                host: "zellij".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    id.clone_into(&mut w.session);
+}
+
+/// The strings the three start hooks of the world's session return, the empty ones left out.
+fn start_strings(w: &mut World, source: &str) -> Vec<String> {
+    let input = json!({ "session_id": w.session, "source": source });
+    [
+        HookEvent::SessionStart,
+        HookEvent::SessionRules,
+        HookEvent::SessionContext,
+    ]
+    .into_iter()
+    .filter_map(|event| {
+        let reply = w.hook(event, &input);
+        reply.stdout.is_some().then(|| context(&reply))
+    })
+    .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SizeRole {
+    Worker,
+    WorkerMergeAuto,
+    Lead,
+    WorkerLoop,
+    LeadLoop,
+    LeadMergeAuto,
+    Review,
+    Explore,
+    Analyzer,
+    EpicExplorer,
+    ExploreMergeAuto,
+    PartOfLead,
+    PartOfExploration,
+    Desk,
+    Console,
+}
+
+fn size_world(role: SizeRole) -> (World, &'static str) {
+    let explore_leads = format!("{EXPLORE_HOOKS}\n{LEADS}");
+    let part = TaskShape::Part { parent: TaskId(0) };
+    let (mut w, marker) = match role {
+        SizeRole::Worker | SizeRole::WorkerMergeAuto => {
+            (world_of("", MAIN_KINDS, false, "task"), "worker session")
+        }
+        SizeRole::Lead | SizeRole::LeadMergeAuto => (
+            world_of(LEADS, MAIN_KINDS, false, "task"),
+            "## You are the lead of this task",
+        ),
+        SizeRole::Review => (
+            world_of("", "", false, "review"),
+            "## You are a reviewer lead",
+        ),
+        SizeRole::Explore | SizeRole::ExploreMergeAuto => (
+            world_of(&explore_leads, MAIN_KINDS, false, "explore"),
+            EXPLORER_REPORT_HEADING,
+        ),
+        SizeRole::Analyzer => (
+            world_explored(&explore_leads, ItemKind::Item),
+            ANALYZER_HEADING,
+        ),
+        SizeRole::EpicExplorer => (
+            world_explored(&explore_leads, ItemKind::Epic),
+            EPIC_EXPLORER_HEADING,
+        ),
+        SizeRole::WorkerLoop => {
+            let mut w = world_of("", MAIN_KINDS, false, "task");
+            extra_task(&mut w, "loop-worker", "task", TaskShape::Plain, true);
+            (w, "## Improvement loop")
+        }
+        SizeRole::LeadLoop => {
+            let mut w = world_of(LEADS, MAIN_KINDS, false, "task");
+            extra_task(&mut w, "loop-lead", "task", TaskShape::Lead, true);
+            (w, "## Improvement loop")
+        }
+        SizeRole::PartOfLead | SizeRole::PartOfExploration => {
+            let explores = role == SizeRole::PartOfExploration;
+            let (hooks, kind) = if explores {
+                (explore_leads.as_str(), "explore")
+            } else {
+                (LEADS, "task")
+            };
+            let mut w = world_of(hooks, MAIN_KINDS, false, kind);
+            let shape = if matches!(part, TaskShape::Part { .. }) {
+                TaskShape::Part { parent: w.task.id }
+            } else {
+                part
+            };
+            extra_task(&mut w, "sand-probe", kind, shape, false);
+            let marker = if explores {
+                EXPLORER_PART_HEADING
+            } else {
+                "## You are a part of a lead"
+            };
+            (w, marker)
+        }
+        SizeRole::Desk | SizeRole::Console => {
+            let mut w = world_of("", MAIN_KINDS, false, "task");
+            let (session, marker) = if role == SizeRole::Desk {
+                (Role::Desk, "rules for the desk")
+            } else {
+                (Role::Console, "rules for the console")
+            };
+            record_role(&mut w, "rootless", None, session);
+            return (w, marker);
+        }
+    };
+    if matches!(
+        role,
+        SizeRole::WorkerMergeAuto | SizeRole::LeadMergeAuto | SizeRole::ExploreMergeAuto
+    ) {
+        let kind = w.task.kind.clone();
+        let shape = w.task.shape;
+        extra_task(&mut w, "sand-auto", &kind, shape, false);
+    }
+    if !matches!(role, SizeRole::Analyzer | SizeRole::EpicExplorer) {
+        let task = w.task.id;
+        link_item_to(&mut w, task);
+    }
+    (w, marker)
+}
 
 #[test]
 fn every_role_text_stays_three_percent_under_the_hook_limit() {
-    let mut sizes: Vec<(String, usize)> = Vec::new();
-    let live_dir =
-        Path::new("S:/Code/headwork/headwork-e602-617-every-explore-session-with-a-long-slug");
-    let live_exe = Path::new("C:/Users/User/AppData/Local/Programs/headwork/bin/headwork.exe");
-    for (label, hooks, kind, part, analyzer, epic, auto) in [
-        ("worker", "", "task", false, false, false, false),
-        ("worker merge auto", "", "task", false, false, false, true),
-        ("lead", LEADS, "task", false, false, false, false),
-        ("worker loop", "", "task", false, false, false, true),
-        ("lead loop", LEADS, "task", false, false, false, true),
-        ("lead merge auto", LEADS, "task", false, false, false, true),
-        ("review", "", "review", false, false, false, false),
-        (
-            "explore",
-            EXPLORE_HOOKS,
-            "explore",
-            false,
-            false,
-            false,
-            false,
-        ),
-        (
-            "explore analyzer",
-            EXPLORE_HOOKS,
-            "explore",
-            false,
-            true,
-            false,
-            false,
-        ),
-        (
-            "explore epic",
-            EXPLORE_HOOKS,
-            "explore",
-            false,
-            false,
-            true,
-            false,
-        ),
-        (
-            "explore merge auto",
-            EXPLORE_HOOKS,
-            "explore",
-            false,
-            false,
-            false,
-            true,
-        ),
-        ("part of a lead", LEADS, "task", true, false, false, false),
+    let mut report = Vec::new();
+    let mut over = Vec::new();
+    for role in [
+        SizeRole::Worker,
+        SizeRole::WorkerMergeAuto,
+        SizeRole::Lead,
+        SizeRole::WorkerLoop,
+        SizeRole::LeadLoop,
+        SizeRole::LeadMergeAuto,
+        SizeRole::Review,
+        SizeRole::Explore,
+        SizeRole::Analyzer,
+        SizeRole::EpicExplorer,
+        SizeRole::ExploreMergeAuto,
+        SizeRole::PartOfLead,
+        SizeRole::PartOfExploration,
+        SizeRole::Desk,
+        SizeRole::Console,
     ] {
-        let mut w = world_of(hooks, "", false, kind);
-        let files = RuleFiles::load(&w.home, &w.config).unwrap();
-        let mut task = if part {
-            part_session(&mut w, "part-sizes")
-        } else {
-            w.task.clone()
-        };
-        if auto {
-            task.merge = MergeMode::Auto;
+        let (mut w, marker) = size_world(role);
+        w.exe = LIVE_EXE;
+        let strings = start_strings(&mut w, "startup");
+        let all = strings.join("\n");
+        assert!(all.contains(marker), "{role:?} lacks {marker:?}: {all}");
+        if role == SizeRole::LeadLoop {
+            assert!(
+                !all.contains(LEAD_HEADING) && !all.contains(PARTS_HEADING),
+                "a loop holds no lead scope: {all}"
+            );
         }
-        if label.ends_with(" loop") {
-            task.keep = true;
-            let goal = "a goal of the length a user writes on a ticket ".repeat(4);
-            let metric = Some("bash scripts/count.sh".to_owned());
-            task.loop_spec = Some(LoopSpec::new(&goal, None, metric).unwrap());
+        assert!(
+            !all.contains("longer than hooks may inject"),
+            "{role:?} needs the file fallback: {all}"
+        );
+        if !matches!(role, SizeRole::Desk | SizeRole::Console) {
+            assert!(all.contains("backlog item #"), "{role:?} item line: {all}");
+            assert!(all.contains("`select:"), "{role:?} tool hint: {all}");
         }
-        let card = headwork::ops::rules::Card {
-            task: &task,
-            dir: live_dir,
-            parent: part.then_some("demo-sand"),
-            epic,
-            analyzer,
-        };
-        let text = files.render(Role::Worker, &w.config, live_exe, Some(&card));
-        assert_loop_rules(label, &text);
-        sizes.push((label.to_owned(), text.len()));
+        let sizes: Vec<usize> = strings.iter().map(|text| chars(text)).collect();
+        if sizes.iter().any(|size| *size > STRING_BUDGET) {
+            over.push(role);
+        }
+        writeln!(std::io::stderr().lock(), "rules size: {role:?} {sizes:?}").unwrap();
+        report.push(format!("{role:?} {sizes:?}"));
     }
-    let limit = CONTEXT_LIMIT * (100 - SIZE_MARGIN_PERCENT) / 100;
-    let report = sizes
-        .iter()
-        .map(|(label, len)| format!("{label} {len}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut err = std::io::stderr().lock();
-    for (label, len) in &sizes {
-        let margin = i64::try_from(CONTEXT_LIMIT).unwrap() - i64::try_from(*len).unwrap();
-        writeln!(
-            err,
-            "rules size: {label:<30} {len:>5} bytes, margin {margin:>5} of {CONTEXT_LIMIT}"
-        )
-        .unwrap();
-    }
+    let report = report.join(", ");
     assert!(
-        sizes.iter().all(|(_, len)| *len <= limit),
-        "a role's rules text is within {SIZE_MARGIN_PERCENT}% of the {CONTEXT_LIMIT}-byte hook limit (limit {limit}): {report}"
+        over.is_empty(),
+        "a start string is over {STRING_BUDGET} characters for {over:?}: {report}"
     );
+}
+
+/// The session-end of a switch and the three start hooks of the conversation it switched to, `session-context` and
+/// `session-rules` before or after `session-start`.
+fn switched(w: &mut World, source: &str, readers_first: bool) -> (Vec<String>, Vec<String>) {
+    let next = "99999999-2222-4333-8444-555555555555";
+    w.hook(HookEvent::SessionEnd, &json!({ "reason": source }));
+    let input = json!({ "session_id": next, "source": source });
+    let mut replies = |events: &[HookEvent]| -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| {
+                let reply = w.hook(*event, &input);
+                reply.stdout.is_some().then(|| context(&reply))
+            })
+            .collect()
+    };
+    let readers = [HookEvent::SessionRules, HookEvent::SessionContext];
+    if readers_first {
+        let read = replies(&readers);
+        (replies(&[HookEvent::SessionStart]), read)
+    } else {
+        let start = replies(&[HookEvent::SessionStart]);
+        (start, replies(&readers))
+    }
+}
+
+#[test]
+fn the_reading_start_hooks_know_the_new_conversation_before_and_after_it_is_adopted() {
+    for source in ["clear", "resume"] {
+        for readers_first in [true, false] {
+            let mut w = world(LEADS, false);
+            own_global_rules(&w, TWO_PARTS);
+            w.start();
+            link_item_to_task(&mut w);
+            let (start, read) = switched(&mut w, source, readers_first);
+            let case = format!("{source}, readers first {readers_first}");
+            assert_eq!(start.len(), 1, "{case}");
+            assert!(start[0].starts_with(&part_line(1)), "{case}: {start:?}");
+            assert_eq!(read.len(), 2, "{case}: {read:?}");
+            assert!(read[0].starts_with(&part_line(2)), "{case}: {read:?}");
+            assert!(read[1].contains("backlog item #"), "{case}: {read:?}");
+            let adopted = w
+                .events()
+                .iter()
+                .filter(|event| event.kind == "conversation-adopted")
+                .count();
+            assert_eq!(adopted, 1, "{case}: only session-start adopts");
+        }
+    }
+}
+
+#[test]
+fn a_nested_claude_gets_nothing_from_any_start_hook() {
+    let mut w = world(LEADS, false);
+    w.start();
+    link_item_to_task(&mut w);
+    for source in ["startup", "resume"] {
+        let input = json!({ "session_id": "nested-claude", "source": source });
+        for event in [
+            HookEvent::SessionStart,
+            HookEvent::SessionRules,
+            HookEvent::SessionContext,
+        ] {
+            assert_eq!(w.hook(event, &input), HookReply::default(), "{event:?}");
+        }
+    }
+}
+
+#[test]
+fn rules_in_two_parts_are_the_whole_rules_and_the_event_says_so() {
+    let mut w = world(LEADS, false);
+    own_global_rules(&w, TWO_PARTS);
+    let strings = start_strings(&mut w, "startup");
+    assert_eq!(strings.len(), 3, "{strings:?}");
+    let first = strings[0].strip_prefix(&part_line(1)).unwrap();
+    let second = strings[1].strip_prefix(&part_line(2)).unwrap();
+    assert!(second.starts_with("## "), "{second}");
+    let file = rendered_path(&w.home, "demo-sand");
+    let named = file.display().to_string().replace('\\', "/");
+    assert!(
+        first.ends_with(&format!("read all the rules in {named}.)")),
+        "part 1 says where part 2 can be read: {first}"
+    );
+    assert!(std::fs::read_to_string(&file).unwrap().contains("own rule"));
+    let files = RuleFiles::load(&w.home, &w.config).unwrap();
+    for heading in files
+        .render(Role::Worker, &w.config, Path::new(EXE), None)
+        .lines()
+        .filter(|line| line.starts_with("## ") && *line != PLAIN_LEAD_HEADING)
+    {
+        assert!(
+            first.contains(heading) || second.contains(heading),
+            "{heading} is lost"
+        );
+    }
+    let event = w
+        .events()
+        .into_iter()
+        .find(|event| event.kind == "rules-injected")
+        .unwrap();
+    assert_eq!(event.data["how"], "parts");
+    assert_eq!(event.data["start"], true);
+    assert_eq!(
+        event.data["strings"],
+        json!([chars(&strings[0]), chars(&strings[1])])
+    );
+    assert_eq!(
+        event.data["chars"],
+        json!(chars(&strings[0]) + chars(&strings[1]))
+    );
+    assert!(event.data["version"].is_i64(), "{:?}", event.data);
+}
+
+/// Own rules long enough that a lead's rules need two strings, short enough that two hold them.
+const TWO_PARTS: usize = 4_000;
+
+fn own_global_rules(w: &World, filler: usize) -> PathBuf {
+    let dir = w.home.root().join("rules");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("global.md");
+    std::fs::write(&path, format!("own rule\n\n{}", "x".repeat(filler))).unwrap();
+    path
+}
+
+#[test]
+fn a_session_on_the_old_hooks_file_gets_everything_from_its_one_start_hook() {
+    let mut w = world(LEADS, false);
+    own_global_rules(&w, TWO_PARTS);
+    link_item_to_task(&mut w);
+    let input = json!({ "session_id": w.session, "source": "startup", SINGLE_START: true });
+    let text = context(&w.hook(HookEvent::SessionStart, &input));
+    for wanted in ["longer than hooks may inject", "backlog item #", "`select:"] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    assert!(chars(&text) <= CONTEXT_LIMIT, "{text}");
+    let rendered = std::fs::read_to_string(rendered_path(&w.home, "demo-sand")).unwrap();
+    assert!(rendered.contains("own rule"), "{rendered}");
+    let event = w
+        .events()
+        .into_iter()
+        .find(|event| event.kind == "rules-injected")
+        .unwrap();
+    assert_eq!(event.data["how"], "file");
+}
+
+#[test]
+fn a_change_that_only_the_header_and_waiting_lines_push_over_the_limit_keeps_the_lines() {
+    let prompt = |filler: usize| {
+        let mut w = world("", false);
+        w.start();
+        own_global_rules(&w, filler);
+        context(&w.hook(
+            HookEvent::UserPromptSubmit,
+            &json!({ "prompt": "merge auto" }),
+        ))
+    };
+    let base = prompt(0);
+    assert!(base.contains("your rules changed"), "{base}");
+    let text = prompt(CONTEXT_LIMIT - chars(&base) + 40);
+    assert!(text.contains("longer than hooks may inject"), "{text}");
+    assert!(
+        text.contains("the user set this task to merge auto"),
+        "{text}"
+    );
+    assert!(chars(&text) <= CONTEXT_LIMIT, "{text}");
+}
+
+#[test]
+fn rules_too_long_for_two_strings_go_to_one_rendered_file() {
+    let mut w = world(LEADS, false);
+    own_global_rules(&w, 30_000);
+    let strings = start_strings(&mut w, "startup");
+    let file = rendered_path(&w.home, "demo-sand");
+    let named = file.display().to_string().replace('\\', "/");
+    assert!(
+        strings[0].contains("longer than hooks may inject") && strings[0].ends_with(&named),
+        "{strings:?}"
+    );
+    assert!(
+        !strings[0].contains("worker.md"),
+        "no pointer to templates: {strings:?}"
+    );
+    assert_eq!(strings.len(), 2, "no second part: {strings:?}");
+    let rendered = std::fs::read_to_string(&file).unwrap();
+    for wanted in [
+        "own rule",
+        "worker session `demo-sand`",
+        "## You are the lead of this task",
+    ] {
+        assert!(rendered.contains(wanted), "{wanted}");
+    }
+    let files = RuleFiles::load(&w.home, &w.config).unwrap();
+    assert!(files.orphans().is_empty(), "{:?}", files.orphans());
+    let event = w
+        .events()
+        .into_iter()
+        .find(|event| event.kind == "rules-injected")
+        .unwrap();
+    assert_eq!(event.data["how"], "file");
+    assert_eq!(w.store.rules_file_starts(7).unwrap(), 1);
+}
+
+#[test]
+fn changed_rules_over_the_limit_reach_a_running_session_as_the_rendered_file() {
+    let mut w = world(LEADS, false);
+    w.start();
+    assert_eq!(
+        w.store.rules_file_starts(7).unwrap(),
+        0,
+        "no file at the start"
+    );
+    own_global_rules(&w, TWO_PARTS);
+    let reply = w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go on" }));
+    let text = context(&reply);
+    assert!(text.contains("your rules changed"), "{text}");
+    assert!(text.contains("longer than hooks may inject"), "{text}");
+    assert!(chars(&text) <= CONTEXT_LIMIT, "{text}");
+    let rendered = std::fs::read_to_string(rendered_path(&w.home, "demo-sand")).unwrap();
+    assert!(rendered.contains("own rule"), "{rendered}");
+    let event = w
+        .events()
+        .into_iter()
+        .rev()
+        .find(|event| event.kind == "rules-injected" && event.data["start"] == false);
+    assert_eq!(event.unwrap().data["how"], "file");
+    assert_eq!(w.store.rules_file_starts(7).unwrap(), 0, "not at a start");
 }
 
 fn worker_identity(w: &World) -> Identity {
@@ -2510,7 +2903,7 @@ fn done_partial_is_refused_without_an_event_block_or_for_another_reason() {
     assert_eq!(left_open_events(&w), 0, "nothing left open");
 }
 
-fn other_plain_task(w: &mut World) -> headwork_store::TaskId {
+fn other_plain_task(w: &mut World) -> TaskId {
     let new = headwork_store::NewTask {
         loop_spec: None,
         request: TaskRequest {
@@ -2529,7 +2922,7 @@ fn other_plain_task(w: &mut World) -> headwork_store::TaskId {
         brief_path: w.dir.path().join("brief.md").display().to_string(),
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        shape: headwork_core::TaskShape::Plain,
+        shape: TaskShape::Plain,
         holds: headwork_core::backlog::TaskHolds::default(),
     };
     w.store
@@ -3590,6 +3983,8 @@ fn the_home_reports_and_epics_folders_are_granted_only_for_the_files_the_brief_n
     assert_eq!(write(&mut w, &other), 2, "a sibling stays refused");
 }
 
+const EXPLORE_HOOKS: &str = "brief_writable = [\"@DIR@\", \"C:/\", \"/\", \"\\\\\"]";
+
 const LEADS: &str = "\n[leads]\nenabled = true\n";
 
 impl World {
@@ -3612,7 +4007,7 @@ impl World {
             brief_path: self.dir.path().join("brief.md").display().to_string(),
             depends_on: None,
             permission_mode: PermissionMode::Auto,
-            shape: headwork_core::TaskShape::Part {
+            shape: TaskShape::Part {
                 parent: self.task.id,
             },
             holds: headwork_core::backlog::TaskHolds::default(),
@@ -3819,15 +4214,10 @@ fn a_lead_blocked_on_an_event_reports_and_closes_partial_without_a_close_ask() {
         .add_backlog_item(&digest_backlog_item("Wait for the release"), Actor::User)
         .unwrap()
         .id;
-    let start = headwork_store::BacklogMove {
+    let start = BacklogMove {
         link: Some(w.task.id),
-        ..headwork_store::BacklogMove::new(
-            headwork_core::backlog::Target::InProgress,
-            headwork_core::backlog::BacklogActor::User,
-            Actor::User,
-            true,
-        )
-        .with_via(headwork_core::backlog::MoveVia::Spawn)
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn)
     };
     w.store.move_backlog_item(item, &start).unwrap();
     let (is_error, text) = w.tool(
@@ -4450,7 +4840,7 @@ fn part_spawn_names_the_part_after_its_lead_in_the_leads_project() {
     let part = part_named(&w, "sand-review");
     assert_eq!(
         part.shape,
-        headwork_core::TaskShape::Part { parent: w.task.id },
+        TaskShape::Part { parent: w.task.id },
         "a part of the lead"
     );
     assert_eq!(part.project().as_str(), "demo", "the lead's project");
@@ -6262,7 +6652,7 @@ fn assert_part_reviewed_once(w: &World, part: &Task) {
     assert_eq!(reviewer.kind, "review", "the reviewer lead runs");
     assert_eq!(
         reviewer.shape,
-        headwork_core::TaskShape::Part { parent: w.task.id },
+        TaskShape::Part { parent: w.task.id },
         "a part's reviewer is another part of the lead"
     );
     assert_eq!(reviews[0].part_id, Some(reviewer.id), "{reviews:?}");
@@ -6695,10 +7085,9 @@ fn a_part_is_spawned_on_merge_auto() {
     assert_eq!(part_named(&w, "sand-plain").merge, MergeMode::Auto);
 }
 
-fn digest_backlog_item(text: &str) -> headwork_core::backlog::BacklogDraft {
-    let mut draft =
-        headwork_core::backlog::BacklogDraft::from_line("demo", &format!("For you: {text}"));
-    draft.status = headwork_core::backlog::BacklogStatus::Backlog;
+fn digest_backlog_item(text: &str) -> BacklogDraft {
+    let mut draft = BacklogDraft::from_line("demo", &format!("For you: {text}"));
+    draft.status = BacklogStatus::Backlog;
     draft
 }
 
@@ -7913,7 +8302,7 @@ fn an_explorer_creates_one_epic_for_its_picks_and_parents_them() {
         .backlog_items(&headwork_store::BacklogFilter::default())
         .unwrap()
         .into_iter()
-        .find(|item| item.kind == headwork_core::backlog::ItemKind::Epic)
+        .find(|item| item.kind == ItemKind::Epic)
         .unwrap();
     let (is_error, text) = w.tool(
         identity.clone(),
@@ -8008,7 +8397,7 @@ fn an_explorers_epic_is_related_to_its_own_item_and_a_new_pick_allows_a_new_epic
         .unwrap();
     let epic = items
         .iter()
-        .find(|item| item.kind == headwork_core::backlog::ItemKind::Epic)
+        .find(|item| item.kind == ItemKind::Epic)
         .unwrap();
     let source_item = items.iter().find(|item| item.id == source).unwrap();
     assert!(
@@ -8090,7 +8479,7 @@ fn a_part_of_an_exploration_gets_only_the_part_section_of_the_explorer_rules() {
     );
 }
 
-fn epic_draft(text: &str) -> headwork_core::backlog::BacklogDraft {
+fn epic_draft(text: &str) -> BacklogDraft {
     use headwork_core::backlog::{BacklogDraft, BacklogOwner, BacklogStatus};
     BacklogDraft {
         project: "demo".to_owned(),
@@ -8107,7 +8496,7 @@ fn epic_draft(text: &str) -> headwork_core::backlog::BacklogDraft {
     }
 }
 
-fn epic_item(w: &mut World, text: &str, shape: &headwork_store::ItemShape) -> i64 {
+fn epic_item(w: &mut World, text: &str, shape: &ItemShape) -> i64 {
     use headwork_core::backlog::BacklogActor;
     w.store
         .add_backlog_item_shaped(
@@ -8231,12 +8620,34 @@ fn the_review_file_is_demanded_for_a_first_question_review_only() {
     assert_eq!(denied_rules(&w), ["ask-review-file"], "the rule");
 }
 
+fn new_item(store: &mut Store, shape: ItemKind) -> i64 {
+    let mut draft = BacklogDraft::from_line("demo", "Worked item");
+    draft.status = BacklogStatus::Backlog;
+    let shape = ItemShape {
+        kind: Some(shape),
+        ..ItemShape::default()
+    };
+    store
+        .add_backlog_item_shaped(&draft, Actor::User, BacklogActor::User, None, &shape)
+        .unwrap()
+        .id
+}
+
+const fn injection(version: i64) -> headwork_store::Injection<'static> {
+    headwork_store::Injection {
+        version,
+        how: headwork_store::RulesSent::Whole,
+        strings: &[0],
+        at_start: true,
+    }
+}
+
 fn link_item_to_task(w: &mut World) -> i64 {
     let task = w.task.id;
     link_item_to(w, task)
 }
 
-fn link_item_to(w: &mut World, task: headwork_store::TaskId) -> i64 {
+fn link_item_to(w: &mut World, task: TaskId) -> i64 {
     use headwork_core::backlog::{
         BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, MoveVia, Target,
     };
@@ -8415,7 +8826,7 @@ fn hinted_names(text: &str) -> Vec<String> {
 #[test]
 fn a_worker_start_names_the_tools_its_server_lists() {
     let mut w = world("", false);
-    let text = context(&w.start());
+    let text = start_strings(&mut w, "startup").join("\n");
     let identity = worker_identity(&w);
     let listed = w.tool_names(identity);
     assert!(!listed.is_empty(), "the worker has tools");
@@ -8438,7 +8849,7 @@ fn a_worker_start_names_the_tools_its_server_lists() {
 #[test]
 fn a_lead_start_names_the_tools_its_server_lists() {
     let mut w = world(REVIEWS, false);
-    let text = context(&w.start());
+    let text = start_strings(&mut w, "startup").join("\n");
     let identity = worker_identity(&w);
     let listed = w.tool_names(identity);
     assert!(listed.iter().any(|name| name == "part_spawn"), "{listed:?}");
@@ -8452,7 +8863,7 @@ fn a_reviewer_start_names_the_tools_its_server_lists() {
     let identity = reviewer(&w, &part);
     let session = w.store.session_of(part.id).unwrap().unwrap().id;
     w.session = session;
-    let text = context(&w.start());
+    let text = start_strings(&mut w, "startup").join("\n");
     let listed = w.tool_names(identity);
     assert!(
         listed.iter().any(|name| name == "review_next"),
@@ -8466,11 +8877,10 @@ fn a_compact_or_clear_start_gets_no_tool_hint() {
     let mut w = world(LEADS, false);
     part_session(&mut w, "part-compact");
     for source in ["compact", "clear"] {
-        let input = json!({ "session_id": "part-compact", "source": source });
-        let text = context(&w.hook(HookEvent::SessionStart, &input));
+        let text = start_strings(&mut w, source).join("\n");
         assert!(!text.contains("headwork MCP server"), "{source}: {text}");
     }
-    let text = context(&w.start());
+    let text = start_strings(&mut w, "startup").join("\n");
     assert!(
         text.contains("headwork MCP server"),
         "startup hints: {text}"
@@ -9455,7 +9865,7 @@ impl World {
             brief_path: self.dir.path().join("brief.md").display().to_string(),
             depends_on: None,
             permission_mode: PermissionMode::Auto,
-            shape: headwork_core::TaskShape::Plain,
+            shape: TaskShape::Plain,
             holds: headwork_core::backlog::TaskHolds::default(),
         };
         self.store
@@ -10250,13 +10660,7 @@ fn pr_reply_answers_a_routed_comment_only_for_the_task_it_is_routed_to() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let (second, _) = spawn_shaped(
-        &mut w.store,
-        &env,
-        &request,
-        headwork_core::TaskShape::Plain,
-    )
-    .unwrap();
+    let (second, _) = spawn_shaped(&mut w.store, &env, &request, TaskShape::Plain).unwrap();
     let second_session = w.store.session_of(second.id).unwrap().unwrap().id;
     let rows = w.store.task_pr_comments(w.task.id, None).unwrap();
     w.store
@@ -11174,23 +11578,18 @@ fn a_reviewer_part_stores_its_report_on_the_item_of_the_task_it_reviews() {
     let id = w
         .store
         .add_backlog_item_shaped(
-            &headwork_core::backlog::BacklogDraft::from_line("demo", "Reviewed work"),
+            &BacklogDraft::from_line("demo", "Reviewed work"),
             Actor::User,
-            headwork_core::backlog::BacklogActor::User,
+            BacklogActor::User,
             None,
-            &headwork_store::ItemShape::default(),
+            &ItemShape::default(),
         )
         .unwrap()
         .id;
-    let start = headwork_store::BacklogMove {
+    let start = BacklogMove {
         link: Some(lead.id),
-        ..headwork_store::BacklogMove::new(
-            headwork_core::backlog::Target::InProgress,
-            headwork_core::backlog::BacklogActor::User,
-            Actor::User,
-            true,
-        )
-        .with_via(headwork_core::backlog::MoveVia::Spawn)
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn)
     };
     w.store.move_backlog_item(id, &start).unwrap();
     let report = |title: &str, body: &str| json!({ "kind": "report", "title": title, "body": body, "id": id });
@@ -11287,29 +11686,24 @@ fn an_epic_explorer_may_add_an_output_to_a_child_through_the_cli_and_to_no_other
     let epic = epic_item(
         &mut w,
         "Epic",
-        &headwork_store::ItemShape {
-            kind: Some(headwork_core::backlog::ItemKind::Epic),
-            ..headwork_store::ItemShape::default()
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
         },
     );
     let child = epic_item(
         &mut w,
         "Child",
-        &headwork_store::ItemShape {
+        &ItemShape {
             parent: Some(epic),
-            ..headwork_store::ItemShape::default()
+            ..ItemShape::default()
         },
     );
-    let other = epic_item(&mut w, "Other", &headwork_store::ItemShape::default());
-    let start = headwork_store::BacklogMove {
+    let other = epic_item(&mut w, "Other", &ItemShape::default());
+    let start = BacklogMove {
         link: Some(w.task.id),
-        ..headwork_store::BacklogMove::new(
-            headwork_core::backlog::Target::InProgress,
-            headwork_core::backlog::BacklogActor::User,
-            Actor::User,
-            true,
-        )
-        .with_via(headwork_core::backlog::MoveVia::Spawn)
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn)
     };
     w.store.move_backlog_item(epic, &start).unwrap();
     assert_output_add_guarded(&mut w, child, other);
@@ -11361,12 +11755,12 @@ fn linked_item(w: &mut World, brief: Option<&str>) -> i64 {
     use headwork_core::backlog::{BacklogActor, MoveVia, Target};
     use headwork_store::BacklogMove;
 
-    let shape = headwork_store::ItemShape {
+    let shape = ItemShape {
         plan: headwork_store::ItemPlan {
             brief: brief.map(str::to_owned),
             ..headwork_store::ItemPlan::default()
         },
-        ..headwork_store::ItemShape::default()
+        ..ItemShape::default()
     };
     let item = w
         .store
@@ -11690,7 +12084,7 @@ fn a_typed_keep_over_stale_rules_does_not_bring_back_closing_yourself() {
     w.start();
     let session = w.store.hook_session(&w.session).unwrap().unwrap();
     w.store
-        .set_rules_seen(&session.id, session.task_id, 0, 0)
+        .set_rules_seen(&session.id, session.task_id, &injection(0))
         .unwrap();
     let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "keep" })));
     assert!(
@@ -12185,7 +12579,7 @@ fn job_stop_holds_a_job_until_job_start_gets_its_id() {
 #[derive(Debug)]
 struct MergedMeanwhile<'a> {
     inner: &'a FakeGit,
-    tick: std::cell::RefCell<Option<(Store, headwork_store::TaskId)>>,
+    tick: std::cell::RefCell<Option<(Store, TaskId)>>,
 }
 
 impl MergedMeanwhile<'_> {

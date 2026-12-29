@@ -725,12 +725,31 @@ notifications end nothing), a `TaskStop` or `KillShell` names it (the plugin hoo
 session logs a `session-end`, or it is 24 h old (`Store::background_live`, shared with the tick). A shell `claude` runs
 besides the hook's also counts (`ops::waiting::claude_runs_shell`).
 
+## The session's start context
+
+Claude Code moves a hook string over 10,000 characters to a file and shows only a preview, so `SessionStart` runs three
+commands, each with its own string; all three are Claude's event `SessionStart` and finish in any order:
+
+- `hook session-start` marks the session live, records the rules version and returns the rules. Rules over the limit are
+  cut at a `## ` heading in two, each part opening with `headwork rules, part N of 2; both parts apply`.
+- `hook session-rules` returns the second part, or nothing.
+- `hook session-context` returns the backlog item line and the MCP tool hint.
+
+The last two write no session or task state. When two strings are not enough (your own `global.md` or project file), or
+rules changed in a running session are over the limit, the session gets one rendered file, `<home>/rules/rendered/<task
+or role>.md`, and a pointer to it; it is rewritten at each use and removed when the task closes. `doctor` warns
+(`rules-size`) when a session of the last 7 days got the file at its start.
+
+In two parts, the first ends by naming a rendered copy to read if the second did not arrive. A session started before an
+update keeps its old `hooks.json`, which calls `session-start` without `--split`: that one hook then gives the rules (or
+the file's pointer), the item line and the tool hint.
+
 ## The MCP tool hint
 
 A worker, lead, part or reviewer session whose plugin cannot start `headwork mcp` runs without the headwork tools and idles
-(reviews 103 and 104). The `SessionStart` hook of a task's session names the tools in its start context, built in-process
+(reviews 103 and 104). The `session-context` hook of a task's session names the tools in its start context, built in-process
 and starting no child: `ToolView` (`ops/mcp.rs`) is the one filter over the store and the session's identity that both the
-MCP server's `tools/list` and the hook use, so the hint names exactly what the server lists. Only a `SessionStart` whose
+MCP server's `tools/list` and the hook use, so the hint names exactly what the server lists. Only a start whose
 `source` is `startup`, `resume` or absent gets it: `compact` and `clear` keep the process and its MCP connection.
 
 - The hint line (`ops/mcp_missing.rs` `hint_line`) gives the tool count, the one `ToolSearch` query

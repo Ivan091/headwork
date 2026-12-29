@@ -8,8 +8,13 @@ use std::str::FromStr;
 /// The hook events headwork handles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
-    /// The session started, resumed, cleared or compacted.
+    /// The session started, resumed, cleared or compacted: the hook that records the start and injects the first rules
+    /// part.
     SessionStart,
+    /// The same Claude event: the hook that only reads, for the second rules part.
+    SessionRules,
+    /// The same Claude event: the hook that only reads, for the backlog item line and the MCP tool hint.
+    SessionContext,
     /// A prompt arrived: from the user, a schedule or another session.
     UserPromptSubmit,
     /// A tool is about to run.
@@ -29,8 +34,10 @@ pub struct UnknownHookEvent(String);
 
 impl HookEvent {
     /// Every event.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::SessionStart,
+        Self::SessionRules,
+        Self::SessionContext,
         Self::UserPromptSubmit,
         Self::PreToolUse,
         Self::PostToolUse,
@@ -42,7 +49,7 @@ impl HookEvent {
     #[must_use]
     pub const fn claude_name(self) -> &'static str {
         match self {
-            Self::SessionStart => "SessionStart",
+            Self::SessionStart | Self::SessionRules | Self::SessionContext => "SessionStart",
             Self::UserPromptSubmit => "UserPromptSubmit",
             Self::PreToolUse => "PreToolUse",
             Self::PostToolUse => "PostToolUse",
@@ -56,6 +63,8 @@ impl HookEvent {
     pub const fn command_name(self) -> &'static str {
         match self {
             Self::SessionStart => "session-start",
+            Self::SessionRules => "session-rules",
+            Self::SessionContext => "session-context",
             Self::UserPromptSubmit => "user-prompt-submit",
             Self::PreToolUse => "pre-tool-use",
             Self::PostToolUse => "post-tool-use",
@@ -83,10 +92,14 @@ mod tests {
     #[test]
     fn both_names_of_every_event_parse_and_nothing_else_does() {
         for event in HookEvent::ALL {
-            for name in [event.command_name(), event.claude_name()] {
-                assert_eq!(name.parse(), Ok(event), "{name}");
-            }
+            assert_eq!(event.command_name().parse(), Ok(event), "{event:?}");
+            assert_eq!(
+                event.claude_name().parse().map(HookEvent::claude_name),
+                Ok(event.claude_name()),
+                "{event:?}"
+            );
         }
+        assert_eq!("SessionStart".parse(), Ok(HookEvent::SessionStart));
         assert!("stpo".parse::<HookEvent>().is_err(), "a typo");
     }
 }

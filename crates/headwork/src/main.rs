@@ -26,7 +26,7 @@ use headwork::ops::console::{ConsoleHere, ConsoleOpened, ConsoleStart};
 use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
 use headwork::ops::hook::{
-    HookEnv, HookEvent, parse_input, release_facts, run_hook_within, scope_for,
+    HookEnv, HookEvent, SINGLE_START, parse_input, release_facts, run_hook_within, scope_for,
 };
 use headwork::ops::hook_journal::{self, Unanswered};
 use headwork::ops::identity::Identity;
@@ -354,8 +354,12 @@ enum Command {
     /// Answer a Claude Code hook: the plugin's hooks run this with the event's JSON on stdin.
     #[command(hide = true)]
     Hook {
-        /// The event: session-start, user-prompt-submit, pre-tool-use, post-tool-use, stop or session-end.
+        /// The event: session-start, session-rules, session-context, user-prompt-submit, pre-tool-use, post-tool-use, stop
+        /// or session-end.
         event: HookEvent,
+        /// `session-start` only: `session-rules` and `session-context` run beside it.
+        #[arg(long)]
+        split: bool,
     },
     /// Tell headwork that this session's headwork tools are missing: logs an `mcp-probe` event with `ok` false for the
     /// session named by `HEADWORK_SESSION`.
@@ -1948,7 +1952,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
     if !matches!(cli.command, Command::Dev { .. } | Command::Eval { .. })
         && let Err(error) = sandboxed::refuse_over_sandbox(&cli.command)
     {
-        if let Command::Hook { event } = cli.command {
+        if let Command::Hook { event, .. } = cli.command {
             return Ok(failed_hook(event, &Unanswered::Error(error)));
         }
         return Err(error);
@@ -1956,7 +1960,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
     let command = match cli.command {
         Command::Dev { action } => return dev_command(action, out),
         Command::Eval { action } => return eval_command(action, out),
-        Command::Hook { event } => return Ok(hook_command(event, out)),
+        Command::Hook { event, split } => return Ok(hook_command(event, split, out)),
         Command::McpMissing => return mcp_missing_command(out),
         Command::Mcp { serve: true } => return mcp_command(),
         Command::Mcp { serve: false } => return relay_command(),
@@ -4330,14 +4334,14 @@ fn verify_installed(target: &Path) -> Result<()> {
 /// Runs one hook. A session without `HEADWORK_SESSION` is unmanaged and allowed at once. A failure inside the hook
 /// goes to stderr with exit code 1, which Claude shows without stopping the call; a tool call the guard did not answer in time is
 /// refused ([`Unanswered::exit`]).
-fn hook_command(event: HookEvent, out: &mut impl Write) -> ExitCode {
+fn hook_command(event: HookEvent, split: bool, out: &mut impl Write) -> ExitCode {
     let Ok(session) = std::env::var(headwork_adapters::runtime::ENV_SESSION) else {
         return ExitCode::SUCCESS;
     };
     let root = hook_journal::journal_root().unwrap_or_default();
     let call = Arc::new(hook_journal::Call::new(root, event, &session));
     let answered = hook_journal::guard(&call, hook_journal::Limits::of(event), move |call| {
-        answer_hook(event, &session, call)
+        answer_hook(event, split, &session, call)
     });
     match answered {
         Ok(reply) => {
@@ -4377,15 +4381,26 @@ fn over_eval_home() -> bool {
         || Home::locate().is_ok_and(|home| home.is_eval())
 }
 
+/// Marks the input of a `session-start` that runs alone ([`SINGLE_START`]).
+fn mark_single_start(input: &mut serde_json::Value) {
+    if let Some(object) = input.as_object_mut() {
+        object.insert(SINGLE_START.to_owned(), true.into());
+    }
+}
+
 fn answer_hook(
     event: HookEvent,
+    split: bool,
     session: &str,
     call: &hook_journal::Call,
 ) -> Result<headwork::ops::hook::HookReply> {
     let mut text = String::new();
     io::Read::read_to_string(&mut io::stdin().lock(), &mut text)
         .context("reading the hook's input")?;
-    let input = parse_input(&text)?;
+    let mut input = parse_input(&text)?;
+    if event == HookEvent::SessionStart && !split {
+        mark_single_start(&mut input);
+    }
     call.note_input(&input);
     let home = Home::locate()?;
     let config = home.load_config()?;

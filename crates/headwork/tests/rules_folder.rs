@@ -8,7 +8,7 @@
 mod common;
 
 use headwork::home::Home;
-use headwork::ops::rules::RuleFiles;
+use headwork::ops::rules::{Delivered, RuleFiles};
 use headwork_core::Config;
 
 fn config() -> Config {
@@ -39,7 +39,7 @@ fn every_role_file_is_written_and_no_added_file() {
 }
 
 #[test]
-fn the_pointer_names_the_role_file_when_the_rules_are_too_long() {
+fn an_over_long_role_file_of_the_users_goes_to_the_rendered_file() {
     let (dir, home, config) = setup();
     std::fs::create_dir_all(dir.path().join("home/rules")).unwrap();
     std::fs::write(dir.path().join("home/rules/worker.md"), "x".repeat(11_000)).unwrap();
@@ -47,8 +47,11 @@ fn the_pointer_names_the_role_file_when_the_rules_are_too_long() {
     let files = RuleFiles::load(&home, &config).unwrap();
     let text = files.render(headwork_core::Role::Worker, &config, exe, None);
     assert!(
-        text.contains("worker.md") && !text.contains("added.md"),
-        "{text}"
+        matches!(
+            headwork::ops::rules::delivery(text, ""),
+            Delivered::TooLong(_)
+        ),
+        "no heading to cut at"
     );
 }
 

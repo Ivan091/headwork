@@ -791,6 +791,10 @@ pub fn end_closing(
 ) -> Result<CloseReport> {
     let task = store.task(id)?;
     remove_brief(env, &task.brief_path);
+    drop(std::fs::remove_file(super::rules::rendered_path(
+        env.home,
+        &task.name.to_string(),
+    )));
     if let Some(session) = store.session_of(id)?
         && let Some(launcher) = session
             .launcher()

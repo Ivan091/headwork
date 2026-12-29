@@ -192,6 +192,11 @@ impl Session<'_> {
                 blocked,
             } => {
                 let refused = self.hook(*event, input.clone())? == Verdict::Refused;
+                if *event == HookEvent::SessionStart {
+                    for beside in [HookEvent::SessionRules, HookEvent::SessionContext] {
+                        self.hook(beside, input.clone())?;
+                    }
+                }
                 self.turn_open &= *event != HookEvent::Stop;
                 let name = event.command_name();
                 self.expect(refused == *blocked, || {
@@ -314,7 +319,9 @@ impl Session<'_> {
             "permission_mode": self.args.permission_mode,
             "hook_event_name": event.claude_name(),
         }));
-        if event == HookEvent::SessionStart {
+        if event.claude_name() == HookEvent::SessionStart.claude_name()
+            && !extra.contains_key("source")
+        {
             let source = if self.args.resume {
                 "resume"
             } else {
@@ -352,6 +359,7 @@ impl Session<'_> {
     fn run_hook(&self, name: &str, what: &str, input: &str) -> Result<Output, Error> {
         let child = Command::new(&self.env.exe)
             .args(["hook", name])
+            .args((name == HookEvent::SessionStart.command_name()).then_some("--split"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

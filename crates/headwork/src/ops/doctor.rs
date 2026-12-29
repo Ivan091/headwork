@@ -36,6 +36,8 @@ pub const PLUGIN_NAME: &str = "headwork";
 /// The events the plugin must hook, as `headwork hook <event>` spells them.
 const HOOK_EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
+    ("SessionStart", "session-rules"),
+    ("SessionStart", "session-context"),
     ("UserPromptSubmit", "user-prompt-submit"),
     ("PreToolUse", "pre-tool-use"),
     ("PostToolUse", "post-tool-use"),
@@ -441,10 +443,7 @@ fn rules_folder_check(d: &Doctor<'_>, config: &Config) -> Check {
     if problems.is_empty() {
         return Check::ok(
             "rules-folder",
-            format!(
-                "{} holds the rules the hook points to",
-                files.dir().display()
-            ),
+            format!("{} holds the built-in rules", files.dir().display()),
         );
     }
     Check::warn(
@@ -883,7 +882,7 @@ fn hooks_check(plugin: &Path) -> Check {
     if missing.is_empty() {
         Check::ok(
             "hooks",
-            format!("{} events call `headwork hook`", HOOK_EVENTS.len()),
+            format!("{} commands call `headwork hook`", HOOK_EVENTS.len()),
         )
     } else {
         Check::fail(
@@ -1052,7 +1051,26 @@ fn store_checks(d: &Doctor<'_>, store: &Store) -> Vec<Check> {
         shadow_count(store),
         verdict_dates(store),
         hook_failures_check(d, store),
+        rules_file_check(store),
     ]
+}
+
+/// The days a start that got the rules as a file is warned about.
+const RULES_FILE_DAYS: u32 = 7;
+
+fn rules_file_check(store: &Store) -> Check {
+    match store.rules_file_starts(RULES_FILE_DAYS) {
+        Ok(0) => Check::ok("rules-size", "no session got its rules as a file"),
+        Ok(count) => Check::warn(
+            "rules-size",
+            format!(
+                "{count} session(s) of the last {RULES_FILE_DAYS} days got their rules as a file at their start"
+            ),
+            "shorten your own rule files under <home>/rules (global.md, a project's file, or an edited role file); a session \
+             started before headwork was updated also gets a file, until it is parked and resumed",
+        ),
+        Err(error) => Check::warn("rules-size", format!("{error}"), "check the store"),
+    }
 }
 
 /// The tick interval assumed when the config cannot be read.

@@ -10,6 +10,7 @@
 mod common;
 
 use headwork_adapters::spawn::Logged;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use headwork::home::Home;
@@ -24,7 +25,7 @@ use headwork_core::config::HooksConfig;
 use headwork_core::{Actor, Config, Platform, Role};
 use headwork_store::testing::{newest_migration, store_before};
 use headwork_store::{EVENT_WOULD_DENY, NewSession, Place};
-use serde_json::json;
+use serde_json::{Value, json};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -97,18 +98,23 @@ fn write(path: &Path, text: &str) {
 }
 
 fn hooks_json(events: &[(&str, &str)]) -> String {
-    let mut hooks = serde_json::Map::new();
+    let mut commands: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for (claude, word) in events {
-        hooks.insert(
-            (*claude).to_owned(),
-            json!([{ "hooks": [{ "type": "command", "command": format!("\"${{HEADWORK_EXE:-true}}\" hook {word}") }] }]),
+        commands.entry(claude).or_default().push(
+            json!({ "type": "command", "command": format!("\"${{HEADWORK_EXE:-true}}\" hook {word}") }),
         );
     }
+    let hooks: serde_json::Map<String, Value> = commands
+        .into_iter()
+        .map(|(claude, commands)| (claude.to_owned(), json!([{ "hooks": commands }])))
+        .collect();
     json!({ "hooks": hooks }).to_string()
 }
 
 const ALL_EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
+    ("SessionStart", "session-rules"),
+    ("SessionStart", "session-context"),
     ("UserPromptSubmit", "user-prompt-submit"),
     ("PreToolUse", "pre-tool-use"),
     ("PostToolUse", "post-tool-use"),
@@ -260,7 +266,7 @@ fn a_hooks_file_that_lacks_an_event_fails() {
     let install = install();
     write(
         &install.home.root().join("plugin/hooks/hooks.json"),
-        &hooks_json(&ALL_EVENTS[..5]),
+        &hooks_json(&ALL_EVENTS[..7]),
     );
     let report = run(&install, &FakeProbe::default());
     let check = report.checks.iter().find(|c| c.id == "hooks").unwrap();
@@ -655,7 +661,7 @@ fn doctor_trusts_every_project_main_checkout_and_reports_it() {
         !check.detail.contains("trusted now: S:/Code/me-sim/me-sim"),
         "{check:?}"
     );
-    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let projects = state["projects"].as_object().unwrap();
     assert_eq!(
         projects.len(),
@@ -910,6 +916,28 @@ fn redirect_checkouts(install: &Install, me_sim: Option<&Path>) {
             &format!("main = \"{}\"", nowhere("me-studio")),
         );
     std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn doctor_warns_after_a_start_that_got_its_rules_as_a_file() {
+    let install = install();
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "rules-size"), Status::Ok, "no file yet");
+    let store = install.home.open_store().unwrap();
+    store
+        .append_event(
+            Actor::Hook,
+            None,
+            Some("a-session"),
+            "rules-injected",
+            &serde_json::json!({ "how": "file", "start": true }),
+        )
+        .unwrap();
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "rules-size"), Status::Warn, "a file start");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(store.rules_file_starts(7).unwrap(), 1, "inside the window");
+    assert_eq!(store.rules_file_starts(0).unwrap(), 0, "older than it");
 }
 
 #[test]

@@ -161,10 +161,14 @@ fn close_removes_brief_pane_and_worktree_then_marks_closed() {
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let worktree = w.dir.path().join("demo-sand");
     assert!(worktree.is_dir(), "made");
+    let rendered = headwork::ops::rules::rendered_path(&w.home, &task.name.to_string());
+    std::fs::create_dir_all(rendered.parent().unwrap()).unwrap();
+    std::fs::write(&rendered, "rules").unwrap();
     let env = env!(w);
     let report = close(&mut w.store, &env, task.id, None).unwrap();
     assert_eq!(report.state, TaskState::Closed, "{report:?}");
     assert_eq!(report.pending, None, "nothing pending");
+    assert!(!rendered.exists(), "rendered rules removed");
     assert!(!worktree.exists(), "worktree removed");
     assert!(!w.home.brief_path(&task.name).exists(), "brief removed");
     assert_eq!(
