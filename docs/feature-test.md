@@ -3,6 +3,9 @@
 No headwork feature starts without a number, and each is checked 30 days after its merge (#841 decision 11, epic #842;
 the charter holds the feature test, `headwork numbers` is the instrument, `docs/numbers.md`).
 
+A feature in a frozen area of the charter also needs the user's go in its pull request body
+(`Freeze: go by the user, <YYYY-MM-DD> (#<item>)`, `scripts/freeze-check.sh`).
+
 ## The line
 
 An item of project `headwork` carries one line, in its text, its notes or its stored brief:

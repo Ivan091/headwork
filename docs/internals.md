@@ -264,7 +264,9 @@ tree), parsed and checked by `core/src/migrate.rs`, recorded per machine in `mig
 `scripts/check.sh` validates `migrations/` and, on a pull request, its `Migration:` line; `release.yml` lists new notes in the
 release. Every pull request body carries `Migration: migrations/<id>.toml` or `Migration: none (<reason>)`. A body line `Rollback: <reason>` lets a
 change through that goes back to an older master version of a file (`scripts/rollback-check.sh`, a step of `check.sh`;
-`docs/decisions/2026-12-17-rollback-guard.md`).
+`docs/decisions/2026-12-17-rollback-guard.md`). A body line `Freeze: go by the user, <YYYY-MM-DD> (#<item>)` lets `feat` commits
+add more than 20 net lines to the charter's frozen paths (`scripts/freeze-check.sh`, a step of `check.sh`; it checks the
+form of the line, not the store; `docs/decisions/2026-12-29-freeze-check.md`).
 The backlog (`docs/backlog.md`, migrations 0026, 0027, 0031, 0032, 0033 and 0034; it was the to-do list) lives in the store: `store/src/backlog.rs` holds the rows (`backlog_items`), `ops/backlog.rs` changes items for `headwork backlog` and
 the console. The `backlog.md` file, `backlog import` and `backlog export` were removed on 2026-12-19. Each item has a stored status (`backlog`, `in_progress`, `blocked`, `done`, `cancelled`;
 section 10): moves go through the pure guard `core::backlog::transition` and `Store::move_backlog_item` (logs `backlog-moved`), adds through
