@@ -195,6 +195,28 @@ fn a_dirty_worktree_is_refused_by_the_removals_without_force() {
     }
 }
 
+#[test]
+fn a_file_written_after_the_save_stops_the_removal() {
+    let fixture = Fixture::with_worktree();
+    let worktrees = Worktrees::new("bash", &fixture.main);
+    std::fs::write(fixture.worktree.join("a.txt"), "first").unwrap();
+    let saved = worktrees.save_kept(&fixture.worktree, "sand").unwrap();
+    let again = worktrees.save_kept(&fixture.worktree, "sand").unwrap();
+    assert_eq!(saved, again, "the same files give the same commit and tag");
+    std::fs::write(fixture.worktree.join("late.txt"), "mine").unwrap();
+    let error = worktrees
+        .remove_saved(&fixture.worktree, &saved)
+        .unwrap_err();
+    assert!(error.to_string().contains("changed"), "{error}");
+    assert!(
+        fixture.worktree.join("late.txt").exists(),
+        "nothing deleted"
+    );
+    std::fs::remove_file(fixture.worktree.join("late.txt")).unwrap();
+    worktrees.remove_saved(&fixture.worktree, &saved).unwrap();
+    assert!(!fixture.worktree.exists(), "gone once it matches");
+}
+
 #[cfg(windows)]
 mod held_file {
     use std::fs::File;

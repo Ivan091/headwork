@@ -200,7 +200,7 @@ fn a_closed_tasks_leftover_worktree_is_planned_then_removed() {
         "{done:?}"
     );
     assert!(!worktree.exists(), "gone");
-    assert!(!branch_exists(&w.main, "sand"), "its empty branch went too");
+    assert!(branch_exists(&w.main, "sand"), "its branch stays");
     let task = w.store.find_task("demo-sand").unwrap();
     let row = task.map(|task| w.store.worktree_of(task.id).unwrap().unwrap());
     assert_eq!(row.unwrap().state, "removed", "recorded");
@@ -453,7 +453,7 @@ mod kept {
     use super::*;
 
     const FILES: [(&str, &str); 6] = [
-        (".gitignore", "target/\n*.log\n"),
+        (".gitignore", "target/\n*.log\n!keep.log\n"),
         ("a.txt", "a\n"),
         ("b.txt", "b\n"),
         ("docs/.gitignore", "draft.md\n"),
@@ -810,6 +810,145 @@ mod kept {
         assert_eq!(item.owner, "helper of demo-sand", "{item:?}");
         assert!(!folder.exists() && !own.exists(), "both gone");
         assert!(w.store.kept_worktrees().unwrap().is_empty(), "no row left");
+    }
+
+    #[test]
+    fn a_repository_in_an_ignored_folder_keeps_the_worktree_unless_a_build_made_it() {
+        for is_forgotten in [false, true] {
+            let (mut w, folder) = kept_world();
+            common::new_repo(&folder.join("target").join("fixture"));
+            let clone = folder.join("clone.log");
+            common::new_repo(&clone);
+            if is_forgotten {
+                forget(&w, &folder);
+            }
+            stays(&mut w, &folder, "clone.log");
+            assert!(clone.join(".git").is_dir(), "untouched");
+            std::fs::remove_dir_all(&clone).unwrap();
+            goes(&mut w, &folder);
+        }
+    }
+
+    #[test]
+    fn a_file_an_ignore_file_takes_back_counts_as_work() {
+        let (mut w, folder) = kept_world();
+        forget(&w, &folder);
+        write(&folder, "keep.log", "mine");
+        stays(&mut w, &folder, "keep.log");
+    }
+
+    #[test]
+    fn a_folder_that_is_another_repository_stays() {
+        let (mut w, folder) = kept_world();
+        forget(&w, &folder);
+        let other = w.root.join("other");
+        common::new_repo(&other);
+        std::fs::write(folder.join(".git"), "gitdir: ../other/.git\n").unwrap();
+        stays(&mut w, &folder, "another repository");
+        std::fs::remove_file(folder.join(".git")).unwrap();
+        std::fs::rename(other.join(".git"), folder.join(".git")).unwrap();
+        stays(&mut w, &folder, "another repository");
+        assert!(folder.join(".git").is_dir(), "its history stays");
+    }
+
+    #[test]
+    fn a_submodule_keeps_the_worktree() {
+        let (mut w, folder) = kept_world();
+        let link = format!("160000,{},sub", rev(&folder, "HEAD"));
+        git(&folder, &["update-index", "--add", "--cacheinfo", &link]);
+        git(&folder, &["commit", "-q", "-m", "a submodule"]);
+        std::fs::create_dir(folder.join("sub")).unwrap();
+        stays(&mut w, &folder, "a submodule");
+        write(&folder, "new.txt", "new");
+        stays(&mut w, &folder, "a submodule");
+    }
+
+    #[test]
+    fn a_tag_that_cannot_be_made_leaves_the_folder_and_reports_the_failure() {
+        for (blocker, is_dirty) in [("backup/sand/x", false), ("backup/sand-work/x", true)] {
+            let (mut w, folder) = kept_world();
+            git(&w.main, &["tag", blocker]);
+            if is_dirty {
+                write(&folder, "new.txt", "new");
+            }
+            let outcome = real(&mut w, &folder);
+            assert!(
+                matches!(outcome, Outcome::Failed { .. }),
+                "{blocker}: {outcome:?}"
+            );
+            assert!(folder.join("a.txt").exists(), "{blocker}: nothing deleted");
+            assert_eq!(state_of(&w), "kept", "{blocker}: still kept");
+        }
+    }
+
+    #[test]
+    fn a_running_session_and_an_open_worktree_inside_keep_the_folder() {
+        let (mut w, folder) = kept_world();
+        let session = |w: &World, state: &str| {
+            rusqlite::Connection::open(w.home.store_path())
+                .unwrap()
+                .execute("UPDATE sessions SET state = ?1", [state])
+                .unwrap();
+        };
+        session(&w, "live");
+        stays(&mut w, &folder, "still runs");
+        session(&w, "ended");
+        let live = spawn_task(&mut w, "rock", false);
+        let inside = format!(
+            "{}/target/part",
+            folder.display().to_string().replace('\\', "/")
+        );
+        w.store
+            .record_helper_worktree(live.id, &inside, "part", Actor::User)
+            .unwrap();
+        stays(&mut w, &folder, "demo-rock");
+    }
+
+    #[test]
+    fn a_worktree_the_user_said_to_keep_stays() {
+        let (mut w, folder) = kept_world();
+        let task = w.store.find_task("demo-sand").unwrap().unwrap();
+        w.store
+            .open_topic_ask(
+                task.id,
+                "worktree",
+                "keep or delete?",
+                &["Keep it".to_owned(), "Delete it".to_owned()],
+                Actor::Tick,
+            )
+            .unwrap();
+        let ask = w.store.topic_ask(task.id, "worktree").unwrap().unwrap();
+        w.store.answer_ask(ask.id, "Keep it", Actor::User).unwrap();
+        stays(&mut w, &folder, "answered Keep");
+        w.store.set_ask_topic(ask.id, "worktree-handled").unwrap();
+        stays(&mut w, &folder, "answered Keep");
+    }
+
+    #[test]
+    fn a_missing_folder_that_may_come_back_stays_on_record() {
+        let left = |w: &mut World, why: &str| {
+            let task = w.store.find_task("demo-sand").unwrap().unwrap();
+            let path = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
+            let report = run(w, false, false);
+            let reason = left_reason(entry(&report, &path));
+            assert!(reason.contains(why), "{why}: {reason}");
+            assert_eq!(state_of(w), "kept", "{why}: still kept");
+        };
+        let (mut w, folder) = kept_world();
+        lock(&w, &folder, "on a removable disk");
+        std::fs::remove_dir_all(&folder).unwrap();
+        left(&mut w, "removable disk");
+
+        let (mut w, _folder) = kept_world();
+        let away = w.root.join("unplugged").join("demo-sand");
+        rusqlite::Connection::open(w.home.store_path())
+            .unwrap()
+            .execute(
+                "UPDATE worktrees SET path = ?1",
+                [away.display().to_string().replace('\\', "/")],
+            )
+            .unwrap();
+        left(&mut w, "can be reached");
     }
 
     #[cfg(windows)]

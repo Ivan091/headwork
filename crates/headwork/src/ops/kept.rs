@@ -192,8 +192,8 @@ fn record(store: &mut Store, env: &Env<'_>, kept: &KeptWorktree, end: &KeptEnd) 
     Ok(())
 }
 
-/// Why the folder is not to be touched: its task is not closed or has a running session, the user said to keep it, or a task that is not closed
-/// records the same folder or one inside it.
+/// Why the folder is not to be touched: its task is not closed or has a running session, the user said to keep it, or a
+/// task that is not closed records the same folder or one inside it.
 fn in_use(store: &Store, kept: &KeptWorktree) -> Result<Option<String>> {
     let task = store.task(kept.task)?;
     let session_live = store.session_of(task.id)?.is_some_and(|session| {

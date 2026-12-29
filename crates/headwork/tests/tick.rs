@@ -2714,6 +2714,20 @@ fn a_folder_removed_by_hand_clears_its_finding_within_the_day() {
 }
 
 #[test]
+fn a_missing_folder_that_cannot_be_recorded_removed_is_tried_once_a_day() {
+    let mut w = world();
+    let (_task, dir) = kept_for_good(&mut w);
+    let main = w.dir.path().join("demo");
+    git(&main, &["worktree", "lock", dir.to_str().unwrap()]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    for _ in 0..3 {
+        run_tick(&mut w);
+    }
+    assert_eq!(count(&w, "kept-worktree-left"), 1, "one try a day");
+    assert!(kept_finding(&w).is_some(), "the finding stands");
+}
+
+#[test]
 fn a_kept_worktree_without_a_finding_gets_one() {
     let mut w = world();
     let (task, _dir) = kept_for_good(&mut w);
@@ -2828,6 +2842,7 @@ fn a_failed_delete_keeps_the_worktree_with_a_finding_instead_of_asking_again() {
     assert!(dir.exists(), "kept");
     run_tick(&mut w);
     assert_eq!(count(&w, "ask-opened"), opened, "no new ask");
+    assert!(!dir.exists(), "the next pass saves and removes it");
     assert_eq!(count(&w, "worktree-kept"), 1, "one finding");
 }
 
@@ -2843,6 +2858,11 @@ fn answering_keep_to_an_older_ask_keeps_the_worktree_and_closes() {
     run_tick(&mut w);
     assert!(dir.exists(), "kept");
     assert_eq!(state(&w, &task), TaskState::Closed, "closed");
+    run_tick(&mut w);
+    assert!(dir.join("scratch.txt").exists(), "still kept");
+    let detail = kept_finding(&w).unwrap();
+    assert!(detail.contains("answered Keep"), "says why: {detail}");
+    assert_eq!(told(&w, "could not remove the worktree"), 0, "not told");
 }
 
 fn notified(w: &World, needle: &str) -> bool {
