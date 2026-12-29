@@ -1780,7 +1780,7 @@ struct SpawnArgs {
     review: Option<u8>,
     /// Whether the worker merges its own pull request once the review passed and the gate is green: `ask` or
     /// `auto` (refused only in a project with `merge = "human"`);
-    /// absent, the flag table's: `auto` at every review level unless the kind is a `done_check` kind, else `ask`.
+    /// absent, the flag table's: `auto` at every review level, `ask` in a `merge = "human"` project.
     #[arg(long, value_parser = one_of::<MergeMode>())]
     merge: Option<MergeMode>,
     /// Removed: nobody records who chose the flags.
@@ -3175,7 +3175,7 @@ fn spawn_command(
         args.ask_close.then_some(CloseMode::Confirm),
         args.review,
         args.merge,
-        headwork::ops::flags::merge_facts(ctx.config, &project, &kind),
+        headwork::ops::flags::merge_facts(ctx.config, &project),
     )?;
     let request = SpawnRequest {
         request: TaskRequest {

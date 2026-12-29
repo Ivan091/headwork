@@ -1,7 +1,6 @@
 //! The headwork side of the video flow (`docs/video-flow.md`).
 //!
-//! The phone push of me-studio's outbox and the done check of video tasks. Pure: the tick and `done` read the file and run
-//! the command, these functions decide.
+//! The phone push of me-studio's outbox. Pure: the tick reads the file, these functions decide.
 
 use serde::Deserialize;
 
@@ -59,76 +58,6 @@ pub fn new_entries(content: &str, last_sent: Option<&str>) -> Vec<OutboxEntry> {
         .and_then(|id| entries.iter().rposition(|entry| entry.id == id))
         .map_or_else(|| entries.len().saturating_sub(1), |at| at + 1);
     entries.into_iter().skip(after).collect()
-}
-
-/// What the done check of a task says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DoneVerdict {
-    /// Every scene is acknowledged: `done` passes.
-    Acknowledged,
-    /// These scenes wait: `done` is refused.
-    Waiting(Vec<String>),
-    /// The check could not tell: `done` passes and says so.
-    Unknown(String),
-}
-
-#[derive(Deserialize)]
-struct AckReport {
-    #[serde(default)]
-    scenes: Vec<AckScene>,
-}
-
-#[derive(Deserialize)]
-struct AckScene {
-    scene: String,
-    #[serde(default)]
-    stage: Option<String>,
-    #[serde(default)]
-    on_master: bool,
-    #[serde(default)]
-    acknowledged: bool,
-}
-
-impl AckScene {
-    fn line(&self) -> String {
-        let stage = match (&self.stage, self.on_master) {
-            (Some(stage), _) => stage.replace('_', " "),
-            (None, false) => "not on master yet".to_owned(),
-            (None, true) => "on master, stage unknown".to_owned(),
-        };
-        format!("{}: {stage}", self.scene)
-    }
-}
-
-/// Reads the exit code and standard output of `me-studio pipeline-ack --json`: 0 acknowledged, 1 waiting (the waiting
-/// scene lines come from the JSON), anything else, or no exit code, could not tell.
-#[must_use]
-pub fn done_verdict(exit: Option<i32>, stdout: &str, stderr: &str) -> DoneVerdict {
-    match exit {
-        Some(0) => DoneVerdict::Acknowledged,
-        Some(1) => {
-            let waiting: Vec<String> = serde_json::from_str::<AckReport>(stdout)
-                .map(|report| {
-                    report
-                        .scenes
-                        .iter()
-                        .filter(|scene| !scene.acknowledged)
-                        .map(AckScene::line)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if waiting.is_empty() {
-                DoneVerdict::Waiting(vec![format!(
-                    "the check exited 1 and named no scene; its output: {}",
-                    stdout.trim()
-                )])
-            } else {
-                DoneVerdict::Waiting(waiting)
-            }
-        }
-        Some(code) => DoneVerdict::Unknown(format!("the check exited {code} ({})", stderr.trim())),
-        None => DoneVerdict::Unknown("the check ended without an exit code".to_owned()),
-    }
 }
 
 #[cfg(test)]
@@ -198,71 +127,8 @@ mod tests {
     }
 
     #[test]
-    fn a_scene_on_master_without_a_stage_is_not_called_unmerged() {
-        let json =
-            r#"{"scenes":[{"scene":"c","stage":null,"on_master":true,"acknowledged":false}]}"#;
-        assert_eq!(
-            done_verdict(Some(1), json, ""),
-            DoneVerdict::Waiting(vec!["c: on master, stage unknown".to_owned()]),
-            "on_master is read"
-        );
-    }
-
-    #[test]
     fn text_joins_title_and_message() {
         let entry = new_entries(&line("a"), None).remove(0);
         assert_eq!(entry.text(), "T: M", "title and message");
-    }
-
-    #[test]
-    fn exit_zero_passes() {
-        assert_eq!(
-            done_verdict(Some(0), "", ""),
-            DoneVerdict::Acknowledged,
-            "all acknowledged"
-        );
-    }
-
-    #[test]
-    fn exit_one_lists_the_waiting_scenes() {
-        let json = r#"{"project":"me-sim","all_acknowledged":false,"scenes":[
-            {"scene":"a","stage":"public","on_master":true,"acknowledged":true},
-            {"scene":"b","stage":"needs_review","on_master":true,"acknowledged":false},
-            {"scene":"c","stage":null,"on_master":false,"acknowledged":false}]}"#;
-        assert_eq!(
-            done_verdict(Some(1), json, ""),
-            DoneVerdict::Waiting(vec![
-                "b: needs review".to_owned(),
-                "c: not on master yet".to_owned()
-            ]),
-            "only the waiting scenes"
-        );
-    }
-
-    #[test]
-    fn exit_one_with_unreadable_output_still_refuses() {
-        assert!(
-            matches!(
-                done_verdict(Some(1), "garbage", ""),
-                DoneVerdict::Waiting(_)
-            ),
-            "refuses"
-        );
-    }
-
-    #[test]
-    fn exit_two_and_other_do_not_block() {
-        assert!(
-            matches!(done_verdict(Some(2), "", "boom"), DoneVerdict::Unknown(m) if m.contains("boom")),
-            "exit 2"
-        );
-        assert!(
-            matches!(done_verdict(Some(9), "", ""), DoneVerdict::Unknown(_)),
-            "other code"
-        );
-        assert!(
-            matches!(done_verdict(None, "", ""), DoneVerdict::Unknown(_)),
-            "no code"
-        );
     }
 }

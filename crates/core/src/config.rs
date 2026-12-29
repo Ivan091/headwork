@@ -29,9 +29,6 @@ pub enum ConfigError {
     /// A command needs a project and the config names none.
     #[error("no projects: register one with `headwork project add [path]`")]
     NoProjects,
-    /// A project's `done_check` names no task kind or has no command, which would switch the gate off silently.
-    #[error("project `{0}`: done_check needs at least one kind and a command")]
-    EmptyDoneCheck(ProjectName),
     /// A template names an unknown placeholder or leaves a brace open.
     #[error("project `{project}`, {field}: {problem}")]
     Template {
@@ -712,6 +709,11 @@ pub struct RetiredKey {
 /// Every key the config accepts with a warning and no effect, or as an old spelling of a current key.
 pub const RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey {
+        path: "project.*.done_check",
+        since: "2026-12-29",
+        replacement: None,
+    },
+    RetiredKey {
         path: "dispatch.max_analyzers",
         since: "2026-12-29",
         replacement: None,
@@ -1282,9 +1284,6 @@ pub struct ProjectConfig {
     /// Review requirements.
     #[serde(default)]
     pub review: ReviewConfig,
-    /// A command that must accept the scenes a task names before its `done` passes.
-    #[serde(default)]
-    pub done_check: Option<DoneCheckConfig>,
     /// Commands that must run as registered jobs.
     #[serde(default)]
     pub long_jobs: Vec<String>,
@@ -1377,16 +1376,6 @@ impl ExtraWritable {
     pub fn applies_to(&self, kind: &str) -> bool {
         self.kinds.is_empty() || self.kinds.iter().any(|own| own == kind)
     }
-}
-
-/// `done_check` of a project: `command` plus the scenes the task names in `done`, run for the listed task kinds only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DoneCheckConfig {
-    /// The task kinds the check applies to.
-    pub kinds: Vec<String>,
-    /// The program and its leading arguments; the scenes follow as further arguments.
-    pub command: Vec<String>,
 }
 
 /// `review` of a project.
@@ -2058,15 +2047,6 @@ impl Config {
 
 impl ProjectConfig {
     fn validate(&self, name: &ProjectName) -> Result<(), ConfigError> {
-        if self.done_check.as_ref().is_some_and(|check| {
-            check.kinds.is_empty()
-                || check
-                    .command
-                    .first()
-                    .is_none_or(|program| program.trim().is_empty())
-        }) {
-            return Err(ConfigError::EmptyDoneCheck(name.clone()));
-        }
         if let Some(repo) = self.allowed_repos.iter().find(|repo| !repo.is_valid()) {
             return Err(ConfigError::BadRepo {
                 project: name.clone(),

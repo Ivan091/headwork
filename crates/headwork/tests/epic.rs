@@ -3541,7 +3541,7 @@ fn spawn_as_user(store: &mut Store, env: &Env<'_>, args: &Value) -> anyhow::Resu
         None,
         None,
         None,
-        headwork::ops::flags::merge_facts(env.config, &project, &kind),
+        headwork::ops::flags::merge_facts(env.config, &project),
     )?;
     let incoming = env.home.root().join("incoming");
     std::fs::create_dir_all(&incoming)?;

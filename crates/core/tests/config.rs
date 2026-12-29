@@ -274,6 +274,25 @@ fn every_retired_key_path_is_stripped_before_parsing_and_reported() {
 }
 
 #[test]
+fn a_config_with_a_done_check_table_still_loads_and_no_longer_counts_its_kinds() {
+    let text = "[machine]
+[project.me-sim]
+main = \"/m\"
+[project.me-sim.done_check]
+kinds = [\"video\"]
+command = [\"me-studio\", \"pipeline-ack\"]
+";
+    let config = Config::parse(text, "old").unwrap();
+    assert_eq!(retired_paths(text), ["project.me-sim.done_check"]);
+    let kinds: Vec<_> = config
+        .lint()
+        .into_iter()
+        .filter(|found| found.id == "kinds-known")
+        .collect();
+    assert!(!format!("{kinds:?}").contains("video"), "{kinds:?}");
+}
+
+#[test]
 fn a_config_naming_a_deleted_rule_and_its_keys_still_loads() {
     let text = "[watch]
 growth_limit_gb_per_min = 1
@@ -1099,7 +1118,7 @@ fn lint_kinds_known_table() {
     use headwork_core::config_lint::LintStatus::{Fail, Warn};
     type Edit = fn(&mut Config);
     type Expect = Vec<(headwork_core::config_lint::LintStatus, &'static str)>;
-    let table: [(&str, Edit, Expect); 9] = [
+    let table: [(&str, Edit, Expect); 8] = [
         ("defaults", |_| {}, vec![]),
         (
             "a lone misspelling",
@@ -1148,11 +1167,6 @@ fn lint_kinds_known_table() {
                     .insert("weird".to_owned(), "code".to_owned());
             },
             vec![(Warn, "reviews.flows")],
-        ),
-        (
-            "an unknown done_check kind",
-            |c| with_project(c, "done_check = { kinds = [\"rendr\"], command = [\"x\"] }"),
-            vec![(Warn, "project.p.done_check.kinds")],
         ),
     ];
     for (name, edit, expected) in table {

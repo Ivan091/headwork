@@ -118,12 +118,6 @@ impl Config {
                 format!("project.{name}.jobs"),
                 project.jobs.keys().map(String::as_str).collect(),
             ));
-            if let Some(check) = &project.done_check {
-                lists.push((
-                    format!("project.{name}.done_check.kinds"),
-                    check.kinds.iter().map(String::as_str).collect(),
-                ));
-            }
             for (index, extra) in project.extra_writable.iter().enumerate() {
                 lists.push((
                     format!("project.{name}.extra_writable[{index}].kinds"),

@@ -85,11 +85,10 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | review level | 0 none; 1 light (the default); 2 standard, with a verify stage; 3 strict, with challengers, a second round and Opus. |
 | review flow | A TOML graph of nodes; the flows are `code` and `plan`. |
 | review finding | Severity `important`, `nit` or `doubt`. States run from `open` to `fixed`, `disputed`, `asked`, `user-kept`, and so on. |
-| merge flag (task) | `ask` or `auto`. The flag table gives `auto` unless the kind is a `done_check` kind or the project's merge policy is `human`; `MergeMode::default()` (`ask`) is only the type's fallback and no task takes it from there. Rules, `spawn --help` and `docs/decisions/2026-12-09-one-merge-flow.md` agree. |
+| merge flag (task) | `ask` or `auto`. The flag table gives `auto` unless the project's merge policy is `human`; `MergeMode::default()` (`ask`) is only the type's fallback and no task takes it from there. Rules, `spawn --help` and `docs/decisions/2026-12-09-one-merge-flow.md` agree. |
 | merge policy (project) | `deliver` (the default) or `human`. A `human` project refuses `auto`, so its tasks are `ask`. |
 | gate | `headwork gate run cpu|gpu -- <cmd>`. |
 | checks | The project's CI and its required `gate` job (the name is GitHub's; the word "gate" in headwork means only the CPU/GPU gate). |
-| your check (`done_check`) | You judge a render before it merges. |
 | merged grace | The tick closes a merged, clean, idle task after 10 minutes. |
 
 ## Asks and reporting
@@ -139,7 +138,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | the item stage "review" after an analysis | `decision` |
 | lead | task (its extra sessions are parts); `rules/lead.md` and stored values keep the name |
 | keep task | standing session |
-| gate (CI), gate (`done_check`) | checks, your check |
+| gate (CI) | checks |
 | park (an item), tick finding | `backlog later`, tick condition |
 
 ## Words with several meanings

@@ -1,11 +1,10 @@
 id = "2026-11-27-video-flow"
-title = "Phone push of me-studio's outbox and the done check of video tasks"
+title = "Phone push of me-studio's outbox"
 since = "2026-11-27"
 requires = ["headwork"]
-why = """The tick pushes each new line of me-studio's push outbox to the phone when [machine] push_outbox names the file, \
-and a project's done_check (kinds, command) makes `done` of those task kinds run me-studio's pipeline-ack on the scenes \
-the task names (docs/video-flow.md). Both keys are optional: a machine that sets neither is unchanged. The machine that \
-publishes sets them."""
+why = """The tick pushes each new line of me-studio's push outbox to the phone when [machine] push_outbox names the file \
+(docs/video-flow.md). The key is optional: a machine that does not set it is unchanged. The machine that publishes sets \
+it."""
 check = "headwork doctor"
 
 [[step]]

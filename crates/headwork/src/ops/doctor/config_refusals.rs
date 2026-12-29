@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use headwork_core::config::{
-    Delivery, DoneCheckConfig, ExtraWritable, ProjectConfig, Repo, TaskVars, WorktreeCommand,
+    Delivery, ExtraWritable, ProjectConfig, Repo, TaskVars, WorktreeCommand,
 };
 use headwork_core::config_lint::{ConfigLint, LintStatus};
 use headwork_core::{Config, Model};
@@ -232,22 +232,11 @@ fn project_scripts(d: &Doctor<'_>, config: &Config) -> Check {
                 )),
             }
         }
-        if let Some(DoneCheckConfig { command, .. }) = &project.done_check {
-            let program = program_of(command.iter().map(String::as_str));
-            if resolve(d, program, &main) != Resolved::Found {
-                findings.warn(format!(
-                    "project `{name}`: `done_check.command` `{}` does not resolve in {main_text} or on PATH, \
-                     so the check answers only Unsure",
-                    command.join(" ")
-                ));
-            }
-        }
     }
     findings.into_check(
         "project-scripts",
-        "the delivery, worktree and done-check programs resolve",
-        "fix `deliver`, `worktree_new`, `worktree_remove` or `done_check.command` under `[project.<name>]`, \
-         or add the script to the main checkout",
+        "the delivery and worktree programs resolve",
+        "fix `deliver`, `worktree_new` or `worktree_remove` under `[project.<name>]`, or add the script to the main checkout",
     )
 }
 
