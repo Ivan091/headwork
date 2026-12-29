@@ -201,14 +201,17 @@ install` downloads `zj_radar.wasm` (SHA-256 pinned in `ops/sidebar.rs`; a wrong 
 beside the layout `sidebar.kdl`: the sidebar on the left in a bordered pane 23% wide (49 columns on a 213-column
 terminal, where all 40 characters zj-radar keeps of a tab name fit; a narrower terminal cuts more; a fixed 50 left no
 room in a session with no client, which was then never made), the status bar without a border, no tab bar, `session_tree
-"false"`, `naming "off"` (else the plugin renames tabs, and headwork finds tabs by name), `notify "false"` and `density
-"comfortable"`. The default density `cards` paints its own panel, bluish when the panes report no colours, as they do on
+"false"`, `naming "off"` (else the plugin renames tabs, and headwork finds tabs by name), `notify "false"`, `density
+"comfortable"`, `header "false"` and `glyphs "nerd"`. The header is off because its rule draws a diamond that moves while a
+tab works, and the plugin can only remove the whole header (title, tab count, needs-you count and rule) with it. The
+Nerd Font icons are on because the plain Claude mark is missing from some fonts and then shows as a green emoji box; so
+the terminal needs a [Nerd Font](https://www.nerdfonts.com), without which the icons are empty boxes. The default density `cards` paints its own panel, bluish when the panes report no colours, as they do on
 Windows; `comfortable` keeps the terminal's background. It never writes Zellij's `permissions.kdl`: grant once in the
 sidebar (Alt+h, then y). `doctor` `zellij-sidebar` checks the plugin, the layout and that each headwork session has the
 sidebar pane; a session made before has none until it is restarted. Only `sidebar install` writes the layout, not
 `headwork update`, so rerun it after the layout changes; sessions made before keep their old one. Tabs opened before the
 permission grant can go on saying "needs permission"; reload them with `zellij -s <session> action
-start-or-reload-plugin -c session_tree=false,naming=off,notify=false,density=comfortable
+start-or-reload-plugin -c session_tree=false,naming=off,notify=false,density=comfortable,header=false,glyphs=nerd
 file:<home>/zellij/zj_radar.wasm` (`doctor` `zellij-sidebar` does not see this state).
 
 `session_tree` stays off, so with `zellij_sessions = "project"` the sidebar lists only its own session's tabs; only `"one"`
@@ -230,8 +233,8 @@ shows everything in one place (`docs/decisions/2026-12-24-one-session-with-sideb
   run belongs in `job_start`. The payload is `status` `running` with `tasks` `{"snapshot": true, "items": [...]}`, each item
   `holds: true`, at most 16, ids cut to 32 and labels to 64 characters; a label is the call's description or the job's
   label, else `background command`, `monitor`, `background agent` or `workflow`, never a command line. `source` is `server`
-  instead of `claude`: the pane row shows a steady `⋯` with a line for each task, and the tab row a steady yellow `▸`
-  where a working session spins (the plugin has no other way to tell them apart there). The pane's `✳` mark reads `❯`
+  instead of `claude`: the pane row shows a steady hourglass with a line for each task, and the tab row a steady yellow `▸`
+  where a working session spins (the plugin has no other way to tell them apart there). The pane's robot mark reads `❯`
   meanwhile, and a tab that also holds a working pane spins.
 - **Ended work.** The plugin keeps a task line after a snapshot without it, and only `idle` drops it. So the ids shown
   waiting are kept in `<home>/zellij/waiting/<session>`, and an `idle` state goes first when one of them is gone. Work can

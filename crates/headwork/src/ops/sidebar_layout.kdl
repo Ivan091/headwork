@@ -7,6 +7,8 @@ layout {
                     naming "off"
                     notify "false"
                     density "comfortable"
+                    header "false"
+                    glyphs "nerd"
                 }
             }
             children
@@ -24,6 +26,8 @@ layout {
                     naming "off"
                     notify "false"
                     density "comfortable"
+                    header "false"
+                    glyphs "nerd"
                 }
             }
             pane focus=true
@@ -41,6 +45,8 @@ layout {
                     naming "off"
                     notify "false"
                     density "comfortable"
+                    header "false"
+                    glyphs "nerd"
                 }
             }
             children
