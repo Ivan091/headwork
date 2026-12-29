@@ -1,5 +1,5 @@
 //! What the analysis runner reads and writes (`docs/backlog.md`, section 17a): the ideas never worked on that may get an
-//! analyzer, how many analyzers live, and the claim that keeps two pumps from starting more than the cap.
+//! analyzer, and the claim that keeps two pumps from starting one idea twice.
 
 use headwork_core::Actor;
 use headwork_core::backlog::BacklogItem;
@@ -11,11 +11,10 @@ use crate::{Store, StoreError};
 
 /// The event of an analysis runner claim (`item`), written before the analyzer's spawn.
 ///
-/// It holds a slot of `[dispatch] max_analyzers` until the spawn links the analyzer, or for [`CLAIM_HOLD_S`] seconds when
-/// it never does.
+/// It keeps the item from a second claim for [`CLAIM_HOLD_S`] seconds.
 pub const EVENT_ANALYSIS_CLAIMED: &str = "analysis-claimed";
 
-/// The event of an analysis runner claim given back (`item`): another analyzer took the slot before the item's own started.
+/// The event of an analysis runner claim given back (`item`): a live task took the item before its analyzer started.
 pub const EVENT_ANALYSIS_CLAIM_RELEASED: &str = "analysis-claim-released";
 
 /// The event of an analysis runner pass, or a start inside it, that failed (`error`); the pass goes on where it can.
@@ -27,11 +26,11 @@ pub const EVENT_ANALYSIS_RUNNER_OK: &str = "analysis-runner-ok";
 /// The event of an analyzer start that failed after its claim (`item`, `error`, `launched`: whether its task existed and failed at
 /// launch, which holds the other ideas of the project back).
 ///
-/// It releases the claim's slot at once and keeps the item out of the runner's ideas for [`RETRY_AFTER_S`] seconds, so the
+/// It keeps the item out of the runner's ideas for [`RETRY_AFTER_S`] seconds, so the
 /// other ideas get their turn.
 pub const EVENT_ANALYSIS_START_FAILED: &str = "analysis-start-failed";
 
-/// How long a claim no analyzer took still holds its slot: a spawn takes seconds, so an older one was cut off.
+/// How long a claim no analyzer took still holds its item: a spawn takes seconds, so an older one was cut off.
 pub const CLAIM_HOLD_S: u32 = 600;
 
 /// How long an idea whose analyzer failed to start waits before the runner tries it again.
@@ -63,50 +62,10 @@ const CANDIDATE: &str = "t.parent_id IS NULL AND t.owner = 'agent' AND t.status 
 /// What an analysis claim found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisClaim {
-    /// The slot is held for the item; the caller spawns its analyzer.
+    /// The item is claimed; the caller spawns its analyzer.
     Claimed,
-    /// No analyzer is to start for the item now, and why: it is no longer an idea, the cap is reached.
+    /// No analyzer is to start for the item now, and why: it is no longer an idea, or it is claimed already.
     Skipped(String),
-}
-
-/// The analyzers that hold a slot: tasks not over that a move of kind `analyze` linked to an item, whoever started them,
-/// plus claims younger than [`CLAIM_HOLD_S`] whose item no analyze move and no failed start followed; a claim of the item
-/// `except` is left out.
-fn holding(conn: &Connection, except: Option<i64>) -> Result<u32, StoreError> {
-    let count: i64 = conn.query_row(
-        "SELECT
-           (SELECT count(DISTINCT k.id) FROM events e JOIN tasks k ON k.id = json_extract(e.data, '$.task')
-            WHERE e.type = ?1 AND json_valid(e.data) AND json_extract(e.data, '$.kind') = 'analyze'
-            AND k.state NOT IN ('closed', 'dropped', 'failed'))
-         + (SELECT count(*) FROM events c WHERE c.type = ?2
-            AND c.at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?3 || ' seconds')
-            AND json_extract(c.data, '$.item') IS NOT ?5
-            AND NOT EXISTS (SELECT 1 FROM events e WHERE e.type = ?1 AND e.id > c.id AND json_valid(e.data)
-                            AND json_extract(e.data, '$.item') = json_extract(c.data, '$.item')
-                            AND json_extract(e.data, '$.kind') = 'analyze')
-            AND NOT EXISTS (SELECT 1 FROM events f WHERE f.type IN (?4, ?6) AND f.id > c.id
-                            AND json_extract(f.data, '$.item') = json_extract(c.data, '$.item')))",
-        params![
-            EVENT_BACKLOG_MOVED,
-            EVENT_ANALYSIS_CLAIMED,
-            CLAIM_HOLD_S,
-            EVENT_ANALYSIS_START_FAILED,
-            except,
-            EVENT_ANALYSIS_CLAIM_RELEASED
-        ],
-        |row| row.get(0),
-    )?;
-    Ok(u32::try_from(count).unwrap_or(u32::MAX))
-}
-
-/// Refuses an analyzer of item `id` while `max` others hold a slot. Its own claim does not count, so the runner that holds it is
-/// stopped only by an analyzer that took the slot after the claim.
-pub(crate) fn check_cap(conn: &Connection, id: i64, max: u32) -> Result<(), StoreError> {
-    let others = holding(conn, Some(id))?;
-    if others >= max {
-        return Err(StoreError::AnalyzersFull { id, others, max });
-    }
-    Ok(())
 }
 
 fn is_candidate(conn: &Connection, id: i64) -> Result<bool, StoreError> {
@@ -166,30 +125,14 @@ impl Store {
         Ok(items)
     }
 
-    /// How many analyzers hold a slot of `[dispatch] max_analyzers`: live analyzers, whoever started them, and fresh claims
-    /// no analyzer took yet.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn analyzers_holding(&self) -> Result<u32, StoreError> {
-        holding(&self.conn, None)
-    }
-
-    /// Claims a slot for the analyzer of item `id`: in one immediate transaction it reads the item again and logs
-    /// [`EVENT_ANALYSIS_CLAIMED`] as `by`. It skips, writing nothing, unless the item is still an idea the runner may take,
-    /// no fresh claim holds it already, and fewer than `max` (0: none at all) analyzers hold a slot. A second pump then
-    /// counts the claim and stops at the cap.
+    /// Claims item `id` for its analyzer: in one immediate transaction it reads the item again and logs
+    /// [`EVENT_ANALYSIS_CLAIMED`] as `by`. It skips, writing nothing, unless the item is still an idea the runner may take and
+    /// no fresh claim holds it already, so a second pump does not start it again.
     ///
     /// # Errors
     ///
     /// Returns [`StoreError::UnknownBacklogItem`] when there is no such item, or a read or write error.
-    pub fn claim_analysis(
-        &mut self,
-        id: i64,
-        max: u32,
-        by: Actor,
-    ) -> Result<AnalysisClaim, StoreError> {
+    pub fn claim_analysis(&mut self, id: i64, by: Actor) -> Result<AnalysisClaim, StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -203,16 +146,6 @@ impl Store {
         if claimed_lately(&tx, id)? {
             return Ok(AnalysisClaim::Skipped(format!("#{id} is claimed already")));
         }
-        let now = holding(&tx, None)?;
-        if now >= max {
-            return Ok(AnalysisClaim::Skipped(format!(
-                "{now} analyzers hold a slot, max_analyzers {max}"
-            )));
-        }
-        if let Some(why) = crate::column_limits::in_progress_refusal(&tx, by, "analysis", id, 0)? {
-            tx.commit()?;
-            return Ok(AnalysisClaim::Skipped(why));
-        }
         insert_event(
             &tx,
             by,
@@ -225,7 +158,7 @@ impl Store {
         Ok(AnalysisClaim::Claimed)
     }
 
-    /// Gives the claim of item `id` back ([`EVENT_ANALYSIS_CLAIM_RELEASED`]): its slot is free, and the item may be claimed again.
+    /// Gives the claim of item `id` back ([`EVENT_ANALYSIS_CLAIM_RELEASED`]): the item may be claimed again.
     ///
     /// # Errors
     ///
@@ -241,8 +174,8 @@ impl Store {
         )
     }
 
-    /// Records that the analyzer start of claimed item `id` failed with `error` ([`EVENT_ANALYSIS_START_FAILED`]): the claim's
-    /// slot is free at once and the item waits [`RETRY_AFTER_S`] seconds.
+    /// Records that the analyzer start of claimed item `id` failed with `error` ([`EVENT_ANALYSIS_START_FAILED`]): the item
+    /// waits [`RETRY_AFTER_S`] seconds.
     ///
     /// # Errors
     ///

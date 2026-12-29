@@ -60,7 +60,7 @@ fn world_with(items: &str, plan_folder: bool) -> World {
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n{items}"
     );
     let mut config = Config::parse_tuned(&text, "test").unwrap();
-    config.dispatch.max_analyzers = 0;
+    config.dispatch.analysis_runner = false;
     config.dispatch.max_in_progress_per_project = 0;
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()

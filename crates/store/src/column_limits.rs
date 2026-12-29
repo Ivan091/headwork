@@ -42,8 +42,8 @@ fn limit_of(conn: &Connection, column: ColumnKey) -> Result<Option<u32>, StoreEr
 
 /// What the In progress column holds, as far as one transaction can tell: the plain items in progress whose task is not
 /// parked, interrupted, failed, dropped or closed (an item in progress with no task counts: it is a claim whose task is
-/// being spawned), leaving out the cards that do not hold a place: items under analysis (the board puts them in Analyze,
-/// and `[dispatch] max_analyzers` limits them), standing sessions (the board puts them in Standing, and `[standing] max`
+/// being spawned), leaving out the cards that do not hold a place: items under analysis (the board puts them in Analyze),
+/// standing sessions (the board puts them in Standing, and `[standing] max`
 /// limits them) and tasks that only wait on the user (`queries::task_waits_sql`). Fresh
 /// analysis claims no analyzer took yet are left out too: the board shows their items in the backlog. Epics, which are
 /// lanes, are not counted. It counts what the board's In progress column counts as active, but an epic under analysis.
@@ -109,7 +109,7 @@ pub struct WipFull<'a> {
     pub count: usize,
     /// Its limit.
     pub limit: u32,
-    /// The runner that skipped a candidate: `item`, `epic` or `analysis`.
+    /// The runner that skipped a candidate: `item` or `epic`.
     pub runner: &'a str,
     /// The candidate it skipped.
     pub item: Option<i64>,

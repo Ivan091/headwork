@@ -1,5 +1,7 @@
 # 2026-12-20: proposals go straight to analysis
 
+Superseded in part on 2026-12-29: there is no analyzer cap any more (`2026-12-29-analyses-without-a-limit.md`).
+
 Backlog #920, variant B. Supersedes "Lead proposals" in `2026-12-07-start-holds.md`.
 
 ## Evidence

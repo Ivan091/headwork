@@ -67,7 +67,7 @@ fn world_with(epics: &str, extra: &str) -> World {
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n{extra}"
     );
     let mut config = Config::parse_tuned(&text.replace("@DIR@", &dir_text), "test").unwrap();
-    config.dispatch.max_analyzers = 0;
+    config.dispatch.analysis_runner = false;
     config.dispatch.max_in_progress_per_project = 0;
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()

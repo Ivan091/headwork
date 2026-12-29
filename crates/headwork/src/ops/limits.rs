@@ -143,7 +143,7 @@ pub fn note_room(store: &mut Store, wip: &Wip) -> Result<()> {
 
 /// Logs that a runner skipped candidate `item` for a full column.
 ///
-/// `runner` is `item`, `epic` or `analysis`; In progress or Needs you is at its limit. It logs one
+/// `runner` is `item` or `epic`; In progress or Needs you is at its limit. It logs one
 /// [`headwork_store::EVENT_WIP_FULL`] for the stretch the column stays full, and returns whether it logged.
 ///
 /// # Errors

@@ -1,5 +1,7 @@
 # 2026-12-13: the In progress limit counts active work only
 
+Superseded in part on 2026-12-29: there is no analyzer cap any more (`2026-12-29-analyses-without-a-limit.md`).
+
 Backlog #740. Over the last 7 days the In progress cards spent 41% of their task-time in `in_review`, 25% in `merged`, 9% in
 `needs_user` and only 19% in `working`, so cards that only wait on the user filled the five places while the CPU gate sat
 idle 83% of the time. The limit stays at 5 in the store, the gates stay as they are, and the limit does not grow with free

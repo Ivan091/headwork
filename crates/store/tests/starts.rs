@@ -227,48 +227,19 @@ fn a_task_gets_an_item_of_its_own_in_the_same_step() {
 }
 
 #[test]
-fn the_analyzer_cap_holds_when_the_user_starts_one_after_the_runner_s_claim() {
-    let mut store = Store::open_in_memory().unwrap();
-    store.sync_projects(&config()).unwrap();
-    let claimed = add(&mut store, "Claimed idea");
-    let chosen = add(&mut store, "The user's idea");
-    assert_eq!(
-        store.claim_analysis(claimed, 1, Actor::Tick).unwrap(),
-        AnalysisClaim::Claimed
-    );
-    let runner = BacklogMove::new(
-        Target::InProgress,
-        BacklogActor::Headwork,
-        Actor::Tick,
-        true,
-    )
-    .with_via(MoveVia::Analyze)
-    .with_analyzer_cap(1);
-    let own = store.check_backlog_move(claimed, &runner);
-    assert!(
-        own.is_ok(),
-        "its own claim does not stand in its way: {own:?}"
-    );
-    start(&mut store, chosen, "chosen", USER).unwrap();
-    let why = store
-        .check_backlog_move(claimed, &runner)
-        .unwrap_err()
-        .to_string();
-    assert!(why.contains("max_analyzers 1"), "{why}");
-}
-
-#[test]
-fn a_claim_given_back_frees_its_slot_and_its_item() {
+fn a_claim_given_back_frees_its_item() {
     let mut store = Store::open_in_memory().unwrap();
     store.sync_projects(&config()).unwrap();
     let item = add(&mut store, "Claimed idea");
     for _ in 0..2 {
         assert_eq!(
-            store.claim_analysis(item, 1, Actor::Tick).unwrap(),
+            store.claim_analysis(item, Actor::Tick).unwrap(),
             AnalysisClaim::Claimed
         );
-        assert_eq!(store.analyzers_holding().unwrap(), 1, "held");
+        assert!(matches!(
+            store.claim_analysis(item, Actor::Tick).unwrap(),
+            AnalysisClaim::Skipped(_)
+        ));
         store.release_analysis_claim(item, Actor::Tick).unwrap();
-        assert_eq!(store.analyzers_holding().unwrap(), 0, "free");
     }
 }

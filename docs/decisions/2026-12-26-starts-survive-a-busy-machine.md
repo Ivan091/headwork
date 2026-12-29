@@ -1,5 +1,7 @@
 # 2026-12-26: one task per item, and starts that survive a busy machine
 
+Superseded in part on 2026-12-29: there is no analyzer cap any more (`2026-12-29-analyses-without-a-limit.md`).
+
 Backlog #1036. The log had three items with two tasks at once (#663, #743, #1035): a start by hand and the analysis runner linked the
 item to its task only after the launch, so both passed the check. On 2026-12-26, with the processor at 100 %, starts
 also failed for good though nothing was wrong with them: Zellij gives up on an action after one second and carries it out later,

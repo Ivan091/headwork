@@ -1,5 +1,7 @@
 # Persistent WIP limits on the board's columns (2026-12-10)
 
+Superseded in part on 2026-12-29: there is no analyzer cap any more (`2026-12-29-analyses-without-a-limit.md`).
+
 Counting changed on 2026-12-13: `2026-12-13-wip-counts-active-work.md` (waiting tasks, analyzers and claims no longer count in In progress; the Needs you limit is seeded).
 
 Backlog #540, part 1: the store, the runners and the CLI. The dashboard UI is part 2.

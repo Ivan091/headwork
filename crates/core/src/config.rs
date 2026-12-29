@@ -712,6 +712,11 @@ pub struct RetiredKey {
 /// Every key the config accepts with a warning and no effect, or as an old spelling of a current key.
 pub const RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey {
+        path: "dispatch.max_analyzers",
+        since: "2026-12-29",
+        replacement: None,
+    },
+    RetiredKey {
         path: "machine.host",
         since: "2026-12-19",
         replacement: None,
@@ -891,6 +896,11 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
 /// The tuning knobs that became constants in code (`docs/decisions/2026-12-03-tuning-knobs-are-constants.md`): stripped like
 /// [`RETIRED_KEYS`], but kept apart because [`Config::parse_tuned`] lets tests set them.
 pub const TUNING_KEYS: &[RetiredKey] = &[
+    RetiredKey {
+        path: "dispatch.analysis_runner",
+        since: "2026-12-29",
+        replacement: None,
+    },
     RetiredKey {
         path: "watch.disk_warn_gb",
         since: "2026-12-03",
@@ -1689,9 +1699,9 @@ impl Default for EpicsConfig {
 pub struct DispatchConfig {
     /// The task kinds "Start now" may spawn for a ticket never analyzed; any other kind is refused.
     pub start_now_kinds: Vec<String>,
-    /// Analyzers alive at once before the analysis runner starts another for an idea never analyzed, counted inside
-    /// `[watch] many_sessions`; 0 turns the runner off.
-    pub max_analyzers: u32,
+    /// Whether the analysis runner starts analyzers. No config sets it: tests turn it off for fixtures that hold ideas.
+    #[serde(skip_serializing)]
+    pub analysis_runner: bool,
     /// In progress cards one project may hold; the runners skip a project's candidates at the limit while other projects keep
     /// their own places, and the In progress column limit (`headwork limit set in_progress <n>`) stays the cap of the whole
     /// machine; 0 sets no per-project limit.
@@ -1724,7 +1734,7 @@ impl Default for DispatchConfig {
     fn default() -> Self {
         Self {
             start_now_kinds: vec!["code".to_owned(), EXPLORE_KIND.to_owned()],
-            max_analyzers: 1,
+            analysis_runner: true,
             max_in_progress_per_project: 3,
             planned_start: PlannedStart::default(),
         }

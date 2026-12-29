@@ -63,7 +63,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 |---|---|
 | queue | Tasks waiting to start. |
 | slot | A CPU/GPU gate slot (`gate run`). The worker slot is retired: session caps were removed on 2026-12-03, and its names (`takes_slot`, `SlotClaim`, "waiting for a slot") went on 2026-12-19 (`has_session`, `holds_session`). |
-| WIP limit | A per-column cap (`headwork limit`); In progress is seeded to 5. It limits only the runners. There are no session caps any more. |
+| WIP limit | A per-column cap (`headwork limit`); In progress is seeded to 5. It limits only the item and epic runners. There are no session caps any more. |
 | dispatch pause | Nothing new starts and nothing stopped comes back; live work keeps running. |
 | runners | Item runner, epic runner, analysis runner. |
 | improvement loop | A standing session with a goal (`loop_goal`), which works in cycles, one change and at most one pull request each, until a stop or your release. Only the user starts one (`--loop` on `headwork backlog add\|edit`, or `loop` through the console or the desk) and ends it (`loop off`) (`docs/internals.md`, "Improvement loops"). |

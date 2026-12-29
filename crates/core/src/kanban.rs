@@ -2,12 +2,12 @@
 //! columns and lanes out.
 //!
 //! Columns are the committed stages an item passes (`docs/internals.md`): Analyze (the items under their
-//! analyzer and the head of the analysis runner's queue), To Do (open items with the user's go, and the planned
+//! analyzer and the analysis runner's queue), To Do (open items with the user's go, and the planned
 //! children of an epic that is started or has a go), In progress (queued, working, and a pull request open or merged
 //! and closing), Needs you (blocked on the user: a decision, an analysis ready among them, a lost task, partial work, a
 //! cancelled dependency), On hold (waiting on an event or a dependency, parked or task-less) and Paused (put off by the
 //! user, or behind a paused dependency) and Standing (the open items a standing session, a task with `keep`, works on). An idea
-//! with no go that is not at the head of the analysis queue is no card:
+//! with no go that is not in the analysis queue is no card:
 //! the Backlog tab lists it. Done and cancelled items are no cards: they leave the board for the History tab and, for
 //! two days, the Finished strip ([`Kanban::recent`]). [`stage_of`] puts a card in its column; an ask of the user is a
 //! badge ([`needs_you`]), not a stage. [`build`] is pure: facts in, board out.
@@ -32,8 +32,8 @@ use crate::{ChecksState, Mergeable};
 pub struct Marks {
     /// The items whose linked task is their analyzer and that are in progress: the Analyze column's `analyzing` cards.
     pub analyzing: BTreeSet<i64>,
-    /// The head of the analysis runner's queue: the first `[dispatch] max_analyzers` (at least 1) ideas of the runner's
-    /// candidates, the Analyze column's `next` cards. The caller reads them from the store, so this module stays pure.
+    /// The analysis runner's queue: every idea it may take, the Analyze column's `next` cards. The caller reads them from the
+    /// store, so this module stays pure.
     pub analysis_queue: BTreeSet<i64>,
     /// The blocked items whose newest block is an analysis: the Needs you column's "analysis ready" cards.
     pub analysis_ready: BTreeSet<i64>,
@@ -144,7 +144,7 @@ pub struct Options {
     pub project: Option<String>,
     /// How many days the Finished strip looks back, counting today as the first; the caller reads the strip from the store.
     pub recent_days: u32,
-    /// The ids at the head of the analysis runner's queue: the Analyze column's `next` cards (the caller reads them from the
+    /// The ids in the analysis runner's queue: the Analyze column's `next` cards (the caller reads them from the
     /// store and the config).
     pub analysis_queue: BTreeSet<i64>,
 }
@@ -272,7 +272,7 @@ pub struct Card {
     pub drift: bool,
     /// Whether its linked task analyzes it (an Analyze card chipped `analyzing`).
     pub analyzer: bool,
-    /// Whether it stands at the head of the analysis runner's queue (an Analyze card chipped `next`).
+    /// Whether it stands in the analysis runner's queue (an Analyze card chipped `next`).
     pub analysis_next: bool,
     /// Whether a finished analysis blocks it (a Review card told from the other decision blocks).
     pub analysis_ready: bool,
@@ -513,7 +513,7 @@ pub fn needs_you(card: &Card) -> bool {
 /// The column a card stands in.
 ///
 /// `backlog` (no column: the Backlog tab lists them) holds the open items with no go yet; Analyze the items under their
-/// analyzer and the head of the analysis runner's queue; To Do the items with a go and the planned children of an epic
+/// analyzer and the analysis runner's queue; To Do the items with a go and the planned children of an epic
 /// that is started or has a go; In progress the queued tasks, the tasks at work and those whose pull request is open or
 /// merged and closing; Needs you the blocked items that wait on the user ([`BlockReason::waits_on_user`]); On hold the
 /// items blocked on an event or a dependency and the parked, interrupted and task-less items in progress; Paused the

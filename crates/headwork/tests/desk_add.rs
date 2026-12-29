@@ -52,7 +52,7 @@ fn world(extra: &str) -> World {
          user_only = [\"scripts/publish.sh\"]\nmain_only = [\"publish\"]\n\n{extra}"
     );
     let mut config = Config::parse_tuned(&text, "test").unwrap();
-    config.dispatch.max_analyzers = 0;
+    config.dispatch.analysis_runner = false;
     config.dispatch.max_in_progress_per_project = 0;
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()

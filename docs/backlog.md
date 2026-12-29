@@ -319,13 +319,13 @@ The board's To Do column is built from the user's stored go (`backlog_items.go_a
 column in front of it from the analysis runner (section 17a). The per-item flag of migration 0049 is gone (migration 0055 drops
 the column; decision: `docs/decisions/2026-12-09-analyze-column.md`).
 
-- **Analyze**: the items under their analyzer (in progress, linked to it; chip `analyzing`) and the head of the runner's queue
-  (chip `next`): the first `[dispatch] max_analyzers` (at least 1) of `Store::analysis_candidates` in a project headwork runs
-  (`ops::analysis_runner::queue_head`, handed to `core::kanban` as `Marks::analysis_queue`). An idea behind the head is no card.
+- **Analyze**: the items under their analyzer (in progress, linked to it; chip `analyzing`) and the runner's queue
+  (chip `next`): every one of `Store::analysis_candidates` in a project headwork runs
+  (`ops::analysis_runner::queue`, handed to `core::kanban` as `Marks::analysis_queue`).
 - **To Do**: the open `backlog` items with a go (chip `go`), and the planned children of an epic that is started or has a go
   (`waits for #N` while a dependency is open); the children follow their epic and carry no go of their own. A go is cleared by the
   moves that end it (`MoveKind::ends_go`), so a finished, cancelled, reopened or analyzed-again item leaves To Do.
-- **Idea**: an open top-level item with no go. It is no card (unless it heads the analysis queue) and is listed by `backlog list`. One blocked `depends` that returns to the backlog and has no go is still an idea.
+- **Idea**: an open top-level item with no go. It is no card (unless it is in the analysis queue) and is listed by `backlog list`. One blocked `depends` that returns to the backlog and has no go is still an idea.
 - **Go** (`backlog edit --go on`, or the analyzer grill's Go pick): on an analyzed item it sets the go, and the item runner starts it once it is ready; on an idea never analyzed, `backlog start --now` starts it, since the go is refused before an analysis.
 - **Moot once a task starts**: an in-progress item is placed by its task, and a start keeps the go.
 
@@ -769,7 +769,7 @@ old task), one flag decision for a planned review (`planned by the epic explorer
 
 Design: `S:/Code/notes/kanban-idea-flow-proposal-2026-11-28.md`, sections 2, 3, 6 and 11, with the user's answers at its
 end (Q1: every idea goes through Analyze first; Q5: no limit on analyzers, no `[analysis]` config key, superseded on 2026-12-08
-by the analysis runner's `[dispatch] max_analyzers`, default 1, section 17a). Decisions:
+by a cap of the analysis runner, itself removed on 2026-12-29, section 17a). Decisions:
 `docs/decisions/2026-11-29-idea-flow-f1.md` and `docs/decisions/2026-11-29-idea-flow-f2.md`. No store migration: every fact
 below is a column that exists or an event the store already logs.
 
@@ -796,10 +796,10 @@ the event stays in the log, so a later, a text edit, a cancel and a reopen all k
 
 ### Stages (idea flow F6)
 
-The board's columns map onto the rows above: Analyze (the items under their analyzer and the head of the analysis runner's queue), To Do (the items with a go, and the planned children of a started epic or one with a go), In progress (
+The board's columns map onto the rows above: Analyze (the items under their analyzer and the analysis runner's queue), To Do (the items with a go, and the planned children of a started epic or one with a go), In progress (
 queued, working, pull request open, merged and closing), Needs you (blocked `decision` and the other blocks that wait on the user and can be acted on from the page),
 On hold (blocks that wait on something else, parked and task-less items) and Paused (paused and `dep_paused`); an open item with no go is an idea, listed in the
-Backlog tab and no card; Done leaves the board. Ideas are started by the user's word (the console or `headwork backlog`) or, once analyzed, by default (`docs/decisions/2026-12-13-analysis-go-by-default.md`); since 2026-12-08 the analysis runner (section 17a) analyzes each new agent idea by itself, one at a time. The analyzer itself pushes
+Backlog tab and no card; Done leaves the board. Ideas are started by the user's word (the console or `headwork backlog`) or, once analyzed, by default (`docs/decisions/2026-12-13-analysis-go-by-default.md`); since 2026-12-08 the analysis runner (section 17a) analyzes each new agent idea by itself, every waiting one at once. The analyzer itself pushes
 the user when it asks a scoping question (below), so nothing else pushes when `analysis_finish` lands.
 
 ### Why a move is made: `MoveVia`
@@ -1226,22 +1226,18 @@ analysis is logged, so the runner never takes it again. The same holds for an an
 Start now and any task that ran. Only the user's own `backlog analyze` brings such an item back. A planned add (section 15) is
 the same case: its `DeskPlan` move is a logged analysis, so the runner skips the item and the item runner starts it.
 
-Caps, all of which apply at once:
+There is no cap of its own: every idea gets its analyzer in the pass that finds it, and the board's In progress and Needs
+you limits do not hold it back (`docs/decisions/2026-12-29-analyses-without-a-limit.md`). What bounds a pass:
 
-- `[dispatch] max_analyzers` (default 1; 0 turns the runner off): the analyzers that hold a slot
-  (`Store::analyzers_holding`): every live analyzer, whoever started it (the user's `backlog analyze` included), plus
-  fresh claims no analyzer took yet;
-- the constant `many_sessions` (20) minus the live sessions bounds the starts of one pass;
-- the machine in `normal` mode only (not while parking or parked);
+- the constant `many_sessions` (20) minus the live sessions and the queued tasks, read before each start;
+- the machine in `normal` mode with dispatch running: `headwork dispatch pause` stops analyses together with builds;
 - worker caps, gates and start holds, as for any spawn.
 
 Each start is a claim first (`Store::claim_analysis`): one immediate transaction reads the item again, checks it is
-still an idea, that no fresh claim holds it, and that fewer than `max_analyzers` hold a slot, then logs
-`analysis-claimed` (`item`). The claim holds its slot until the analyzer's `analyze` move links it, or for 10 minutes
-(`ANALYSIS_CLAIM_HOLD_S`) when none does, so two pumps at once never start more than the cap. The start checks the cap again in the
-transaction that links the analyzer (`BacklogMove::analyzer_cap`), so an analysis the user starts after the claim counts too; a start that
-lost its slot that way gives its claim back (`analysis-claim-released`), and one that lost its item is left, both without an error. A start that fails after
-its claim logs `analysis-start-failed` (`item`, `error`, `launched`): that frees the slot at once, the idea waits an hour
+still an idea and that no fresh claim holds it, then logs `analysis-claimed` (`item`). The claim holds its item for 10
+minutes (`ANALYSIS_CLAIM_HOLD_S`), so two pumps at once never start one idea twice. A start that lost its item to a live
+task gives its claim back (`analysis-claim-released`), without an error. A start that fails after
+its claim logs `analysis-start-failed` (`item`, `error`, `launched`): the idea waits an hour
 (`ANALYSIS_RETRY_AFTER_S`) before it is tried again, and the pass goes on with the next idea, so one idea that cannot
 start never holds up the others. An analyzer whose folder cannot be made is different, since its task exists and is `failed`: the
 idea is blocked `task_lost` and waits for the user (`backlog analyze`), and the runner starts no other idea of that project for an hour, or until
@@ -1251,12 +1247,12 @@ item never analyzed (section 15, Guard rows), so the once-only rule holds in cor
 Events:
 
 - `analysis-claimed` (`item`) per claim;
-- `analysis-claim-released` (`item`) when another start took the slot or the item before the claimed one started;
+- `analysis-claim-released` (`item`) when another start took the item before the claimed one started;
 - `analysis-started` (`item`, `task`: the analyzer) per start;
 - `analysis-start-failed` (`item`, `error`, `launched`) per start that failed after its claim;
 - `analysis-runner-error` (`error`) when a pass or a start fails; the same error once until the next error-free pass;
 - `analysis-runner-ok` after a full pass with no error that follows an `analysis-runner-error`. A full pass tried every
-  idea (no cap or room stopped it early), and no idea waits out a failed start.
+  idea (no lack of room stopped it early), and no idea waits out a failed start.
 
 The board's Analyze column, which shows the runner's queue and the analyzers at work, is backlog #514.
 
