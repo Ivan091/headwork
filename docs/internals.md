@@ -458,24 +458,23 @@ round of numbered proposals. The pure part is `core::proposals` (`docs/decisions
 - **The tool.** The MCP tool `proposals` is listed for every task role (worker, lead, explorer, analyzer) and for the desk, not
   for the console. Input: `proposals: [{statement, background, alternatives: [string]}]` and `keep_open` (default true, carry
   the previous round's open proposals with their numbers kept). It is refused while the previous round's ask is still
-  unanswered, when the round would hold fewer than 2 or more than 10 proposals, and on the core constructor's refusals (an
+  unanswered, when the round would hold none or more than 10 proposals, and on the core constructor's refusals (an
   empty background, a `## ` line, more than 4 alternatives); on new drafts only, also a proposal with one or two alternatives
   and a round 1 in which no proposal has three or more (stored rounds still read; a leading `A:` or `A.` matching the
   alternative's own letter is stripped). It stores the round, writes `<home>/proposals/<task>-r<N>.md`
   (the Markdown with folded backgrounds; the desk, which has no task, uses `desk-<session>`) and returns
-  `{round, path, header, ask_questions, ask_options, open, next}`. The agent sends `path` with `SendUserFile`, pushes, then asks
-  every string of `ask_questions`, unchanged, as its own question headed `Proposals` whose options are `ask_options`
-  (`core::proposals::ask_options()`: `Accept all and implement (Recommended)`, `Park`, `Drop`). The ask text puts each
-  proposal's alternatives on their own lines under the statement, untruncated, each indented with one tab (`\tA: alt`), under the
-  hint `N open. Pick an option, or type 3b, up to 4, or your own words.`; the Markdown file and the plan's `## Answers` list them the same way
-  (the taken one marked). Each alternative carries its trade-off in its text (`B: refuse thin drafts — 250 lines, enforced`);
+  `{round, path, header, report, ask_question, ask_options, open, next}`. The agent prints `report` in the session as it is
+  (`core::proposals::render_report`: the Markdown with the backgrounds unfolded, no length limit), sends `path` with
+  `SendUserFile`, pushes, then asks `ask_question`, unchanged, as one question headed `Proposals` whose options are `ask_options`
+  (`core::proposals::ask_options()`: `Accept all and implement (Recommended)`, `Park`, `Drop`). The report, the file and the
+  plan's `## Answers` put each proposal's alternatives on their own lines under the statement, each indented with one tab
+  (`\tA: alt`; the taken one marked). Each alternative carries its trade-off in its text (`B: refuse thin drafts — 250 lines, enforced`);
   no field (`docs/decisions/2026-12-20-proposals-variants.md`).
-- **A long round.** `core::proposals::render_ask_pieces` keeps each question within `ASK_TEXT_LIMIT` (1800 UTF-16 units). A round
-  that fits is one question; else it is split between proposals into the fewest even pieces that avoid a piece of one, each opening
-  `Part 1 of 2, proposals 1 to 5 (10 open).`, asked at most 4 questions per call. A proposal over `ASK_PROPOSAL_LIMIT` (1400) is
-  refused by the tool with how much to cut. An answer decides the proposals its question showed; the round is settled, and `go`
-  read, only when every proposal is answered, while `Park` or `Drop` on any question settles the whole round
-  (`docs/decisions/2026-12-24-proposals-pieces.md`).
+- **One question.** `core::proposals::render_question` is short whatever the round: the read-as line (when there is a
+  previous reading, cut to 250 UTF-16 units), the round's number, the open count, the reply hint and the file's name. The
+  report is not checked: text printed in the same message as the ask is not in the transcript when the hook runs
+  (`docs/decisions/2026-12-29-proposals-one-report.md`). Rounds stored before it may hold answers that each decided only the
+  proposals one question showed; `read_pieces` still reads them.
 - **Events.** No store migration. `proposals-round` `{task, item?, round, proposals}` and `proposals-decided` `{task, item?,
   round, reply, decisions, go, pick, unread}` (`item` is set when the task is linked to one). A reading is stored with its
   reply and read back by reading the reply against the stored round again, so `core::proposals::read_reply` is the only
@@ -483,15 +482,15 @@ round of numbered proposals. The pure part is `core::proposals` (`docs/decisions
   else all of its own; a session without a task owns the events it logged. `Store::proposals_rounds` returns them, each round
   with its answers.
 - **The ask.** A `Proposals` header (trimmed, without regard to case, `core::proposals::PROPOSALS_HEADER`) is an ordinary
-  `Question` ask: blocked state, freed slot, `ask-push`, `digest` and `inbox` show its first line (`N open. Pick an option, ...` or the
+  `Question` ask: blocked state, freed slot, `ask-push`, `digest` and `inbox` show its first line (`Round N: M open. ...` or the
   read-as line). Its `PreToolUse` is refused by the rule `proposals-unstored` (enforced) when no stored round waits for the
-  answer, that is, when the newest round is already settled or there is none, or when a `Proposals` question does not show
-  proposals of it whole (none, or one shortened or reworded), and by `proposals-options` (enforced) when its
+  answer, that is, when the newest round is already settled or there is none, or when the ask does not hold exactly one
+  `Proposals` question, the round's (spacing ignored; the refusal quotes it), and by `proposals-options` (enforced) when its
   options are not exactly the three `ask_options` labels (the recommended mark, numbering and case ignored); the refusal names them.
 - **The reading.** The `PostToolUse` hook (`ops::proposals::record`, beside `record_grill`) maps the answer (the label of
   `Accept all and implement`, else the typed text, where `Park` and `Drop` read as the picks; the older `Accept all` and
-  `Implement` labels still map: `Reply::from_answer`) to a reply, reads it against the proposals its question
-  showed in the newest unsettled round, logs `proposals-decided` and rebuilds the item's `decision` output `Proposals` (`Replaces::SameTitle`: the newest
+  `Implement` labels still map: `Reply::from_answer`) to a reply, reads it against the whole newest unsettled round
+  (only when the answered question is that round's), logs `proposals-decided` and rebuilds the item's `decision` output `Proposals` (`Replaces::SameTitle`: the newest
   round's Markdown and `## Decisions so far`; `item_output_add` refuses that title). Only the hook records readings, never the
   agent. A reply that cannot be read decides nothing; the raw words reach the agent in the ask's result, and the next round
   carries every proposal and opens with "Not read: your words go to the agent".

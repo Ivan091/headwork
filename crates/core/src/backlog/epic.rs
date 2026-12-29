@@ -273,11 +273,11 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
         "- Not worth doing: verdict `reject`, and say why in the summary.\n\n\
          ## The grill\n\n\
          Research until you have an opinion and answer your own questions. Then put every open choice to the user as \
-         proposals rounds, until none is open: call `proposals` (4 to 10 statements, 2 is the floor for a late round, ordered by how much \
+         proposals rounds, until none is open: call `proposals` (4 to 10 statements, 1 is the floor for a late round, ordered by how much \
          of the plan a pushback would change, each with a background: the reasoning, then 3+ alternatives A, B, C with trade-offs; yes/no \
-         needs none; round 1: the variants of the whole approach), send the file it returns with `SendUserFile`, send a \
-         `PushNotification`, then ask every question it returned, unchanged, in `AskUserQuestion` headed `Proposals` (at most 4 per \
-         call) with its options (`Accept all and implement (Recommended)`, `Park`, `Drop`). \
+         needs none; round 1: the variants of the whole approach), print the `report` it returns as it is, send its file with \
+         `SendUserFile`, send a `PushNotification`, then ask its `ask_question`, unchanged, in `AskUserQuestion` headed `Proposals` \
+         with its options (`Accept all and implement (Recommended)`, `Park`, `Drop`). \
          The user picks one, or replies `3b`, `up to 4` or in words; headwork reads it, and \
          the next `proposals` call carries the open ones and opens with headwork's read-as line. When headwork could not read the words, \
          revise the proposals from them and run the next round. Never ask what you can look up. `Accept all and implement` \
