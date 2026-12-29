@@ -285,3 +285,44 @@ fn porcelain_and_paths() {
         "same path"
     );
 }
+
+fn git_in(folder: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .current_dir(folder)
+        .status_logged()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+#[test]
+fn a_fetch_that_loses_its_ref_to_another_fetch_is_run_again() {
+    let dir = common::tempdir();
+    let at = dir.path().to_string_lossy().replace('\\', "/");
+    let origin = dir.path().join("origin");
+    let clone = dir.path().join("clone");
+    git_in(dir.path(), &["init", "--quiet", "-b", "master", "origin"]);
+    git_in(&origin, &["commit", "--quiet", "--allow-empty", "-m", "a"]);
+    git_in(dir.path(), &["clone", "--quiet", "origin", "clone"]);
+    git_in(
+        &clone,
+        &["commit", "--quiet", "--allow-empty", "-m", "beside"],
+    );
+    git_in(&origin, &["commit", "--quiet", "--allow-empty", "-m", "b"]);
+    let hook = format!(
+        "if mkdir '{at}/raced' 2>/dev/null; then\n\
+         git --git-dir='{at}/clone/.git' update-ref refs/remotes/origin/master HEAD\nfi\nexec \"$@\"\n"
+    );
+    std::fs::write(dir.path().join("pack-objects.sh"), hook).unwrap();
+    let upload = format!(
+        "echo x >> '{at}/fetches'\nexec git -c \"uploadpack.packObjectsHook=sh '{at}/pack-objects.sh'\" upload-pack \"$@\"\n"
+    );
+    std::fs::write(dir.path().join("upload-pack.sh"), upload).unwrap();
+    let upload = format!("sh '{at}/upload-pack.sh'");
+    git_in(&clone, &["config", "remote.origin.uploadpack", &upload]);
+    let fetched = Worktrees::new(default_shell(), &clone).fetch_upstream();
+    assert!(matches!(fetched, Ok(true)), "{fetched:?}");
+    let ran = std::fs::read_to_string(dir.path().join("fetches")).unwrap();
+    assert_eq!(ran.lines().count(), 2, "one lost the ref");
+}

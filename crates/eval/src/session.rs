@@ -7,6 +7,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use headwork_adapters::branches::{again_while_ref_lost, lost_ref_race};
 use headwork_adapters::runtime::{ENV_EXE, ENV_HOME, ENV_PLUGIN_DIR, ENV_SESSION};
 use headwork_adapters::spawn::Logged as _;
 use headwork_core::hook_event::HookEvent;
@@ -433,11 +434,7 @@ impl Session<'_> {
         let (program, rest) = argv
             .split_first()
             .ok_or_else(|| self.failed("an empty argv"))?;
-        let output = Command::new(program)
-            .args(rest)
-            .current_dir(&self.cwd)
-            .stdin(Stdio::null())
-            .output_logged()
+        let output = program_output(program, rest, &self.cwd)
             .map_err(Error::io(format!("running {program}")))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -519,6 +516,32 @@ impl Session<'_> {
     fn expect(&self, met: bool, why: impl FnOnce() -> String) -> Result<(), Error> {
         if met { Ok(()) } else { Err(self.failed(why())) }
     }
+}
+
+/// Runs the program of a `run` step in `cwd`. A `git fetch` that lost a ref to another fetch of the repository, such as
+/// the one `headwork` runs as it closes the task before, is run again, as a worker would; any other failure is the
+/// step's.
+fn program_output(program: &str, args: &[String], cwd: &Path) -> std::io::Result<Output> {
+    let run = || {
+        Command::new(program)
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .output_logged()
+    };
+    if program != "git" || args.first().is_none_or(|first| first != "fetch") {
+        return run();
+    }
+    again_while_ref_lost(run, |ran| {
+        ran.as_ref().is_ok_and(|output| {
+            let complained = String::from_utf8_lossy(&output.stderr);
+            let lost = !output.status.success() && lost_ref_race(&complained);
+            if lost {
+                note(complained.trim());
+            }
+            lost
+        })
+    })
 }
 
 /// Writes `input` to the child's standard input, closes it and waits for the child. A child that ends without reading
@@ -744,6 +767,56 @@ mod tests {
     fn a_command_line_quotes_what_a_shell_would_split() {
         let argv = ["git", "commit", "-m", "a b", "it's", ""].map(str::to_owned);
         assert_eq!(command_line(&argv), r"git commit -m 'a b' 'it'\''s' ''");
+    }
+
+    fn git(folder: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(folder)
+            .status_logged()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A clone in `folder` whose every fetch adds a line to `folder/fetches` and, the first time, fails with `complaint`.
+    fn clone_that_fails_once(folder: &Path, complaint: &str) -> PathBuf {
+        git(folder, &["init", "--quiet", "origin"]);
+        git(
+            &folder.join("origin"),
+            &["commit", "--quiet", "--allow-empty", "-m", "a"],
+        );
+        git(folder, &["clone", "--quiet", "origin", "clone"]);
+        let at = folder.to_string_lossy().replace('\\', "/");
+        let script = format!(
+            "echo x >> '{at}/fetches'\nif mkdir '{at}/failed' 2>/dev/null; then echo \"{complaint}\" >&2; exit 1; fi\n\
+             exec git upload-pack \"$@\"\n"
+        );
+        std::fs::write(folder.join("upload-pack.sh"), script).unwrap();
+        let clone = folder.join("clone");
+        let upload = format!("sh '{at}/upload-pack.sh'");
+        git(&clone, &["config", "remote.origin.uploadpack", &upload]);
+        clone
+    }
+
+    #[test]
+    fn only_a_fetch_that_lost_a_ref_is_run_again() {
+        for (complaint, succeeds, fetches) in [
+            (
+                "error: cannot lock ref 'refs/remotes/origin/master': is at ebd7b52 but expected a972875",
+                true,
+                2,
+            ),
+            ("fatal: the repository is broken", false, 1),
+        ] {
+            let dir = tempdir();
+            let clone = clone_that_fails_once(dir.path(), complaint);
+            let args = ["fetch".to_owned(), "origin".to_owned()];
+            let output = program_output("git", &args, &clone).unwrap();
+            assert_eq!(output.status.success(), succeeds, "{complaint}");
+            let ran = std::fs::read_to_string(dir.path().join("fetches")).unwrap();
+            assert_eq!(ran.lines().count(), fetches, "{complaint}");
+        }
     }
 
     #[test]

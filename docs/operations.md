@@ -984,7 +984,7 @@ steps = [
 |---|---|---|
 | `hook` | `headwork hook <event>` with Claude's JSON on stdin | `event`, `input` (added to the JSON), `blocked` |
 | `mcp` | a tool call over `headwork mcp` | `tool`, `arguments`, `fails` |
-| `run` | a program as a `Bash` call, between `PreToolUse` and `PostToolUse` | `argv`, `blocked`, `fails` |
+| `run` | a program as a `Bash` call, between `PreToolUse` and `PostToolUse`; a `git fetch` that lost a ref to another fetch (`cannot lock ref ... is at ... but expected`) is run again, three times at most | `argv`, `blocked`, `fails` |
 | `write` | a file as a `Write` call, under `PreToolUse` | `path`, `content`, `blocked` |
 | `ask` | `PushNotification`, then `AskUserQuestion`; with `save`, the answer is then written to that file as a `write` step does | `question`, `header`, `options`, `save`, `answer` (else a line typed into the pane, or the text of `<home>/answers/<session name>`, which it reads and deletes; an older such file is dropped when the ask opens) |
 | `say` | a message in the transcript | `text` |
