@@ -882,11 +882,11 @@ fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
         .filter(|rule| rule.mode() == RuleMode::Enforce)
         .count();
     assert_eq!(
-        enforced, 36,
+        enforced, 37,
         "the rules the machine already enforced, the console and desk rules, the PR comment delivery, the close after done, \
          the proposals ask and options, the merged-not-done stop, the raw PR reply, the claude without its plugin, \
          the Opus subagent without a reason, the session link in a commit or pull request, the raw release dispatch, \
-         a loop's merge past its wait"
+         a loop's merge past its wait, a worker's PowerShell"
     );
 }
 
@@ -1191,6 +1191,30 @@ fn lint_user_only_scope_table() {
         let mut config = base();
         with_project(&mut config, line);
         assert_eq!(rows(&config, "user-only-scope"), expected, "{name}");
+    }
+}
+
+#[test]
+fn an_exception_that_narrows_no_reserved_command_is_a_finding() {
+    use headwork_core::config_lint::LintStatus::Warn;
+    let found = vec![(
+        "user-only-except",
+        Warn,
+        "project.p.user_only_except".to_owned(),
+    )];
+    let table = [
+        ("a read-only verb", "pubtool publish list", vec![]),
+        ("another program", "othertool list", found.clone()),
+        ("the whole command", "pubtool publish", found),
+    ];
+    for (name, entry, expected) in table {
+        let mut config = base();
+        with_project(
+            &mut config,
+            &format!("user_only = [\"pubtool publish\"]\nuser_only_except = [\"{entry}\"]"),
+        );
+        assert_eq!(config.all_user_only_except(), [entry], "{name}");
+        assert_eq!(rows(&config, "user-only-except"), expected, "{name}");
     }
 }
 

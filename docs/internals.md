@@ -510,7 +510,7 @@ round of numbered proposals. The pure part is `core::proposals` (`docs/decisions
 (layer plus model pin, `merge_settings`). All of it updates with the binary and rolls back with `update --to`; a running session keeps
 the old copy until park and resume (`docs/decisions/2026-12-19-plugin-settings-layer.md`). `doctor` check `claude-config-overlap`
 (`core/src/claude_overlap.rs`) warns while the user's `~/.claude` still holds a copy. The guard rules and why each is enforced or in
-shadow are in `docs/guard-rules.md`.
+shadow are in `docs/headwork-guard-rules.md`.
 
 ## Nested sessions
 
@@ -648,7 +648,8 @@ A worker's `board` is scoped to its lead and parts; the CLI shows the whole mach
 The spawn's user-only check (`core::user_go::check_go`, called from `ops::spawn`) refuses a brief that names a
 configured user-only command unless the kind is main-only. A task of kind `explore` is exempt: an
 explorer edits nothing, and the `user_only` guard refuses the command itself for every task, so it may quote the name
-(`docs/decisions/2026-12-14-replan-loop.md`).
+(`docs/decisions/2026-12-14-replan-loop.md`). The names are matched as the guard matches a command
+(`guard::Reserved`), so a free form (`user_only_except`, `--help`, `--dry-run`) names nothing.
 
 The built-in `Allow` commands (`Config::all_allowable`) are `headwork release`, `headwork eval baseline` and
 `headwork eval run --tier live`. None needs config: each is refused with no `user_only` entry, and an `Allow` ask may name it.
@@ -762,7 +763,11 @@ the finding `dispatch-paused-long` after 7 days.
 
 ## Hook failures
 
-`headwork hook` fails open: an error, a timeout or a panic lets the call through, so the hook side records each one itself.
+A `PreToolUse` hook that runs out of time refuses the call: it exits 2 with "the guard did not answer, run it again", for every
+tool of the matcher and every managed session, the desk and the console included. Every other failure lets the turn go on
+with exit 1: an error (a config the build cannot read, a newer schema) or a panic of any hook, and a timeout of any other
+event. Over an eval home every failed `PreToolUse` exits 2. A retried `AskUserQuestion` leaves one open ask: a new ask of a
+session supersedes the one the timed-out call may have stored. The hook side records each failure itself.
 It appends one JSON line to `$HEADWORK_HOME/hook-failures.jsonl` (the default home when the variable is unset), with no
 SQLite: `at`, `kind` (`error`, `timeout`, `panic` or `slow`), `event`, `session`, `tool` (tool hooks, when the input parsed),
 `error` (cut to 500 characters), `elapsed_ms`, `version` and `commit`. A failed journal write changes nothing else: the stderr
@@ -770,7 +775,7 @@ line and exit code are as before (`ops/hook_journal.rs`).
 
 The hook runs its answer on a worker thread and waits until the plugin timeout minus a margin (13 s, SessionEnd 4 s;
 `hook_journal::deadline_s`, checked against `plugin/hooks/hooks.json` by a test). On a miss it journals `timeout`, prints the
-stderr line and exits 1 without waiting for the thread. A panic (message and location) and a worker that vanished are
+stderr line and exits (`Unanswered::exit`) without waiting for the thread. A panic (message and location) and a worker that vanished are
 journaled `panic`. A success slower than half the plugin timeout is journaled `slow`.
 
 The tick's `hooks` stage renames the journal to `hook-failures.ingesting.jsonl` (a failed rename waits for the next tick),

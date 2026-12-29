@@ -13,8 +13,8 @@
 
 use super::shell::SimpleCommand;
 use super::{
-    BUILD_TOOLS, DELIVERY_SKILLS, Decision, GuardPath, Scope, console, git_folder, git_subcommand,
-    headwork_args, heavy, is_git_write, is_wait_merge, user_only,
+    BUILD_TOOLS, DELIVERY_SKILLS, Decision, GuardPath, Scope, check_paid, console, git_folder,
+    git_subcommand, headwork_args, heavy, is_git_write, is_wait_merge,
 };
 use crate::RuleId;
 
@@ -117,7 +117,7 @@ pub(super) fn check_command(
     steady: bool,
 ) -> Decision {
     let cwd = cwd.filter(|_| !command.starts_elsewhere());
-    if let Some(decision) = user_only(scope, command) {
+    if let Some(decision) = check_paid(scope, command) {
         return decision;
     }
     if let Some(decision) = check_admin(scope, command) {

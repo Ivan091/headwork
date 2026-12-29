@@ -1270,6 +1270,10 @@ pub struct ProjectConfig {
     /// Commands only the user runs.
     #[serde(default)]
     pub user_only: Vec<String>,
+    /// Forms of `user_only` commands every session may run, each a full pattern: `pubtool publish list` for a read-only
+    /// verb of `pubtool publish`. `--help`, `-h` and `--dry-run` need no entry.
+    #[serde(default)]
+    pub user_only_except: Vec<String>,
     /// Repositories a worker may push to. Detected: the repository `origin` of the main checkout names.
     #[serde(default)]
     pub allowed_repos: Vec<Repo>,
@@ -2020,6 +2024,20 @@ impl Config {
             .projects
             .values()
             .flat_map(|project| project.user_only.iter().cloned())
+            .collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    /// Every project's exceptions to the user-only commands, sorted and without repeats: like [`Self::all_user_only`], they
+    /// hold for a session of any project.
+    #[must_use]
+    pub fn all_user_only_except(&self) -> Vec<String> {
+        let mut all: Vec<String> = self
+            .projects
+            .values()
+            .flat_map(|project| project.user_only_except.iter().cloned())
             .collect();
         all.sort();
         all.dedup();

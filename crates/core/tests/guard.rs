@@ -3,8 +3,8 @@
 use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::stop::{MAX_BLOCKS, StopFacts, check_stop, closes_on_stop};
 use headwork_core::guard::{
-    DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Scope, ToolCall, check_tool, commands,
-    names_pattern, repo_from_url,
+    DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Reserved, Scope, ToolCall, check_tool,
+    repo_from_url,
 };
 use headwork_core::quiet::StuckCause;
 use headwork_core::wait::WaitTarget;
@@ -28,6 +28,7 @@ fn worker(branch: &str) -> Scope {
         typed_prompt: false,
         protected: Vec::new(),
         user_only: vec!["scripts/publish-now.sh".to_owned()],
+        user_only_except: Vec::new(),
         long_jobs: vec![
             "scripts/rl-run.sh".to_owned(),
             "cargo run --release -p render".to_owned(),
@@ -88,6 +89,7 @@ fn console() -> Scope {
         protected: Vec::new(),
         deliver_command: None,
         user_only: vec!["scripts/publish-now.sh".to_owned()],
+        user_only_except: Vec::new(),
         long_jobs: Vec::new(),
         own_delivery: false,
         allowed_repos: Vec::new(),
@@ -1796,20 +1798,6 @@ fn worker_admin_counts_headwork_home_outside_heredoc_bodies_and_builds() {
             "{command}"
         );
     }
-}
-
-#[test]
-fn powershell_never_opens_headwork_home_for_a_sandbox_home() {
-    check_worker_powershell(&[
-        (
-            "$env:HEADWORK_HOME = 'target/headwork-dev/demo'; headwork board",
-            Some(RuleId::WorkerAdmin),
-        ),
-        (
-            "HEADWORK_HOME=target/headwork-dev/demo headwork board",
-            Some(RuleId::WorkerAdmin),
-        ),
-    ]);
 }
 
 #[test]
@@ -4257,68 +4245,6 @@ fn a_hidden_worker_admin_deny_is_not_masked_by_a_shadow_rule_of_the_same_line() 
 }
 
 #[test]
-fn powershell_workers_are_held_to_the_admin_identity_and_hook_rules() {
-    let table: &[(&str, Option<RuleId>)] = &[
-        ("headwork spawn demo x brief.md", Some(RuleId::WorkerAdmin)),
-        (
-            "$env:HEADWORK_SESSION = 'abc'; headwork board",
-            Some(RuleId::WorkerAdmin),
-        ),
-        ("Remove-Item env:HEADWORK_ROLE", Some(RuleId::WorkerAdmin)),
-        ("headwork hook stop", Some(RuleId::WorkerHookCli)),
-        ("echo $env:HEADWORK_SESSION", Some(RuleId::WorkerAdmin)),
-        ("${env:HEADWORK_SESSION} = ''", Some(RuleId::WorkerAdmin)),
-        (
-            r"Remove-Item Env:\HEADWORK_SESSION",
-            Some(RuleId::WorkerAdmin),
-        ),
-        ("Set-Content env:HEADWORK_ROLE x", Some(RuleId::WorkerAdmin)),
-        (
-            "[Environment]::SetEnvironmentVariable('HEADWORK_SESSION', 'x')",
-            Some(RuleId::WorkerAdmin),
-        ),
-        (
-            "Start-Process headwork -Environment @{HEADWORK_SESSION='x'}",
-            Some(RuleId::WorkerAdmin),
-        ),
-        ("$env:HEADWORK_ROLE='x'", Some(RuleId::WorkerAdmin)),
-        ("& $env:HEADWORK_EXE mcp", Some(RuleId::WorkerAdmin)),
-        (
-            "Start-Process headwork -ArgumentList 'spawn demo x b.md'",
-            Some(RuleId::WorkerAdmin),
-        ),
-        (
-            "Start-Process -FilePath headwork -ArgumentList 'close','other-task' -Wait",
-            Some(RuleId::WorkerAdmin),
-        ),
-        ("iex 'headwork mcp'", Some(RuleId::WorkerAdmin)),
-        ("headwork backlog done 3", Some(RuleId::WorkerBacklogCli)),
-        ("scripts/publish-now.sh", Some(RuleId::UserOnly)),
-        ("headwork board", None),
-    ];
-    let scope = Scope {
-        enforced: enforced_by_mode(),
-        ..worker("sand")
-    };
-    for (command, expected) in table {
-        assert_eq!(
-            rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
-            *expected,
-            "{command}"
-        );
-    }
-    let braced = ["& $", "{", "env:HEADWORK_EXE", "}", " spawn demo x b.md"].concat();
-    assert_eq!(
-        rule(&check_tool(
-            &scope,
-            &ToolCall::PowerShell { command: &braced }
-        )),
-        Some(RuleId::WorkerAdmin),
-        "{braced}"
-    );
-}
-
-#[test]
 fn identity_rules_are_enforced_by_their_mode() {
     use headwork_core::vocabulary::RuleMode;
     assert_eq!(RuleId::WorkerAdmin.mode(), RuleMode::Enforce);
@@ -4384,20 +4310,6 @@ fn check_worker_bash(table: &[(&str, Option<RuleId>)]) {
     }
 }
 
-fn check_worker_powershell(table: &[(&str, Option<RuleId>)]) {
-    let scope = Scope {
-        enforced: enforced_by_mode(),
-        ..worker("sand")
-    };
-    for (command, expected) in table {
-        assert_eq!(
-            rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
-            *expected,
-            "{command}"
-        );
-    }
-}
-
 fn nested_bash_c(levels: usize, inner: &str) -> String {
     (0..levels).fold(inner.to_owned(), |script, _| {
         format!("bash -c '{}'", script.replace('\'', r"'\''"))
@@ -4456,7 +4368,6 @@ fn a_launcher_nested_past_the_depth_cap_is_refused() {
         ("cmd //c cmd //c cmd //c ls", None),
         (&three_bash, None),
     ]);
-    check_worker_powershell(&[("cmd /c cmd /c cmd /c cmd /c cmd /c headwork mcp", denied)]);
 }
 
 #[test]
@@ -4475,58 +4386,11 @@ fn a_launched_command_line_keeps_its_backslashes_and_loses_cmd_carets() {
             None,
         ),
     ]);
-    check_worker_powershell(&[
-        (
-            r"Start-Process -FilePath 'C:\Users\User\.local\bin\headwork.exe' -ArgumentList 'spawn demo x b.md'",
-            denied,
-        ),
-        (
-            r"C:\Users\User\.local\bin\headwork.exe spawn demo x b.md",
-            denied,
-        ),
-        (r"C:\Users\User\.local\bin\headwork.exe board", None),
-    ]);
 }
 
 #[test]
-fn a_worker_never_feeds_headwork_to_powershell_or_iex_from_stdin_or_encodes_it() {
+fn a_worker_never_encodes_a_powershell_script() {
     let denied = Some(RuleId::WorkerAdmin);
-    check_worker_powershell(&[
-        ("'headwork spawn demo x b.md' | iex", denied),
-        ("'headwork spawn demo x b.md' | Invoke-Expression", denied),
-        ("'headwork mcp' | pwsh -Command -", denied),
-        ("pwsh -EncodedCommand aABlAGEAZAB3AG8AcgBrAA==", denied),
-        (
-            "powershell -NoProfile -enc aABlAGEAZAB3AG8AcgBrAA==",
-            denied,
-        ),
-        ("pwsh -ec aABlAGEAZAB3AG8AcgBrAA==", denied),
-        ("pwsh -e aABlAGEAZAB3AG8AcgBrAA==", denied),
-        (
-            "powershell -ExecutionPolicy Bypass -EncodedCommand aABlAGEAZAB3AG8AcgBrAA==",
-            denied,
-        ),
-        ("pwsh -ex Bypass -ec aABlAGEAZAB3AG8AcgBrAA==", denied),
-        (
-            "powershell -WindowStyle Hidden -enc aABlAGEAZAB3AG8AcgBrAA==",
-            denied,
-        ),
-        (
-            "powershell -nop -exec bypass -enc aABlAGEAZAB3AG8AcgBrAA==",
-            denied,
-        ),
-        (
-            "powershell -win hidden -enc aABlAGEAZAB3AG8AcgBrAA==",
-            denied,
-        ),
-        (
-            "powershell -exe bypass -enc aABlAGEAZAB3AG8AcgBrAA==",
-            denied,
-        ),
-        ("powershell -ex Bypass -Command 'cargo fmt'", None),
-        ("'ls' | iex", None),
-        ("pwsh -ExecutionPolicy Bypass -Command 'cargo fmt'", None),
-    ]);
     check_worker_bash(&[
         ("pwsh -EncodedCommand aABlAGEAZAB3AG8AcgBrAA==", denied),
         ("powershell -enc aABlAGEAZAB3AG8AcgBrAA==", denied),
@@ -4942,14 +4806,6 @@ fn an_enforced_heavy_line_is_rewritten_into_one_gated_command() {
         Some(RuleId::WorkerDefaultBranch),
         "another rule's deny wins"
     );
-    let powershell = ToolCall::PowerShell {
-        command: "cargo test",
-    };
-    assert_eq!(
-        check_tool(&scope, &powershell),
-        check_tool(&worker("sand"), &powershell),
-        "PowerShell keeps its rules"
-    );
 }
 
 #[test]
@@ -5182,7 +5038,7 @@ fn a_claude_session_started_from_a_managed_session_loads_the_plugin() {
         ("claude -p x --plugin-dir $env:HEADWORK_PLUGIN_DIR", None),
         ("claude --version", None),
     ] {
-        let rule = match check_tool(&worker("sand"), &ToolCall::PowerShell { command }) {
+        let rule = match check_tool(&desk(), &ToolCall::PowerShell { command }) {
             Decision::Allow | Decision::Rewrite(_) => None,
             Decision::Deny(verdict) => Some(verdict.rule),
         };
@@ -5457,7 +5313,7 @@ fn a_raw_release_dispatch_is_refused_for_every_session_kind() {
     };
     for scope in [held.clone(), console(), desk()] {
         for (command, expected) in table {
-            for call in [bash(command), ToolCall::PowerShell { command }] {
+            for call in shells(&scope, command) {
                 assert_eq!(
                     rule(&check_tool(&scope, &call)),
                     *expected,
@@ -5492,10 +5348,14 @@ fn a_dispatch_that_leaves_the_repository_to_the_folder_is_judged_by_it() {
         ..here.clone()
     };
     for command in [api, quoted, variable, raw] {
-        for call in [bash(command), ToolCall::PowerShell { command }] {
-            let refused = rule(&check_tool(&here, &call));
+        let desks = [&here, &elsewhere].map(as_desk);
+        for (here, elsewhere, call) in [
+            (&here, &elsewhere, bash(command)),
+            (&desks[0], &desks[1], ToolCall::PowerShell { command }),
+        ] {
+            let refused = rule(&check_tool(here, &call));
             assert_eq!(refused, Some(RuleId::ReleaseRaw), "{command}");
-            let open = rule(&check_tool(&elsewhere, &call));
+            let open = rule(&check_tool(elsewhere, &call));
             assert_eq!(open, None, "{command} in another project");
         }
     }
@@ -5504,7 +5364,10 @@ fn a_dispatch_that_leaves_the_repository_to_the_folder_is_judged_by_it() {
         "Set-Location S:/Code/headwork/headwork; gh workflow run release.yml",
     ] {
         assert_eq!(
-            rule(&check_tool(&elsewhere, &ToolCall::PowerShell { command })),
+            rule(&check_tool(
+                &as_desk(&elsewhere),
+                &ToolCall::PowerShell { command }
+            )),
             Some(RuleId::ReleaseRaw),
             "{command}"
         );
@@ -5620,9 +5483,12 @@ fn a_paid_eval_command_needs_the_users_allow() {
             "{command}"
         );
         assert!(
-            commands(command)
-                .iter()
-                .any(|named| names_pattern(named, pattern)),
+            Reserved {
+                patterns: &[pattern.to_owned()],
+                except: &[],
+            }
+            .named_in(command)
+                == [pattern],
             "an `Allow` ask naming `{command}` grants it"
         );
     }
@@ -5807,6 +5673,9 @@ fn a_reserved_command_is_refused_behind_every_reserved_word_and_for_every_role()
                 );
             }
         }
+        if scope.role == Some(Role::Worker) {
+            continue;
+        }
         let command = "bash -c 'for i in 1; do headwork park; done'";
         assert_eq!(
             rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
@@ -5928,5 +5797,326 @@ fn a_merged_lead_is_told_which_part_is_still_open() {
         reason.contains("demo-sand-review will not wake you: it failed")
             && !reason.contains("nothing is left open"),
         "{reason}"
+    );
+}
+
+/// The calls a session of this role may make of a command line: a worker has Bash alone.
+fn shells<'a>(scope: &Scope, command: &'a str) -> Vec<ToolCall<'a>> {
+    let mut calls = vec![bash(command)];
+    if scope.role != Some(Role::Worker) {
+        calls.push(ToolCall::PowerShell { command });
+    }
+    calls
+}
+
+fn as_desk(scope: &Scope) -> Scope {
+    Scope {
+        role: Some(Role::Desk),
+        ..scope.clone()
+    }
+}
+
+fn holds_reserved(scope: Scope) -> Scope {
+    let words = |list: &[&str]| list.iter().map(|word| (*word).to_owned()).collect();
+    Scope {
+        user_only: words(&["pubtool publish", "scripts/send.sh", "cargo run -- publish"]),
+        user_only_except: words(&[
+            "pubtool publish list",
+            "pubtool publish queue list",
+            "cargo run -- publish list",
+        ]),
+        enforced: vec![RuleId::UserOnly],
+        ..scope
+    }
+}
+
+const RESERVED_RUN: &[&str] = &[
+    "pubtool publish upload x",
+    "pubtool publish",
+    "pubtool.exe --db x publish upload y",
+    "pubtool --db=x publish upload y",
+    r"C:/tools/pubtool.exe -v --db x publish upload y",
+    "scripts/send.sh x",
+    "bash ./scripts/send.sh x",
+    "S:/Code/a/scripts/send.sh x",
+    "cd scripts && ./send.sh",
+    "cd scripts && bash send.sh",
+    "cd scripts; cd ../scripts; ./send.sh",
+    "cd scripts && at=\"$(cd .. && pwd)\" && ./send.sh",
+    "if cd scripts; then ./send.sh; fi",
+    "if true; then cd scripts; ./send.sh; fi",
+    "cd scripts; for x in 1 2; do ./send.sh $x; done",
+    "out=$(pubtool publish upload x)",
+    "echo $(pubtool publish upload x)",
+    "echo \"$(pubtool publish upload x)\"",
+    "out=\"$(pubtool publish upload x 2>&1)\"",
+    "echo \"a $(echo \"b $(pubtool publish upload x)\")\"",
+    "echo \"`pubtool publish upload x`\"",
+    "echo \"$(cat <<'EOF'\nit's (text\nEOF\npubtool publish upload x)\"",
+    "bash -c 'pubtool publish upload x'",
+    "bash -c 'echo \"$(pubtool publish upload x)\"'",
+    "timeout 60 pubtool publish upload x",
+    "if true; then pubtool publish upload x; fi",
+    "for x in a b; do pubtool --db y publish upload $x; done",
+    "true || pubtool publish upload x",
+    "P=/c/pubtool.exe; $P publish upload x",
+    "P=/c/pubtool.exe; \"$P\" publish upload x",
+    "P=\"$HOME/bin/pubtool.exe\" && ${P} --db y publish upload x",
+    "P=\"/c/Program Files/pubtool.exe\"; \"$P\" publish upload x",
+    "P='pubtool --db y'; $P publish upload x",
+    "export P=pubtool; $P publish upload x",
+    "P=pubtool; Q=$P; $Q publish upload x",
+    "P=pubtool; for x in a b; do $P publish upload $x; done",
+    "if true; then P=pubtool; $P publish upload x; fi",
+    "P=pubtool bash -c '$P publish upload x'",
+    "P=scripts/send.sh; bash $P x",
+    "cargo run --release -- publish upload x",
+    "cargo run --release -p x -- publish upload x",
+    "headwork gate run cpu -- pubtool publish upload x",
+    "headwork gate run cpu -- bash -c 'pubtool publish upload x'",
+    "headwork gate run cpu -- bash -c 'cd scripts && ./send.sh'",
+    "headwork gate run cpu -- bash -c 'if true; then pubtool publish upload x; fi'",
+    "P=pubtool; headwork gate run cpu -- $P publish upload x",
+    "pubtool publish list && pubtool publish upload x",
+    "pubtool publish upload x; pubtool publish upload x --dry-run",
+    "pubtool publish upload x -- --dry-run",
+    "pubtool --help publish upload x",
+    "pubtool publish queue upload x",
+];
+
+const RESERVED_FREE: &[&str] = &[
+    "pubtool publish list",
+    "pubtool publish list --json",
+    "pubtool publish --json list",
+    "pubtool --db x publish --project y queue list",
+    "cargo run --release -- publish list",
+    "headwork gate run cpu -- pubtool publish list",
+    "P=/c/pubtool.exe; $P publish list",
+    "pubtool publish --help",
+    "pubtool publish upload -h",
+    "pubtool publish upload x --dry-run",
+    "scripts/send.sh --dry-run x",
+    "cd scripts && ./send.sh --help",
+    "pubtool list",
+    "pubtool list publish",
+    "rg 'pubtool publish' docs",
+    "rg \"pubtool publish\" docs",
+    "echo pubtool publish upload x",
+    "schtasks /create /tn x /tr 'pubtool publish upload x'",
+    "git commit -m 'fix: pubtool publish upload retries'",
+    "git commit -m \"fix: \\`pubtool publish\\` retries\"",
+    "git commit -m \"$(cat <<'EOF'\nfix: don't run (pubtool publish\n\npubtool publish upload x\nEOF\n)\"",
+    "cat scripts/send.sh",
+    "cd scripts && cat send.sh",
+    "cd other && ./send.sh",
+    "(P=pubtool); $P publish upload x",
+    "P=other; $P publish upload x",
+    "P=pubtool; P=other; $P publish upload x",
+    "echo \"$P publish\" pubtool publish",
+    "echo '$(pubtool publish upload x)'",
+];
+
+#[test]
+fn a_reserved_command_is_refused_in_every_form_a_line_runs_it() {
+    for scope in [worker("sand"), console(), desk()].map(holds_reserved) {
+        for command in RESERVED_RUN {
+            assert_eq!(
+                rule(&check_tool(&scope, &bash(command))),
+                Some(RuleId::UserOnly),
+                "{command} as {:?}",
+                scope.role
+            );
+        }
+    }
+}
+
+#[test]
+fn a_read_only_form_or_a_mention_of_a_reserved_command_passes() {
+    for scope in [worker("sand"), console(), desk()].map(holds_reserved) {
+        for command in RESERVED_FREE {
+            assert_ne!(
+                rule(&check_tool(&scope, &bash(command))),
+                Some(RuleId::UserOnly),
+                "{command} as {:?}",
+                scope.role
+            );
+        }
+    }
+}
+
+#[test]
+fn what_the_seatbelt_does_not_see_is_what_its_docs_say() {
+    let scope = holds_reserved(worker("sand"));
+    for command in [
+        "eval 'pubtool publish upload x'",
+        "echo x | xargs pubtool publish upload",
+        "echo 'pubtool publish upload x' | bash",
+        "$P publish upload x",
+        "bash deploy.sh",
+        "cat <<EOF\n$(pubtool publish upload x)\nEOF",
+    ] {
+        assert_eq!(rule(&check_tool(&scope, &bash(command))), None, "{command}");
+    }
+}
+
+#[test]
+fn an_allowed_reserved_command_runs_in_every_form_and_opens_no_other() {
+    let scope = Scope {
+        allowed_user_only: vec!["pubtool publish".to_owned()],
+        ..holds_reserved(worker("sand"))
+    };
+    for command in [
+        "pubtool --db x publish upload y",
+        "P=pubtool; $P publish upload x",
+    ] {
+        assert_eq!(rule(&check_tool(&scope, &bash(command))), None, "{command}");
+    }
+    assert_eq!(
+        rule(&check_tool(
+            &scope,
+            &bash("pubtool publish upload x && scripts/send.sh")
+        )),
+        Some(RuleId::UserOnly),
+        "the other command"
+    );
+}
+
+#[test]
+fn the_desk_and_the_console_hold_powershell_to_the_reserved_commands() {
+    for scope in [console(), desk()].map(holds_reserved) {
+        for (command, expected) in [
+            (r"C:\tools\pubtool.exe --db x publish upload y", true),
+            ("Write-Output \"$(pubtool publish upload x)\"", true),
+            ("cd scripts; .\\send.sh", true),
+            ("pubtool publish list", false),
+            ("Write-Output 'pubtool publish upload x'", false),
+        ] {
+            assert_eq!(
+                rule(&check_tool(&scope, &ToolCall::PowerShell { command }))
+                    == Some(RuleId::UserOnly),
+                expected,
+                "{command} as {:?}",
+                scope.role
+            );
+        }
+    }
+}
+
+#[test]
+fn the_wider_reading_of_reserved_commands_reaches_no_other_rule() {
+    let scope = Scope {
+        enforced: RuleId::ALL.to_vec(),
+        ..holds_reserved(worker("sand"))
+    };
+    for command in [
+        "headwork gate run cpu -- cargo test",
+        "headwork gate run cpu -- bash -c 'cargo test && cargo clippy'",
+        "echo \"$(cargo test)\"",
+        "C=cargo; $C test",
+    ] {
+        assert_eq!(
+            check_tool(&scope, &bash(command)),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_worker_reviewer_or_explorer_is_refused_powershell_whole() {
+    let base = Scope {
+        enforced: enforced_by_mode(),
+        ..worker("sand")
+    };
+    let reviewer = Scope {
+        reviewer: true,
+        ..base.clone()
+    };
+    let explorer = Scope {
+        explorer: true,
+        ..base.clone()
+    };
+    for scope in [base, reviewer, explorer] {
+        for command in ["Get-ChildItem", "headwork board", "cargo test"] {
+            let decision = check_tool(&scope, &ToolCall::PowerShell { command });
+            assert_eq!(rule(&decision), Some(RuleId::WorkerPowershell), "{command}");
+            assert!(
+                decision.verdict().is_some_and(|verdict| verdict
+                    .reason
+                    .contains("powershell -NoProfile -Command")),
+                "the hint names the way out"
+            );
+        }
+    }
+    assert_eq!(
+        RuleId::WorkerPowershell.mode(),
+        headwork_core::vocabulary::RuleMode::Enforce
+    );
+    assert_eq!(
+        rule(&check_tool(
+            &holds_reserved(worker("sand")),
+            &bash("powershell -NoProfile -Command 'pubtool publish upload x'")
+        )),
+        Some(RuleId::UserOnly),
+        "the way out is read"
+    );
+}
+
+#[test]
+fn a_release_of_headwork_is_never_written_by_hand() {
+    let refused = Some(RuleId::ReleaseRaw);
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("gh release create v1", refused),
+        (
+            "gh release create v1 -t 'a title' -n notes -F notes.md --target master",
+            refused,
+        ),
+        ("gh release upload v1 a.zip --clobber", refused),
+        ("gh release edit v1 --draft=false", refused),
+        ("gh release delete v1 -y", refused),
+        ("gh release delete-asset v1 a.zip", refused),
+        ("gh release -R Ivan091/headwork create v1", refused),
+        ("gh release create v1 -dR Ivan091/headwork", refused),
+        ("GH_REPO=Ivan091/headwork gh release create v1", refused),
+        (
+            "gh release create v1 --notes --repo=Ivan091/me-sim",
+            refused,
+        ),
+        ("gh release list", None),
+        ("gh release view v1 --json assets", None),
+        ("gh release download v1 -p '*.zip'", None),
+        ("gh release list create", None),
+        ("gh release create v1 --repo Ivan091/me-sim", None),
+        ("gh release -R Ivan091/me-sim delete v1", None),
+        ("gh release create v1 -dR Ivan091/me-sim -t 'x'", None),
+        ("GH_REPO=Ivan091/me-sim gh release upload v1 a.zip", None),
+    ];
+    let held = Scope {
+        enforced: RuleId::ALL.to_vec(),
+        ..worker("sand")
+    };
+    for scope in [held.clone(), console(), desk()] {
+        for (command, expected) in table {
+            for call in shells(&scope, command) {
+                if matches!(call, ToolCall::PowerShell { .. }) && command.starts_with("GH_REPO") {
+                    continue;
+                }
+                assert_eq!(
+                    rule(&check_tool(&scope, &call)),
+                    *expected,
+                    "{command} as {:?}",
+                    scope.role
+                );
+            }
+        }
+    }
+    let elsewhere = Scope {
+        other_projects: vec![GuardPath::new(WORKTREE)],
+        ..held
+    };
+    assert_eq!(
+        rule(&check_tool(&elsewhere, &bash("gh release create v1"))),
+        None,
+        "in another project's folder"
     );
 }

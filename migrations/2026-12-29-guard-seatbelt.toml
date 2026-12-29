@@ -1,0 +1,15 @@
+id = "2026-12-29-guard-seatbelt"
+title = "The guard reads Monitor, and user_only_except needs this build"
+since = "2026-12-29"
+requires = ["headwork"]
+why = """The new project key `user_only_except` lists free forms of reserved commands, such as a read-only verb \
+(docs/headwork-guard-rules.md, "Reserved commands"). A build before this one refuses a config with a key it does not know, \
+so the key may enter ~/.headwork/config.toml only after this build is installed: confirm that the step below prints the key \
+before it is added. Without the key nothing breaks, the read-only verbs of reserved commands stay refused. The PreToolUse matcher in \
+plugin/hooks/hooks.json now names Monitor; plugin files load at session start, so an open session gets it after a park and \
+resume."""
+check = "headwork config reference | grep -q user_only_except"
+
+[[step]]
+kind = "confirm"
+run = "headwork config reference | grep user_only_except && headwork config check"

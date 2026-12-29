@@ -99,7 +99,7 @@ What goes wrong with that:
   ended first is never installed; the installed build silently falls behind master. The Mac has to build its own.
 - Two workers merging close together race on the build and the install.
 - The only check of a new build is that `--version` prints `headwork ` (`verify_installed` in `main.rs`). A build that
-  fails on config parse, store open or a migration passes it, and since hooks fail open, such a build quietly switches
+  fails on config parse, store open or a migration passes it, and since a hook that fails lets the call through, such a build quietly switches
   the guard off in every session.
 - The first open by the new build migrates the live store with no backup; the user makes those by hand
   (`~/.headwork/state.db.pre-0013`).

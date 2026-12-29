@@ -153,6 +153,18 @@ pub fn refuse_path(home: &Home, what: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The git facts the hooks, the MCP tools and `rule test` decide with, by the home's class.
+#[must_use]
+pub fn git_probe(home: &Home) -> Box<dyn GitProbe> {
+    if home.is_sandbox() {
+        Box::new(OfflineGit)
+    } else if home.is_eval() {
+        Box::new(EvalGit::of_home(home.root()))
+    } else {
+        Box::new(Git)
+    }
+}
+
 /// The git facts of an eval home's hooks: git in its own checkouts, and its local forge as the only git host.
 #[derive(Debug, Clone)]
 pub struct EvalGit {

@@ -1538,11 +1538,11 @@ fn a_raw_release_dispatch_is_refused_for_the_update_project_only() {
         for command in [
             "gh workflow run release.yml --ref master",
             "gh workflow run release.yml -R Ivan091/demo",
+            "gh release create v1",
+            "gh release delete-asset v1 a.zip -R Ivan091/demo",
         ] {
-            for tool in ["Bash", "PowerShell"] {
-                let reply = w.pre(tool, &json!({ "command": command }));
-                assert_eq!(reply.exit, exit, "{project} {tool}: {command}");
-            }
+            let reply = w.pre("Bash", &json!({ "command": command }));
+            assert_eq!(reply.exit, exit, "{project}: {command}");
         }
         if project == "headwork" {
             let main = w.dir.path().join("headwork").display().to_string();
@@ -1556,8 +1556,13 @@ fn a_raw_release_dispatch_is_refused_for_the_update_project_only() {
                 "headwork's own checkout is no other project's"
             );
         }
-        let other = json!({ "command": "gh workflow run release.yml -R Ivan091/elsewhere" });
-        assert_eq!(w.pre("Bash", &other).exit, 0, "another repository");
+        for other in [
+            "gh workflow run release.yml -R Ivan091/elsewhere",
+            "gh release create v1 -R Ivan091/elsewhere",
+        ] {
+            let reply = w.pre("Bash", &json!({ "command": other }));
+            assert_eq!(reply.exit, 0, "another repository: {other}");
+        }
     }
 }
 
@@ -5274,7 +5279,7 @@ fn a_helper_claude_gets_a_session_id_and_counts_under_the_task() {
     let (error, text) = w.tool(
         identity,
         "helper_tab",
-        &json!({ "argv": ["claude", "--resume", "x"] }),
+        &json!({ "argv": ["claude", "--resume", "x", "--plugin-dir", "p"] }),
     );
     assert!(!error, "{text}");
     let helpers = w
@@ -12413,4 +12418,248 @@ fn a_close_that_the_ticks_merge_overtakes_closes_all_the_same() {
         "the merge landed during the close"
     );
     assert_eq!(w.state(), TaskState::Closing);
+}
+
+/// A world whose project reserves `pubtool publish` but for its `list`.
+fn reserving_world() -> World {
+    let mut w = world_in(
+        "",
+        "user_only_except = [\"pubtool publish list\"]\nlong_jobs = [\"scripts/train.sh\"]\n",
+        false,
+    );
+    let demo = ProjectName::new("demo").unwrap();
+    w.config
+        .projects
+        .get_mut(&demo)
+        .unwrap()
+        .user_only
+        .push("pubtool publish".to_owned());
+    w.start();
+    w
+}
+
+#[test]
+fn an_allow_ask_grants_a_reserved_command_and_never_by_a_form_that_is_free() {
+    let mut w = reserving_world();
+    let upload = json!({ "command": "pubtool --db x publish upload y" });
+    let list = json!({ "command": "pubtool --db x publish list" });
+    assert_eq!(w.pre("Bash", &list).exit, 0, "a free verb");
+    for free in ["pubtool publish list", "pubtool publish upload y --dry-run"] {
+        answer_allow(&mut w, free, "Allow it (Recommended)");
+        assert_eq!(w.pre("Bash", &upload).exit, 2, "`{free}` grants nothing");
+    }
+    answer_allow(
+        &mut w,
+        "pubtool --db x publish upload y",
+        "Allow it (Recommended)",
+    );
+    assert_eq!(w.pre("Bash", &upload).exit, 0, "granted");
+}
+
+#[test]
+fn a_monitor_command_is_held_to_the_rules_of_a_background_bash_line() {
+    let mut w = reserving_world();
+    let wait =
+        json!({ "command": "until grep -q done log.txt; do sleep 5; done", "timeout_ms": 1000 });
+    assert_eq!(w.pre("Monitor", &wait), HookReply::default(), "a wait");
+    assert_eq!(
+        w.pre("Monitor", &json!({ "description": "x" })),
+        HookReply::default(),
+        "no command"
+    );
+    let publish = "pubtool publish upload x";
+    let reply = w.pre("Monitor", &json!({ "command": publish }));
+    assert_eq!(reply.exit, 2, "reserved");
+    w.pre("Monitor", &json!({ "command": "scripts/train.sh" }));
+    let logged: Vec<(Value, Value, Value)> = w
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == "deny" || event.kind == "would-deny")
+        .map(|event| {
+            (
+                event.data["rule"].clone(),
+                event.data["tool"].clone(),
+                event.data["input"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        logged,
+        [
+            (json!("user-only"), json!("Monitor"), json!(publish)),
+            (
+                json!("worker-long-job"),
+                json!("Monitor"),
+                json!("scripts/train.sh")
+            ),
+        ],
+        "the deny events show the command"
+    );
+}
+
+#[test]
+fn a_heavy_monitor_is_rewritten_with_its_other_fields_kept() {
+    let mut w = reserving_world();
+    let input = json!({ "command": "cargo test", "description": "tests", "timeout_ms": 5 });
+    let reply = w.pre("Monitor", &input);
+    let said: Value = serde_json::from_str(&reply.stdout.unwrap()).unwrap();
+    assert_eq!(
+        said["hookSpecificOutput"]["updatedInput"],
+        json!({
+            "command": "headwork gate run cpu -- bash -c 'cargo test'",
+            "description": "tests",
+            "timeout_ms": 5,
+        })
+    );
+}
+
+#[test]
+fn a_worker_s_powershell_is_refused_and_logged_with_its_command() {
+    let mut w = reserving_world();
+    let reply = w.pre("PowerShell", &json!({ "command": "Get-ChildItem" }));
+    assert_eq!(reply.exit, 2, "refused");
+    let said = reply.stderr.unwrap();
+    assert!(
+        said.contains("worker-powershell") && said.contains("Bash"),
+        "{said}"
+    );
+    let event = w
+        .events()
+        .into_iter()
+        .find(|event| event.kind == "deny")
+        .unwrap();
+    assert_eq!(event.data["input"], "Get-ChildItem", "the command");
+}
+
+#[test]
+fn a_job_or_a_helper_tab_runs_no_reserved_command() {
+    let mut w = reserving_world();
+    let call = |w: &mut World, name: &str, args: Value| {
+        let identity = worker_identity(w);
+        w.tool(identity, name, &args)
+    };
+    let direct = json!(["pubtool", "--db", "x", "publish", "upload", "y"]);
+    let script = json!(["bash", "-c", "echo 'a b' && pubtool publish upload y"]);
+    for tool in ["job_start", "job_register", "helper_tab"] {
+        for argv in [&direct, &script] {
+            let (is_error, text) = call(&mut w, tool, json!({ "label": "x", "argv": argv }));
+            assert!(
+                is_error && text.contains("headwork rule user-only"),
+                "{tool} {argv}: {text}"
+            );
+        }
+    }
+    assert!(
+        w.store.open_jobs(Some(w.task.id)).unwrap().is_empty(),
+        "nothing is stored"
+    );
+    let denies: Vec<Value> = w
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == "deny")
+        .map(|event| event.data["tool"].clone())
+        .collect();
+    assert_eq!(
+        denies,
+        [
+            "job_start",
+            "job_start",
+            "job_register",
+            "job_register",
+            "helper_tab",
+            "helper_tab"
+        ],
+        "each logged under its tool"
+    );
+    answer_allow(&mut w, "pubtool publish upload y", "Allow it (Recommended)");
+    let (is_error, text) = call(
+        &mut w,
+        "job_register",
+        json!({ "label": "x", "argv": direct, "pid": std::process::id() }),
+    );
+    assert!(!is_error, "an `Allow` answer counts: {text}");
+}
+
+#[test]
+fn a_training_or_a_heavy_job_passes_unchanged() {
+    let mut w = reserving_world();
+    for argv in [
+        json!(["scripts/train.sh", "--seed", "1"]),
+        json!(["cargo", "test", "-p", "demo"]),
+        json!(["pubtool", "publish", "list"]),
+    ] {
+        let identity = worker_identity(&w);
+        let (is_error, text) = w.tool(
+            identity,
+            "job_register",
+            &json!({ "label": "x", "argv": argv, "pid": std::process::id() }),
+        );
+        assert!(!is_error, "{text}");
+        let job: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(job["argv"], argv, "unchanged");
+    }
+    assert_eq!(w.denies(), [], "nothing is logged");
+}
+
+#[test]
+fn a_parked_job_is_checked_again_when_it_starts_by_its_id() {
+    let mut w = reserving_world();
+    let cwd = w.dir.path().display().to_string();
+    let argv = ["pubtool", "publish", "upload", "y"].map(str::to_owned);
+    let id = w
+        .store
+        .register_job(
+            &headwork_store::NewJob {
+                task_id: Some(w.task.id),
+                session_id: None,
+                project: "demo",
+                label: "old",
+                park_policy: headwork_core::config::ParkPolicy::Rerun,
+                argv: &argv,
+                cwd: &cwd,
+                pid: None,
+                identity: None,
+                checkpoint_path: None,
+                gate: None,
+                restart: true,
+                log_path: "old.log",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    w.store
+        .set_job_state(
+            id,
+            headwork_core::JobMove::Parked(headwork_core::ParkCause::Stopped),
+            None,
+            Actor::Worker,
+        )
+        .unwrap();
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(identity, "job_start", &json!({ "id": id }));
+    assert!(
+        is_error && text.contains("headwork rule user-only"),
+        "{text}"
+    );
+    assert_eq!(
+        w.store.job(id).unwrap().unwrap().state,
+        headwork_core::JobState::Parked,
+        "it stays parked"
+    );
+}
+
+#[test]
+fn an_ask_retried_after_its_hook_ran_out_of_time_leaves_one_open_ask() {
+    let mut w = world("", false);
+    w.start();
+    w.pre("AskUserQuestion", &plain_ask());
+    let stored = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    w.pre("AskUserQuestion", &plain_ask());
+    let retried = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    assert_ne!(stored, retried, "the retry stores its own");
+    assert_eq!(
+        w.store.waiting_questions(w.task.id).unwrap().len(),
+        1,
+        "the first one is superseded"
+    );
 }

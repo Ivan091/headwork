@@ -758,10 +758,12 @@ text_enum!(
         /// `iex`, `bash -c`) or a wrapper (`nice`, `timeout`, ...); changes `HEADWORK_HOME` for headwork (open to sandbox homes;
         /// a mention in a here-document body, or on a line whose only
         /// headwork commands are `headwork wait` or `headwork migrate check`, is not a change); writes
-        /// `HEADWORK_SESSION` or `HEADWORK_ROLE` anywhere on the line, whatever the program, or removes one; names any
-        /// of the three on a PowerShell line, a read too; hides a headwork command in a shell fed from stdin;
+        /// `HEADWORK_SESSION` or `HEADWORK_ROLE` anywhere on the line, whatever the program, or removes one; hides a
+        /// headwork command in a shell fed from stdin;
         /// nests launchers too deep to read; or runs `powershell -EncodedCommand`.
         WorkerAdmin => "worker-admin",
+        /// A worker, a reviewer or an explorer uses the PowerShell tool instead of Bash.
+        WorkerPowershell => "worker-powershell",
         /// A worker runs a git write (commit, push, reset...) against a folder outside its writable folders.
         WorkerGitOutside => "worker-git-outside",
         /// The console edits a file outside the scratchpad and the headwork `config.toml`.
@@ -836,7 +838,7 @@ text_enum!(
         StopPrComment => "stop-pr-comment",
         /// A worker posts a comment, a review or a thread resolution on a pull request with raw `gh` instead of `pr_reply`.
         PrCommentRaw => "pr-comment-raw",
-        /// A managed session dispatches headwork's release workflow with raw `gh` instead of the `release` tool.
+        /// A managed session dispatches headwork's release workflow or writes one of its releases with raw `gh` instead of the `release` tool.
         ReleaseRaw => "release-raw",
     }
 );
@@ -882,6 +884,7 @@ impl RuleId {
             | Self::MergeLoopUnchecked
             | Self::StopMergedNotDone
             | Self::WorkerAdmin
+            | Self::WorkerPowershell
             | Self::HeavyUngated
             | Self::WorkerHookCli
             | Self::ClaudePluginDir
