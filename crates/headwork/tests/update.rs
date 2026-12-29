@@ -953,6 +953,20 @@ fn the_main_checkout_is_fast_forwarded_to_the_release_unless_it_has_work() {
         &["clone", "--quiet", origin.to_str().unwrap(), "main"],
     );
     let released = commit_file(&origin, "plugin/hooks.json", "{}");
+    let at = rig
+        .main
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let script = format!(
+        "if mkdir '{at}/failed' 2>/dev/null; then\n\
+         echo \"error: cannot lock ref 'r': is at a but expected b\" >&2; exit 1\nfi\n\
+         exec git upload-pack \"$@\"\n"
+    );
+    std::fs::write(rig.main.parent().unwrap().join("upload-pack.sh"), script).unwrap();
+    let upload = format!("sh '{at}/upload-pack.sh'");
+    git(&rig.main, &["config", "remote.origin.uploadpack", &upload]);
     let forward = forward_checkout(&rig.home, &rig.config, Some(&released));
     let Forward::Forwarded {
         to, plugin_changed, ..

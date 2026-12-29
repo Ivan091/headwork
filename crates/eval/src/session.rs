@@ -820,6 +820,18 @@ mod tests {
     }
 
     #[test]
+    fn a_git_command_other_than_fetch_is_not_run_again() {
+        let dir = tempdir();
+        let complaint = "error: cannot lock ref 'r': is at a but expected b";
+        let clone = clone_that_fails_once(dir.path(), complaint);
+        let args = ["ls-remote".to_owned(), "origin".to_owned()];
+        let output = program_output("git", &args, &clone).unwrap();
+        assert!(!output.status.success(), "the failure is the step's");
+        let ran = std::fs::read_to_string(dir.path().join("fetches")).unwrap();
+        assert_eq!(ran.lines().count(), 1, "run once");
+    }
+
+    #[test]
     fn a_child_that_does_not_read_keeps_its_status_and_what_it_said() {
         let child = Command::new("git")
             .args(["no-such-command"])

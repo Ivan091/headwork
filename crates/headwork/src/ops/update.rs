@@ -27,6 +27,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
+use headwork_adapters::branches::{again_while_ref_lost, lost_ref_race};
 use headwork_adapters::disk::Disks;
 use headwork_adapters::host::TerminalHost;
 use headwork_adapters::release::{Fetched, ReleaseError, ReleaseInfo, ReleaseSource, SUMS_NAME};
@@ -1865,7 +1866,11 @@ fn forward_steps(
     if git(&["merge-base", "--is-ancestor", commit, "HEAD"]).is_ok_and(|ran| ran.success()) {
         return Ok(Forward::AlreadyThere);
     }
-    out(&["fetch", "--quiet", "origin"]).map_err(not)?;
+    again_while_ref_lost(
+        || out(&["fetch", "--quiet", "origin"]),
+        |ran| matches!(ran, Err(complained) if lost_ref_race(complained)),
+    )
+    .map_err(not)?;
     let ahead = out(&["rev-list", "--count", &format!("{commit}..HEAD")])
         .map_err(|_| not(format!("the release commit {commit} is not in origin")))?;
     if ahead != "0" {
