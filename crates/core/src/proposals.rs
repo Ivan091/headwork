@@ -2,28 +2,20 @@
 //! carries what is still open.
 //!
 //! Everything here is pure: the model and its validation, the numbering across rounds, the reply grammar and the
-//! Markdown and plain-text renderings. Nothing calls it yet; the hooks and the MCP tool wire it in later.
+//! Markdown and plain-text renderings.
 
 use thiserror::Error;
 
 use crate::backlog::ANSWER_SEPARATOR;
 
 /// The fewest proposals a round holds.
-pub const MIN_PROPOSALS: usize = 2;
+pub const MIN_PROPOSALS: usize = 1;
 /// The most proposals a round holds.
 pub const MAX_PROPOSALS: usize = 10;
 /// The most alternatives one proposal offers.
 pub const MAX_ALTERNATIVES: usize = 4;
 /// The fewest alternatives a new proposal offers when it offers any, and the fewest one proposal of a first round offers.
 pub const MIN_VARIANTS: usize = 3;
-
-/// The most one question of the ask may hold, header lines included, in UTF-16 code units. `AskUserQuestion` refuses a
-/// question of about 2,000 characters, so this leaves a margin.
-pub const ASK_TEXT_LIMIT: usize = 1800;
-/// The most one proposal with its alternatives may take of [`ASK_TEXT_LIMIT`]; the rest is kept for the header lines.
-pub const ASK_PROPOSAL_LIMIT: usize = ASK_TEXT_LIMIT - ASK_HEADER_RESERVE;
-
-const ASK_HEADER_RESERVE: usize = 400;
 
 const READ_LINE_LIMIT: usize = 250;
 
@@ -147,17 +139,6 @@ pub enum ProposalError {
         /// The offending letter.
         letter: char,
     },
-    /// A proposal with its alternatives does not fit in one question of the ask.
-    #[error(
-        "proposal {number} is too long for one question of the ask: cut at least {cut} characters from its statement and \
-         alternatives (at most {ASK_PROPOSAL_LIMIT} together); to shorten a carried one, pass `keep_open: false` and give it again"
-    )]
-    TooLongToAsk {
-        /// The proposal.
-        number: u8,
-        /// How many characters are over the limit.
-        cut: usize,
-    },
     /// No number is left after the highest one used.
     #[error("proposal numbers are used up at 255; start a new proposals flow")]
     NumbersExhausted,
@@ -258,7 +239,7 @@ pub struct Round {
 }
 
 impl Round {
-    /// A round of 2 to 10 proposals with unique, ascending numbers, each with a clean statement and background and up to four
+    /// A round of 1 to 10 proposals with unique, ascending numbers, each with a clean statement and background and up to four
     /// alternatives lettered in order.
     ///
     /// # Errors
@@ -355,7 +336,7 @@ impl Round {
         self.proposals.last().map_or(0, |proposal| proposal.number)
     }
 
-    /// The part of the round that holds `numbers`: what one question of the ask puts to the user. It may hold one proposal.
+    /// The part of the round that holds `numbers`: what one question of an older ask, split over several, put to the user.
     #[must_use]
     pub fn piece(&self, numbers: &[u8]) -> Self {
         Self {
@@ -738,6 +719,25 @@ fn parse_single_number(text: &str) -> Option<u32> {
 /// alternatives on tab-indented lines and its background folded under a `<details>` block.
 #[must_use]
 pub fn render_markdown(round: &Round, previous: Option<&Reading>) -> String {
+    render_round(round, previous, |background| {
+        format!("<details><summary>Why this</summary>\n\n{background}\n\n</details>")
+    })
+}
+
+/// The round as the agent prints it in the session: [`render_markdown`] with every background unfolded, since a terminal shows
+/// `<details>` tags raw.
+#[must_use]
+pub fn render_report(round: &Round, previous: Option<&Reading>) -> String {
+    render_round(round, previous, |background| {
+        format!("Why this: {background}")
+    })
+}
+
+fn render_round(
+    round: &Round,
+    previous: Option<&Reading>,
+    folded: impl Fn(&str) -> String,
+) -> String {
     let mut blocks: Vec<String> = Vec::new();
     if let Some(reading) = previous {
         blocks.push(reading.summary_line());
@@ -752,87 +752,30 @@ pub fn render_markdown(round: &Round, previous: Option<&Reading>) -> String {
         if !proposal.alternatives.is_empty() {
             blocks.push(tab_lines(&proposal.alternatives, None, MARKDOWN_BREAK));
         }
-        blocks.push(format!(
-            "<details><summary>Why this</summary>\n\n{}\n\n</details>",
-            proposal.background.trim()
-        ));
+        blocks.push(folded(proposal.background.trim()));
     }
     blocks.join("\n\n") + "\n"
 }
 
-/// The question texts of the `AskUserQuestion` for a round, one while it fits in [`ASK_TEXT_LIMIT`].
-///
-/// Each holds the reply hint and one numbered line per statement with its alternatives; the first also holds the read-as line
-/// when there is a previous reading. A longer round is split between proposals into the fewest pieces of even size that
-/// avoid a piece of one proposal, each saying which part it is.
-///
-/// # Errors
-///
-/// [`ProposalError::TooLongToAsk`] when one proposal takes more than [`ASK_PROPOSAL_LIMIT`].
-pub fn render_ask_pieces(
-    round: &Round,
-    previous: Option<&Reading>,
-) -> Result<Vec<String>, ProposalError> {
-    let proposals = round.proposals();
-    for proposal in proposals {
-        let length = ask_length(&ask_block(proposal));
-        if length > ASK_PROPOSAL_LIMIT {
-            return Err(ProposalError::TooLongToAsk {
-                number: proposal.number,
-                cut: length - ASK_PROPOSAL_LIMIT,
-            });
-        }
-    }
-    let read_line = previous.map(ask_read_line);
-    let whole = ask_text(
-        read_line.as_deref(),
-        &format!("{} open. {ASK_HINT}", proposals.len()),
-        proposals,
+/// The one short question of a round's ask: the read-as line when there is a previous reading, then the round's number, its
+/// open count, the reply hint and the name of the file that holds the round.
+#[must_use]
+pub fn render_question(round: &Round, previous: Option<&Reading>, file: &str) -> String {
+    let line = format!(
+        "Round {}: {} open. {ASK_HINT} The report is above and in {file}.",
+        round.number(),
+        round.proposals().len()
     );
-    if ask_length(&whole) <= ASK_TEXT_LIMIT {
-        return Ok(vec![whole]);
+    match previous {
+        Some(reading) => format!("{}\n{line}", ask_read_line(reading)),
+        None => line,
     }
-    Ok(split_ask(proposals, read_line.as_deref()).unwrap_or_else(|| vec![whole]))
 }
 
-fn split_ask(proposals: &[Proposal], read_line: Option<&str>) -> Option<Vec<String>> {
-    let gaps = proposals.len().saturating_sub(1);
-    (1_u32..1 << gaps)
-        .filter_map(|cuts| {
-            let mut groups: Vec<&[Proposal]> = Vec::new();
-            let mut start = 0;
-            for gap in 0..gaps {
-                if cuts & (1 << gap) != 0 {
-                    groups.push(proposals.get(start..=gap)?);
-                    start = gap + 1;
-                }
-            }
-            groups.push(proposals.get(start..)?);
-            let texts: Vec<String> = groups
-                .iter()
-                .enumerate()
-                .map(|(index, group)| {
-                    let head = part_line(index + 1, groups.len(), group, proposals.len());
-                    ask_text(read_line.filter(|_| index == 0), &head, group)
-                })
-                .collect();
-            let longest = texts.iter().map(|text| ask_length(text)).max()?;
-            let singles = groups.iter().filter(|group| group.len() == 1).count();
-            let unevenness: usize = groups.iter().map(|group| group.len() * group.len()).sum();
-            (longest <= ASK_TEXT_LIMIT)
-                .then_some(((singles, groups.len(), unevenness, longest), texts))
-        })
-        .min_by_key(|(rank, _)| *rank)
-        .map(|(_, texts)| texts)
-}
-
-fn part_line(part: usize, parts: usize, group: &[Proposal], open: usize) -> String {
-    let span = match group {
-        [first, .., last] => format!("proposals {} to {}", first.number, last.number),
-        [only] => format!("proposal {}", only.number),
-        [] => String::new(),
-    };
-    format!("Part {part} of {parts}, {span} ({open} open). {ASK_HINT}")
+/// Whether two question texts say the same, spacing ignored.
+#[must_use]
+pub fn is_same_question(asked: &str, expected: &str) -> bool {
+    asked.split_whitespace().eq(expected.split_whitespace())
 }
 
 fn ask_read_line(reading: &Reading) -> String {
@@ -847,74 +790,8 @@ fn ask_read_line(reading: &Reading) -> String {
     short.summary_line()
 }
 
-fn ask_text(read_line: Option<&str>, head: &str, proposals: &[Proposal]) -> String {
-    read_line
-        .map(str::to_owned)
-        .into_iter()
-        .chain(std::iter::once(head.to_owned()))
-        .chain(proposals.iter().map(ask_block))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn ask_block(proposal: &Proposal) -> String {
-    let head = ask_head(proposal);
-    if proposal.alternatives.is_empty() {
-        head
-    } else {
-        format!("{head}\n{}", tab_lines(&proposal.alternatives, None, ""))
-    }
-}
-
-fn ask_head(proposal: &Proposal) -> String {
-    format!("{}. {}", proposal.number, proposal.statement.trim())
-}
-
 fn ask_length(text: &str) -> usize {
     text.encode_utf16().count()
-}
-
-fn spaced_words(text: &str) -> String {
-    format!(
-        " {} ",
-        text.split_whitespace().collect::<Vec<_>>().join(" ")
-    )
-}
-
-/// The numbers of the proposals `question` puts to the user whole, spacing ignored.
-///
-/// `None` when it shows none, or when another proposal of the round appears in it shortened or reworded: its statement without
-/// every alternative, or a line that starts with its number.
-#[must_use]
-pub fn shown_numbers(round: &Round, question: &str) -> Option<Vec<u8>> {
-    let shown = spaced_words(question);
-    let mut numbers = Vec::new();
-    for proposal in round.proposals() {
-        if shown.contains(&spaced_words(&ask_block(proposal))) {
-            numbers.push(proposal.number);
-        } else if shown.contains(&spaced_words(&ask_head(proposal))) {
-            return None;
-        }
-    }
-    (!numbers.is_empty() && !has_stray_line(round, question, &numbers)).then_some(numbers)
-}
-
-/// Whether a line of `question` starts with the number of a proposal not in `whole` and belongs to none of those that are.
-fn has_stray_line(round: &Round, question: &str, whole: &[u8]) -> bool {
-    let (shown, hidden): (Vec<&Proposal>, Vec<&Proposal>) = round
-        .proposals()
-        .iter()
-        .partition(|proposal| whole.contains(&proposal.number));
-    let blocks: Vec<String> = shown.into_iter().map(ask_block).collect();
-    question.lines().map(str::trim).any(|line| {
-        hidden
-            .iter()
-            .any(|proposal| line.starts_with(&format!("{}. ", proposal.number)))
-            && !blocks
-                .iter()
-                .flat_map(|block| block.lines())
-                .any(|whole_line| whole_line.trim() == line)
-    })
 }
 
 /// The answer to one question of a round's ask: the proposals it showed and the reply to them.
@@ -1112,21 +989,17 @@ mod tests {
     }
 
     fn ask(round: &Round, previous: Option<&Reading>) -> String {
-        let mut pieces = render_ask_pieces(round, previous).expect("fits");
-        assert_eq!(pieces.len(), 1, "one question");
-        pieces.remove(0)
+        render_question(round, previous, "task-r1.md")
     }
 
-    /// A round whose proposal `n` has a statement of `lengths[n - 1]` characters and three alternatives of 40.
-    fn sized(lengths: &[usize]) -> Round {
-        let proposals = lengths
-            .iter()
-            .zip(1_u8..)
-            .map(|(&length, number)| {
-                let mut made = proposal(number, 3);
-                made.statement = "s".repeat(length);
+    fn long_round() -> Round {
+        let proposals = (1..=10)
+            .map(|number| {
+                let mut made = proposal(number, 4);
+                made.statement = format!("{number} {}", "s".repeat(900));
+                made.background = format!("{number} {}", "b".repeat(900));
                 for alt in &mut made.alternatives {
-                    alt.text = format!("{number}{}", "a".repeat(40));
+                    alt.text = format!("{number}{} {}", alt.letter, "a".repeat(300));
                 }
                 made
             })
@@ -1134,59 +1007,32 @@ mod tests {
         Round::new(1, proposals).expect("valid round")
     }
 
-    fn pieces_of(round: &Round) -> Vec<Vec<u8>> {
-        render_ask_pieces(round, None)
-            .expect("fits")
-            .iter()
-            .map(|text| shown_numbers(round, text).expect("whole proposals"))
-            .collect()
-    }
-
     #[test]
-    fn a_long_round_splits_evenly_and_shows_everything_once() {
-        let round = sized(&[180; 10]);
-        let texts = render_ask_pieces(&round, Some(&read(&ten(), "3b"))).expect("fits");
-        assert!(texts.iter().all(|text| ask_length(text) <= ASK_TEXT_LIMIT));
-        assert_eq!(
-            pieces_of(&round),
-            [vec![1, 2, 3, 4, 5], vec![6, 7, 8, 9, 10]]
+    fn the_report_holds_every_proposal_whole_and_the_question_stays_short() {
+        let round = long_round();
+        let previous = read(&ten(), "3b");
+        let report = render_report(&round, Some(&previous));
+        assert!(
+            report.starts_with("Read \"3b\":") && report.contains("\n\n10 open\n\n"),
+            "{report}"
         );
-        assert!(texts[0].starts_with("Read \"3b\":"), "{}", texts[0]);
-        assert!(texts[0].contains("\nPart 1 of 2, proposals 1 to 5 (10 open). Pick"));
-        assert!(texts[1].starts_with("Part 2 of 2, proposals 6 to 10 (10 open)."));
-        let joined = texts.join("\n");
+        assert!(!report.contains("<details>"), "{report}");
         for proposal in round.proposals() {
-            assert_eq!(joined.matches(&ask_block(proposal)).count(), 1);
+            assert!(report.contains(&proposal.statement), "{report}");
+            assert!(report.contains(&proposal.background), "{report}");
+            for alt in &proposal.alternatives {
+                assert!(report.contains(&alt.text), "{report}");
+            }
         }
-    }
-
-    #[test]
-    fn six_split_without_a_leftover() {
-        let pieces = pieces_of(&sized(&[300; 6]));
-        assert_eq!(pieces, [vec![1, 2, 3], vec![4, 5, 6]]);
-        let uneven = pieces_of(&sized(&[1000, 300, 100, 100, 100, 100]));
+        let question = ask(&round, Some(&previous));
+        assert!(question.starts_with("Read \"3b\":"), "{question}");
         assert!(
-            uneven.len() == 2 && uneven.iter().all(|piece| piece.len() > 1),
-            "{uneven:?}"
+            question.contains("\nRound 1: 10 open. Pick") && question.ends_with("task-r1.md."),
+            "{question}"
         );
-    }
-
-    #[test]
-    fn proposals_too_long_to_share_go_alone() {
-        assert_eq!(pieces_of(&sized(&[1200; 3])), [vec![1], vec![2], vec![3]]);
-    }
-
-    #[test]
-    fn one_proposal_over_the_limit_is_refused_with_how_much_to_cut() {
-        let fixed = ask_length(&ask_block(&sized(&[1, 1]).proposals()[0])) - 1;
-        let room = ASK_PROPOSAL_LIMIT - fixed;
-        assert!(render_ask_pieces(&sized(&[room, 10]), None).is_ok());
-        let refused = render_ask_pieces(&sized(&[10, room + 7]), None).expect_err("too long");
-        assert_eq!(refused, ProposalError::TooLongToAsk { number: 2, cut: 7 });
-        assert!(
-            refused.to_string().contains("cut at least 7 characters"),
-            "{refused}"
-        );
+        assert!(ask_length(&question) < 600, "{question}");
+        assert!(is_same_question(&question.replace('\n', "  "), &question));
+        assert!(!is_same_question("Round 1: 10 open.", &question));
     }
 
     #[test]
@@ -1199,38 +1045,6 @@ mod tests {
         assert!(
             text.starts_with("Read \"your reply\": 1-3 accepted"),
             "{text}"
-        );
-    }
-
-    #[test]
-    fn a_question_that_drops_an_alternative_shows_nothing() {
-        let round = round_of(&[1, 2], 3);
-        let text = ask(&round, None);
-        assert_eq!(shown_numbers(&round, &text), Some(vec![1, 2]));
-        assert_eq!(
-            shown_numbers(&round, &text.replace('\n', "  ")),
-            Some(vec![1, 2])
-        );
-        assert_eq!(
-            shown_numbers(&round, "1. statement 1\n2. statement 2"),
-            None
-        );
-        assert_eq!(shown_numbers(&round, "Which one?"), None);
-        let reworded = text.replace(
-            "2. statement 2\n\tA: option A\n\tB: option B\n\tC: option C",
-            "2. the second",
-        );
-        assert_eq!(shown_numbers(&round, &reworded), None);
-    }
-
-    #[test]
-    fn a_numbered_line_inside_a_shown_statement_is_not_another_proposal() {
-        let mut listed = proposal(1, 0);
-        listed.statement = String::from("do both:\n2. then this");
-        let round = Round::new(1, vec![listed, proposal(2, 0)]).expect("valid round");
-        assert_eq!(
-            shown_numbers(&round, &ask_block(&round.proposals()[0])),
-            Some(vec![1])
         );
     }
 
@@ -1478,8 +1292,11 @@ mod tests {
 
     #[test]
     fn round_validation_refuses_what_breaks_the_rules() {
-        let one = vec![proposal(1, 0)];
-        assert_eq!(Round::new(1, one), Err(ProposalError::ProposalCount(1)));
+        assert!(Round::new(1, vec![proposal(1, 0)]).is_ok());
+        assert_eq!(
+            Round::new(1, Vec::new()),
+            Err(ProposalError::ProposalCount(0))
+        );
         let many: Vec<Proposal> = (1..=11).map(|n| proposal(n, 0)).collect();
         assert_eq!(Round::new(1, many), Err(ProposalError::ProposalCount(11)));
         assert_eq!(
@@ -1547,9 +1364,9 @@ mod tests {
 
     #[test]
     fn error_messages_tell_what_to_change() {
-        let message = ProposalError::ProposalCount(1).to_string();
+        let message = ProposalError::ProposalCount(0).to_string();
         assert!(
-            message.contains("2 to 10") && message.contains("split or merge"),
+            message.contains("1 to 10") && message.contains("split or merge"),
             "{message}"
         );
     }
@@ -1779,30 +1596,6 @@ mod tests {
     }
 
     #[test]
-    fn ask_text_has_hint_and_one_line_per_statement_only() {
-        let round = round_of(&[4, 5], 2);
-        let text = ask(&round, Some(&read(&ten(), "make it faster")));
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[0], "Not read: your words go to the agent. 10 open.");
-        assert_eq!(
-            lines[1],
-            "2 open. Pick an option, or type 3b, up to 4, or your own words."
-        );
-        assert_eq!(
-            lines[2..],
-            [
-                "4. statement 4",
-                "\tA: option A",
-                "\tB: option B",
-                "5. statement 5",
-                "\tA: option A",
-                "\tB: option B"
-            ]
-        );
-        assert!(!text.contains("because"), "{text}");
-    }
-
-    #[test]
     fn numbered_and_marked_park_and_drop_labels_read_as_picks() {
         let round = round_of(&[1, 2], 1);
         for (label, pick) in [
@@ -1847,23 +1640,6 @@ mod tests {
             assert_eq!(reading.open_count(), 2, "{label}");
             assert!(!reading.go() && !reading.unread(), "{label}");
         }
-    }
-
-    #[test]
-    fn ask_text_has_no_brackets_without_alternatives() {
-        let text = ask(&round_of(&[1, 2], 0), None);
-        assert_eq!(
-            text.lines().collect::<Vec<_>>()[1..],
-            ["1. statement 1", "2. statement 2"]
-        );
-    }
-
-    #[test]
-    fn ask_text_keeps_long_alternatives_whole() {
-        let mut long = proposal(1, 1);
-        long.alternatives[0].text = "x".repeat(300);
-        let round = Round::new(1, vec![long, proposal(2, 0)]).expect("valid round");
-        assert!(ask(&round, None).contains(&format!("\tA: {}", "x".repeat(300))));
     }
 
     #[test]
@@ -1916,18 +1692,6 @@ mod tests {
     }
 
     proptest! {
-        #[test]
-        fn every_piece_stays_under_the_limit(
-            lengths in proptest::collection::vec(1_usize..1250, MIN_PROPOSALS..=MAX_PROPOSALS),
-        ) {
-            let round = sized(&lengths);
-            let texts = render_ask_pieces(&round, Some(&read(&ten(), "3b"))).expect("each fits");
-            prop_assert!(texts.iter().all(|text| ask_length(text) <= ASK_TEXT_LIMIT));
-            let shown: Vec<u8> = texts.iter().filter_map(|text| shown_numbers(&round, text)).flatten().collect();
-            let all: Vec<u8> = round.proposals().iter().map(|p| p.number).collect();
-            prop_assert_eq!(shown, all);
-        }
-
         #[test]
         fn every_proposal_ends_decided_or_open(round in round_strategy(), reply in reply_strategy()) {
             let reading = read_reply(&round, &Reply::Text(reply));

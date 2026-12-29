@@ -132,8 +132,8 @@ pub fn check_ask(questions: &[Question<'_>], facts: AskFacts) -> Decision {
 pub fn proposals_unstored() -> Decision {
     Decision::deny(
         RuleId::ProposalsUnstored,
-        "no proposals round waits for this ask: call the `proposals` tool first, send its file with SendUserFile, then ask the \
-         `Proposals` question with the question and options it returned",
+        "no proposals round waits for this ask: call the `proposals` tool first, print its `report`, send its file with \
+         SendUserFile, then ask the `Proposals` question with the question and options it returned",
     )
 }
 
@@ -148,13 +148,15 @@ pub fn proposals_options() -> Decision {
     )
 }
 
-/// The deny of a `Proposals` question that does not show proposals of the waiting round whole.
+/// The deny of a `Proposals` ask that is not the waiting round's one question, which it quotes.
 #[must_use]
-pub fn proposals_altered() -> Decision {
+pub fn proposals_question(question: &str) -> Decision {
     Decision::deny(
         RuleId::ProposalsUnstored,
-        "a `Proposals` question does not show the waiting round's proposals whole: ask each string of `ask_questions` from the \
-         `proposals` tool as one question, unchanged, with every alternative; never shorten one",
+        format!(
+            "a `Proposals` ask holds exactly one question, the waiting round's: print the round's `report` in the session (without it, \
+             call `proposals` again: the refusal returns it), send its file with SendUserFile, then ask this unchanged:\n{question}"
+        ),
     )
 }
 

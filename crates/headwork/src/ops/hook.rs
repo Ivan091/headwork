@@ -50,11 +50,11 @@ use serde_json::{Value, json};
 use super::identity::Identity;
 use super::lost::{self, LostCause};
 use super::mcp::ToolView;
-use super::proposals::{is_proposals_ask, waiting_round};
+use super::proposals::{is_proposals_ask, waiting_question};
 use super::rules::{self, Card};
 use super::{Env, slashed};
 use crate::home::Home;
-use headwork_core::proposals::{is_ask_options, is_proposals_header, shown_numbers};
+use headwork_core::proposals::{is_ask_options, is_proposals_header, is_same_question};
 
 pub use headwork_core::hook_event::HookEvent;
 
@@ -1789,28 +1789,29 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
     ))
 }
 
-/// The refusal of a `Proposals` ask: no round waits, or a question of it changes the options or what the round shows.
+/// The refusal of a `Proposals` ask: no round waits, it changes the options, or it is not the round's one question.
 fn check_proposals(
     store: &Store,
     call: &Call<'_>,
     questions: &[(String, String, Vec<String>)],
 ) -> Result<Option<Decision>> {
-    let Some(round) = waiting_round(store, call.task, &call.session.id)? else {
+    let Some(expected) = waiting_question(store, call.task, &call.session.id)? else {
         return Ok(Some(headwork_core::guard::ask::proposals_unstored()));
     };
-    for (question, header, options) in questions {
-        if !is_proposals_header(header) {
-            continue;
-        }
-        let options: Vec<&str> = options.iter().map(String::as_str).collect();
-        if !is_ask_options(&options) {
-            return Ok(Some(headwork_core::guard::ask::proposals_options()));
-        }
-        if shown_numbers(&round, question).is_none() {
-            return Ok(Some(headwork_core::guard::ask::proposals_altered()));
-        }
+    let mut asked = questions
+        .iter()
+        .filter(|(_, header, _)| is_proposals_header(header));
+    let (Some((question, _, options)), None) = (asked.next(), asked.next()) else {
+        return Ok(Some(headwork_core::guard::ask::proposals_question(
+            &expected,
+        )));
+    };
+    let options: Vec<&str> = options.iter().map(String::as_str).collect();
+    if !is_ask_options(&options) {
+        return Ok(Some(headwork_core::guard::ask::proposals_options()));
     }
-    Ok(None)
+    Ok((!is_same_question(question, &expected))
+        .then(|| headwork_core::guard::ask::proposals_question(&expected)))
 }
 
 fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()> {

@@ -19,7 +19,7 @@ use crate::queries::insert_event;
 use crate::{Store, StoreError, TaskId};
 
 /// The event of a round put to the user: `{"task", "item"?, "round", "proposals": [{"number", "statement", "background",
-/// "alternatives": [text]}]}`.
+/// "alternatives": [text]}], "question"}`.
 pub const EVENT_PROPOSALS_ROUND: &str = "proposals-round";
 
 /// The event of the user's reply to a round, as the hook read it: `{"task", "item"?, "round", "reply": {"kind", "text"},
@@ -40,6 +40,8 @@ pub enum ProposalsOwner<'a> {
 pub struct StoredRound {
     /// The round.
     pub round: Round,
+    /// The question the round was to be asked with; `None` for a round stored before it was kept.
+    pub question: Option<String>,
     /// The answers the hook recorded, oldest first, each with the proposals its question showed.
     pub replies: Vec<PieceReply>,
 }
@@ -167,7 +169,7 @@ fn events_of(
 }
 
 impl Store {
-    /// Logs the round `round` the owner put to the user, as the hook actor, with the item the task works on.
+    /// Logs the round `round` the owner put to the user with its `question`, as the hook actor, with the item the task works on.
     ///
     /// # Errors
     ///
@@ -176,7 +178,7 @@ impl Store {
         &mut self,
         owner: ProposalsOwner<'_>,
         session: &str,
-        round: &Round,
+        (round, question): (&Round, &str),
     ) -> Result<(), StoreError> {
         let (task, item) = split(owner);
         insert_event(
@@ -190,6 +192,7 @@ impl Store {
                 "item": item,
                 "round": round.number(),
                 "proposals": round_json(round),
+                "question": question,
             }),
         )?;
         Ok(())
@@ -255,7 +258,15 @@ impl Store {
                     })
                     .filter_map(piece_from)
                     .collect();
-                Some(StoredRound { round, replies })
+                let question = data
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                Some(StoredRound {
+                    round,
+                    question,
+                    replies,
+                })
             })
             .collect())
     }

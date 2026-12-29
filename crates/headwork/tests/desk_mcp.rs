@@ -12,6 +12,7 @@ use std::path::Path;
 
 use headwork::home::Home;
 use headwork::ops::Env;
+use headwork::ops::hook::{HookEnv, HookEvent, run_hook};
 use headwork::ops::identity::Identity;
 use headwork::ops::mcp::Server;
 use headwork::ops::mcp_console::CONSOLE_TOOL_NAMES;
@@ -112,6 +113,39 @@ impl World {
             result["isError"].as_bool().unwrap(),
             result["content"][0]["text"].as_str().unwrap().to_owned(),
         )
+    }
+
+    fn proposals_hook(&mut self, event: HookEvent, question: &str, answer: Option<&str>) {
+        let temp = self.dir.path().join("temp");
+        let slots = headwork::ops::waiting::FakeSlots::hook_of_claude(false);
+        let env = HookEnv {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            git: &headwork::ops::hook::Git,
+            prs: &self.git,
+            exe: Path::new("S:/bin/headwork.exe"),
+            temp: &temp,
+            slots: &slots,
+        };
+        let options: Vec<Value> = headwork_core::proposals::ask_options()
+            .iter()
+            .map(|label| json!({ "label": label }))
+            .collect();
+        let mut input = json!({
+            "session_id": DESK,
+            "tool_name": "AskUserQuestion",
+            "tool_input": { "questions": [
+                { "header": "Proposals", "question": question, "options": options, "multiSelect": false },
+            ] },
+        });
+        if let Some(answer) = answer {
+            let mut answers = serde_json::Map::new();
+            answers.insert(question.to_owned(), json!(answer));
+            input["tool_response"] = json!({ "answers": answers });
+        }
+        let reply = run_hook(&mut self.store, &env, event, DESK, &input).unwrap();
+        assert_eq!(reply.exit, 0, "{reply:?}");
     }
 
     fn desk(&mut self, name: &str, arguments: &Value) -> (bool, String) {
@@ -315,6 +349,14 @@ fn the_desk_puts_a_round_of_proposals_without_a_task() {
     );
     let (is_error, text) = w.desk("proposals", &two);
     assert!(is_error && text.contains("still unanswered"), "{text}");
+    let question = round["ask_question"].as_str().unwrap().to_owned();
+    w.proposals_hook(
+        HookEvent::PostToolUse,
+        &question,
+        Some("Accept all and implement"),
+    );
+    let (is_error, text) = w.desk("proposals", &two);
+    assert!(!is_error, "the answered round is settled: {text}");
 }
 
 #[test]
