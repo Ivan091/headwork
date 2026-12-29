@@ -3,7 +3,8 @@ title = "Sidebar without the animated header and the earlier list, with Nerd Fon
 since = "2026-12-29"
 requires = ["headwork"]
 why = """The sidebar's layout is written by `headwork sidebar install` only, so an installed one keeps the header, the `earlier` \
-list at the bottom and the plain marks until it runs again. Sessions made before keep their old sidebar until Zellij is restarted. The icons need a \
+list at the bottom and the plain marks until it runs again. Sessions made before keep their old sidebar until \
+Zellij is restarted. The icons need a \
 Nerd Font in the terminal; without one they show as empty boxes. On a machine without the sidebar this only puts its two \
 files under <home>/zellij/, which changes nothing while zellij_sidebar is off."""
 
