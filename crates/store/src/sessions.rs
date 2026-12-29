@@ -36,7 +36,7 @@ pub struct Place<'a> {
 
 use crate::park::{identity, identity_columns};
 use crate::queries::insert_event;
-use crate::records::{RemovalAttempts, SessionRow, TaskId, WorktreeRow};
+use crate::records::{KeptWorktree, RemovalAttempts, SessionRow, TaskId, WorktreeRow};
 use crate::{NOW, Store, StoreError, read_only};
 
 const MADE_BY_TOOL: &str = "tool";
@@ -1240,7 +1240,8 @@ impl Store {
         tx.execute(
             "INSERT INTO worktrees (task_id, path, branch, state, helper, made_by) VALUES (?1, ?2, ?3, 'present', 1, ?4)
              ON CONFLICT(path) DO UPDATE SET task_id = excluded.task_id, branch = excluded.branch, state = 'present',
-               helper = 1, made_by = excluded.made_by",
+               helper = 1, made_by = excluded.made_by, removal_failures = 0, removal_last_at = NULL,
+               removal_last_error = NULL",
             params![task.0, path, branch, made_by],
         )?;
         let data = serde_json::json!({ "path": path, "branch": branch, "made_by": made_by });
@@ -1304,6 +1305,77 @@ impl Store {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// Every worktree recorded `kept`, a task's own and helpers, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn kept_worktrees(&self) -> Result<Vec<KeptWorktree>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT task_id, path, branch, helper, CAST(strftime('%s', 'now') AS INTEGER) - removal_last_at,
+                    removal_last_error
+             FROM worktrees WHERE state = 'kept' ORDER BY id DESC",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(KeptWorktree {
+                    task: TaskId(row.get(0)?),
+                    path: row.get(1)?,
+                    branch: row.get(2)?,
+                    helper: row.get::<_, i64>(3)? != 0,
+                    since_try_s: row
+                        .get::<_, Option<i64>>(4)?
+                        .map(|since| u64::try_from(since).unwrap_or(0)),
+                    last_error: row.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Records that a try to remove the kept worktree at `path` left it, now and why. It stays `kept`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn record_kept_try(&self, path: &str, error: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE worktrees SET removal_failures = removal_failures + 1,
+               removal_last_at = CAST(strftime('%s', 'now') AS INTEGER), removal_last_error = ?2
+             WHERE path = ?1 AND state = 'kept'",
+            params![path, error],
+        )?;
+        Ok(())
+    }
+
+    /// Records the kept worktree `kept` as `removed`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn record_kept_removed(
+        &mut self,
+        kept: &KeptWorktree,
+        actor: Actor,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE worktrees SET state = 'removed', removal_failures = 0, removal_last_at = NULL,
+               removal_last_error = NULL
+             WHERE path = ?1 AND task_id = ?2 AND state = 'kept'",
+            params![kept.path, kept.task.0],
+        )?;
+        let event = if kept.helper {
+            "helper-worktree-state"
+        } else {
+            "worktree-state"
+        };
+        let data = serde_json::json!({ "path": kept.path, "state": "removed" });
+        insert_event(&tx, actor, Some(kept.task), None, event, &data)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// The branches closed tasks of `project` left behind: each `(task, branch)` a close logged `branch-kept` for,

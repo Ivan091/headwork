@@ -125,8 +125,8 @@ pub use queries::{
 };
 pub use quiet::{EVENT_NUDGE, stuck_key};
 pub use records::{
-    AskId, AskRow, Board, BoardTask, EventRecord, PrRow, ProjectRow, RemovalAttempts, SessionRow,
-    Task, TaskId, WorktreeRow,
+    AskId, AskRow, Board, BoardTask, EventRecord, KeptWorktree, PrRow, ProjectRow, RemovalAttempts,
+    SessionRow, Task, TaskId, WorktreeRow,
 };
 pub use release::DeliveredItem;
 pub use reports::{EVENT_REPORT, NewPr, RecordedPr};

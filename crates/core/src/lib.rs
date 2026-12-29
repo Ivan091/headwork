@@ -18,6 +18,7 @@ pub mod gate;
 pub mod guard;
 pub mod hook_event;
 pub mod kanban;
+pub mod kept;
 pub mod kill_plan;
 pub mod layout;
 pub mod lead;

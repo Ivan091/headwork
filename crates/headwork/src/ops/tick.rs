@@ -48,6 +48,7 @@ use super::update::{self as updates, ReleaseWatch, Reminded, UpdateStarter};
 use super::{Env, slashed};
 use headwork_core::removal::RemovalDecision;
 
+mod kept;
 mod needs_you;
 mod quiet;
 
@@ -209,6 +210,16 @@ pub fn carry_out_worktree_answer(store: &mut Store, env: &Env<'_>, id: TaskId) -
     }
     store.set_ask_topic(ask.id, WORKTREE_DONE)?;
     Ok(())
+}
+
+/// Whether the newest `worktree` ask of the task, which only older builds opened, was answered `Keep`.
+pub(super) fn was_told_to_keep(store: &Store, id: TaskId) -> Result<bool> {
+    for topic in [WORKTREE_TOPIC, WORKTREE_DONE] {
+        if let Some(ask) = store.topic_ask(id, topic)? {
+            return Ok(ask.answer.is_some_and(|answer| answer.starts_with("Keep")));
+        }
+    }
+    Ok(false)
 }
 
 /// What the tick acts with besides the store.
@@ -427,6 +438,7 @@ pub fn tick_pass(
     run.stage("merged_grace", Run::merged_grace)?;
     run.stage("merged_idle", Run::merged_idle)?;
     run.stage("reported_done", Run::reported_done)?;
+    run.stage("kept_worktrees", Run::kept_worktrees)?;
     run.stage("closing", Run::closing)?;
     run.stage("parts", Run::parts)?;
     run.stage("reviews", Run::reviews)?;

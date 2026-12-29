@@ -1078,6 +1078,21 @@ impl Store {
         Ok(Some(seconds(told.map_or(first, |told| told.min(first)))))
     }
 
+    /// Whether a `finding-told` event names the open finding with this key since it was raised.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn finding_told(&self, key: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM findings f JOIN events e ON e.at >= f.first_at
+                 WHERE f.key = ?2 AND f.resolved_at IS NULL AND e.type = ?1
+                   AND json_extract(e.data, '$.key') = ?2)",
+            params![EVENT_FINDING_TOLD, key],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Records that the user was told again of an open finding.
     ///
     /// # Errors
