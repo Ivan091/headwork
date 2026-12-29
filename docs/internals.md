@@ -218,7 +218,7 @@ lost. The same stage closes a reviewer part left open 10 minutes after its revie
 Explorations (`docs/decisions/2026-11-27-explore-kind.md`): kind `explore` (`EXPLORE_KIND`) is for audits and read-only research. Spawn
 refuses a top-level one whose brief has no `Writes:` path under `[hooks] brief_writable` (or `<home>/reports`, `<home>/epics`, `<home>/ideas`) unless it is linked to an item by
 `--backlog` or the epic runner, whose ticket holds the report (`explore-no-report`,
-`explore_report_check(.., linked)` in `core/src/guard/grants.rs`; SessionStart adds an item line pointing at `item_show`,
+`explore_report_check(.., linked)` in `core/src/guard/grants.rs`; the `session-context` start hook adds an item line pointing at `item_show`,
 `hook::item_line`; `docs/backlog.md`, section 19); with no `brief_writable` root an unlinked one gets `Writes: <home>/reports/<project>-<slug>.md` added instead of a refusal (`explore::with_home_report`), the kind defaults to Opus (`ModelsConfig::for_kind`) and a silent close, and
 the guard rule `explore-write` (mode `Log` in code) keeps it to the scratchpad and its `Writes:` paths. `rules/explorer.md`
 (`ops/rules.rs`) tells it to end its report with `## Backlog candidates` and ask the user one multi-select `AskUserQuestion` headed
@@ -519,7 +519,9 @@ Hooks name their session by `HEADWORK_SESSION`, which a child `claude` (a worker
 `session_id` on the hook's stdin tells them apart (`ops/hook.rs`, `run_hook`). A hook whose `session_id` is neither the
 session's id nor `sessions.conversation_id` (migration 0064) is nested. `PreToolUse` guards still apply to it and `PostToolUse`
 still records pushes and pull requests as the task's; `SessionStart`, `UserPromptSubmit`, `Stop` and `SessionEnd` only log one
-`nested-session` event (`hook`, `cwd`, `child`, `reason`): no rules, no stop checks, no session flags, no `ProcessLost`. The
+`nested-session` event (`hook`, `cwd`, `child`, `reason`): no rules, no stop checks, no session flags, no `ProcessLost`;
+`session-rules` and `session-context` return nothing and log nothing (they accept the new id of a pending switch without
+adopting it). The
 conversation is adopted on a `SessionStart` with source `clear` or `resume` right after a `session-end` with the reason `clear`
 or `resume` (the exit ladder's `/clear`). A hook of the session's own conversation (not `SessionEnd`) that arrives while the
 task is `interrupted` fires the core trigger `SessionAlive`: `interrupted` back to the state before it, the session `live`.

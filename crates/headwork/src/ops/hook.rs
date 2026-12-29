@@ -44,7 +44,7 @@ use headwork_core::{
 use headwork_store::EVENT_TICKET_DB_READ;
 use headwork_store::{
     EVENT_DENY, EVENT_PROMPT, EVENT_STOP, EVENT_TOOL, EVENT_TOOL_PRE, EVENT_WOULD_DENY,
-    HookSession, NewAsk, ReviewError, Store, StoreError, Task,
+    HookSession, Injection, NewAsk, ReviewError, RulesSent, Store, StoreError, Task,
 };
 use serde_json::{Value, json};
 
@@ -52,7 +52,7 @@ use super::identity::Identity;
 use super::lost::{self, LostCause};
 use super::mcp::ToolView;
 use super::proposals::{is_proposals_ask, waiting_question};
-use super::rules::{self, Card};
+use super::rules::{self, Card, Delivered};
 use super::{Env, slashed};
 use crate::home::Home;
 use headwork_core::proposals::{is_ask_options, is_proposals_header, is_same_question};
@@ -241,6 +241,9 @@ pub fn run_hook_within(
         return Ok(HookReply::default());
     };
     let claude_id = input.get("session_id").and_then(Value::as_str);
+    if matches!(event, HookEvent::SessionRules | HookEvent::SessionContext) {
+        return reading_hook(store, env, &session, event, claude_id, input);
+    }
     adopt_conversation(store, &mut session, event, claude_id, input)?;
     if !session.owns(claude_id) {
         return nested(store, env, &session, event, claude_id, input, allowed);
@@ -273,6 +276,7 @@ pub fn run_hook_within(
     let changes_state = changes_shown_state(event, &call);
     let reply = match event {
         HookEvent::SessionStart => session_start(store, &call),
+        HookEvent::SessionRules | HookEvent::SessionContext => Ok(HookReply::default()),
         HookEvent::UserPromptSubmit => prompt(store, &call),
         HookEvent::PreToolUse => {
             drop(end_stall(store, &call));
@@ -307,7 +311,7 @@ fn changes_shown_state(event: HookEvent, call: &Call<'_>) -> bool {
         HookEvent::PreToolUse | HookEvent::PostToolUse => {
             call.text("tool_name") == Some("AskUserQuestion")
         }
-        HookEvent::SessionStart => false,
+        HookEvent::SessionStart | HookEvent::SessionRules | HookEvent::SessionContext => false,
     }
 }
 
@@ -348,17 +352,10 @@ fn adopt_conversation(
     let Some(id) = claude_id else {
         return Ok(());
     };
-    let switched_to = input
-        .get("source")
-        .and_then(Value::as_str)
-        .is_some_and(|source| CONVERSATION_SWITCH.contains(&source));
-    if event != HookEvent::SessionStart || session.owns(Some(id)) || !switched_to {
+    if event != HookEvent::SessionStart || session.owns(Some(id)) {
         return Ok(());
     }
-    let after_switch = store
-        .last_session_end_reason(&session.id)?
-        .is_some_and(|reason| CONVERSATION_SWITCH.contains(&reason.as_str()));
-    if after_switch {
+    if switch_pending(store, session, input)? {
         store.set_session_conversation(&session.id, id)?;
         store.append_event(
             Actor::Hook,
@@ -370,6 +367,63 @@ fn adopt_conversation(
         session.conversation_id = Some(id.to_owned());
     }
     Ok(())
+}
+
+/// Whether this start follows a `session-end` of a switch reason that no conversation was adopted for yet.
+fn switch_pending(store: &Store, session: &HookSession, input: &Value) -> Result<bool> {
+    let switched_to = input
+        .get("source")
+        .and_then(Value::as_str)
+        .is_some_and(|source| CONVERSATION_SWITCH.contains(&source));
+    Ok(switched_to
+        && store
+            .last_session_end_reason(&session.id)?
+            .is_some_and(|reason| CONVERSATION_SWITCH.contains(&reason.as_str())))
+}
+
+/// The `session-rules` and `session-context` hooks: they write no session or task state. They run beside `session-start`,
+/// so after a `/clear` or `/resume` they may see the new conversation before, during or after it is adopted: an id the
+/// session does not own counts while the switch is pending, and else once a second read shows it adopted. A nested
+/// `claude` gets nothing.
+fn reading_hook(
+    store: &Store,
+    env: &HookEnv<'_>,
+    session: &HookSession,
+    event: HookEvent,
+    claude_id: Option<&str>,
+    input: &Value,
+) -> Result<HookReply> {
+    if !session.owns(claude_id)
+        && !switch_pending(store, session, input)?
+        && !store
+            .hook_session(&session.id)?
+            .is_some_and(|fresh| fresh.owns(claude_id))
+    {
+        return Ok(HookReply::default());
+    }
+    let task = session.task_id.map(|id| store.task(id)).transpose()?;
+    let call = Call {
+        env,
+        session,
+        task: task.as_ref(),
+        input,
+    };
+    let text = if event == HookEvent::SessionRules {
+        let files = rules::RuleFiles::load(env.home, env.config)?;
+        match rules::delivery(render_rules(store, &call, &files)?) {
+            Delivered::Parts(_, second) => second,
+            Delivered::Whole(_) | Delivered::TooLong(_) => String::new(),
+        }
+    } else {
+        format!("{}{}", item_line(store, &call), mcp_section(store, &call))
+            .trim()
+            .to_owned()
+    };
+    Ok(if text.is_empty() {
+        HookReply::default()
+    } else {
+        HookReply::context(event, &text)
+    })
 }
 
 /// A hook of a nested `claude`: its guards and its pushes and pull requests count as the task's, nothing else does. The
@@ -395,6 +449,7 @@ fn nested(
     match event {
         HookEvent::PreToolUse => pre_tool(store, &call),
         HookEvent::PostToolUse => post_tool(store, &call),
+        HookEvent::SessionRules | HookEvent::SessionContext => Ok(HookReply::default()),
         HookEvent::SessionStart
         | HookEvent::UserPromptSubmit
         | HookEvent::Stop
@@ -526,10 +581,32 @@ fn task_dir(store: &Store, env: &HookEnv<'_>, task: &Task) -> Result<Option<Path
         .map(|worktree| PathBuf::from(worktree.path)))
 }
 
-fn rules_for(store: &mut Store, call: &Call<'_>) -> Result<(String, i64)> {
+/// The rules as they are sent: the hook strings, and for one too long the pointer to the file written for it.
+fn sent_rules(
+    store: &Store,
+    call: &Call<'_>,
+    files: &rules::RuleFiles,
+) -> Result<(RulesSent, Vec<String>)> {
+    Ok(match rules::delivery(render_rules(store, call, files)?) {
+        Delivered::Whole(text) => (RulesSent::Whole, vec![text]),
+        Delivered::Parts(first, second) => (RulesSent::Parts, vec![first, second]),
+        Delivered::TooLong(text) => (
+            RulesSent::File,
+            vec![files.pointer(call.env.home, &rules_name(call), &text)?],
+        ),
+    })
+}
+
+/// The name the rendered rules file of this session is written under: its task's, else its role's.
+fn rules_name(call: &Call<'_>) -> String {
+    call.task.map_or_else(
+        || call.session.role.as_str().to_owned(),
+        |task| task.name.to_string(),
+    )
+}
+
+fn render_rules(store: &Store, call: &Call<'_>, files: &rules::RuleFiles) -> Result<String> {
     let env = call.env;
-    let files = rules::current(env.home, env.config)?;
-    let version = store.observe_rules(files.hash(), Actor::Hook)?;
     let dir = call
         .task
         .map(|task| task_dir(store, env, task))
@@ -557,8 +634,7 @@ fn rules_for(store: &mut Store, call: &Call<'_>) -> Result<(String, i64)> {
         epic,
         analyzer,
     });
-    let text = files.render(call.session.role, env.config, env.exe, card.as_ref());
-    Ok((text, version))
+    Ok(files.render(call.session.role, env.config, env.exe, card.as_ref()))
 }
 
 fn session_start(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
@@ -580,14 +656,22 @@ fn session_start(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     if call.session.state == SessionState::Starting {
         store.set_session_state(&call.session.id, SessionState::Live, Actor::Hook)?;
     }
-    let (text, version) = rules_for(store, call)?;
-    store.set_rules_seen(&call.session.id, call.session.task_id, version, text.len())?;
-    let text = format!(
-        "{text}{}{}",
-        item_line(store, call),
-        mcp_section(store, call)
-    );
-    Ok(HookReply::context(HookEvent::SessionStart, &text))
+    let files = rules::current(call.env.home, call.env.config)?;
+    let version = store.observe_rules(files.hash(), Actor::Hook)?;
+    let (how, strings) = sent_rules(store, call, &files)?;
+    let lengths: Vec<usize> = strings.iter().map(|text| rules::chars(text)).collect();
+    store.set_rules_seen(
+        &call.session.id,
+        call.session.task_id,
+        &Injection {
+            version,
+            how,
+            strings: &lengths,
+            at_start: true,
+        },
+    )?;
+    let first = strings.into_iter().next().unwrap_or_default();
+    Ok(HookReply::context(HookEvent::SessionStart, &first))
 }
 
 /// The line of a task session's start context naming the backlog item its task works on and, when it has one, the epic,
@@ -839,11 +923,29 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         }
         return Ok(HookReply::context(HookEvent::UserPromptSubmit, &waiting));
     }
-    let (rules, version) = rules_for(store, call)?;
-    store.set_rules_seen(&call.session.id, call.session.task_id, version, rules.len())?;
-    let text = format!(
-        "headwork: your rules changed (version {version}); they replace the earlier ones.\n\n{rules}{waiting}"
+    let rules = render_rules(store, call, &files)?;
+    let header = format!(
+        "headwork: your rules changed (version {version}); they replace the earlier ones.\n\n"
     );
+    let mut how = RulesSent::Whole;
+    let mut length = rules::chars(&rules);
+    let mut text = format!("{header}{rules}{waiting}");
+    if rules::chars(&text) > rules::CONTEXT_LIMIT {
+        let pointer = files.pointer(call.env.home, &rules_name(call), &rules)?;
+        how = RulesSent::File;
+        length = rules::chars(&pointer);
+        text = format!("{header}{pointer}{waiting}");
+    }
+    store.set_rules_seen(
+        &call.session.id,
+        call.session.task_id,
+        &Injection {
+            version,
+            how,
+            strings: &[length],
+            at_start: false,
+        },
+    )?;
     Ok(HookReply::context(HookEvent::UserPromptSubmit, &text))
 }
 

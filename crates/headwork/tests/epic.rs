@@ -2194,19 +2194,23 @@ impl World {
         };
         let session = identity.session().unwrap().to_owned();
         let input = json!({ "session_id": session, "source": "startup" });
-        let reply = headwork::ops::hook::run_hook(
-            &mut self.store,
-            &env,
+        [
             headwork::ops::hook::HookEvent::SessionStart,
-            &session,
-            &input,
-        )
-        .unwrap();
-        let body: Value = serde_json::from_str(reply.stdout.as_deref().unwrap()).unwrap();
-        body["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+            headwork::ops::hook::HookEvent::SessionRules,
+            headwork::ops::hook::HookEvent::SessionContext,
+        ]
+        .into_iter()
+        .filter_map(|event| {
+            let reply =
+                headwork::ops::hook::run_hook(&mut self.store, &env, event, &session, &input)
+                    .unwrap();
+            let body: Value = serde_json::from_str(reply.stdout.as_deref()?).unwrap();
+            body["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
     }
 }
 

@@ -12,6 +12,12 @@
 //! Leads (`docs/leads.md`): a lead's rules are `worker.md` and `lead.md`; a lead's and a part's `worker.md` lose the
 //! "When your brief makes you a lead" section, which is the convention for plain workers. `{parent}` is a part's
 //! lead's address.
+//!
+//! Delivery: Claude Code moves a hook string over [`CONTEXT_LIMIT`] characters to a file and shows a preview, and each
+//! hook string is measured on its own. So [`delivery`] sends rules that fit as one string, cuts longer ones at a `## `
+//! heading into two parts for the `session-start` and `session-rules` hooks, and only when two are not enough writes one
+//! rendered file under `rules/rendered/` and points at it. Every file written in the rules folder is renamed into place,
+//! since the two hooks read it at the same time.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -273,8 +279,7 @@ impl RuleFiles {
         for (name, text, role) in &wanted {
             if problems.iter().any(|problem| problem == name) {
                 let path = self.dir.join(name);
-                std::fs::write(&path, text)
-                    .with_context(|| format!("writing {}", path.display()))?;
+                write_whole(&path, text)?;
                 if *role {
                     managed.insert((*name).to_owned(), hash_of(text));
                     self.write_managed(&managed)?;
@@ -310,6 +315,11 @@ impl RuleFiles {
             .filter(|entry| entry.path().is_file())
             .filter_map(|entry| entry.file_name().into_string().ok())
             .filter(|name| name != MANAGED_FILE)
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_none_or(|extension| extension != "tmp")
+            })
             .filter(|name| !matches!(name.as_str(), "global.md" | "child.md"))
             .filter(|name| !wanted.iter().any(|(built_in, _, _)| built_in == name))
             .filter(|name| {
@@ -336,8 +346,25 @@ impl RuleFiles {
                 ]);
                 lines
             });
-        let path = self.dir.join(MANAGED_FILE);
-        std::fs::write(&path, lines).with_context(|| format!("writing {}", path.display()))
+        write_whole(&self.dir.join(MANAGED_FILE), &lines)
+    }
+
+    /// Writes the rendered rules of `name` (a task, or a session without one) to one file and returns its pointer.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be written.
+    pub fn pointer(&self, home: &Home, name: &str, rules: &str) -> Result<String> {
+        let path = rendered_path(home, name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        write_whole(&path, rules)?;
+        Ok(format!(
+            "headwork: your rules are longer than hooks may inject. Read all of them now, before anything else: {}",
+            slashed(&path)
+        ))
     }
 
     fn folder_wanted(&self) -> Vec<(&'static str, String, bool)> {
@@ -381,8 +408,7 @@ impl RuleFiles {
         &self.hash
     }
 
-    /// The rules a session gets, placeholders filled. A text over [`CONTEXT_LIMIT`] becomes a short pointer to the
-    /// files instead.
+    /// The rules a session gets, placeholders filled, whole; [`delivery`] says how they are sent.
     #[must_use]
     pub fn render(
         &self,
@@ -461,17 +487,75 @@ impl RuleFiles {
             }
         }
         let parent = card.and_then(|card| card.parent).unwrap_or("your lead");
-        let text = fill(&parts.join("\n\n"), config, exe, card).replace(&slot("parent"), parent);
-        if text.len() <= CONTEXT_LIMIT {
-            return text;
-        }
-        let dir = slashed(&self.dir);
-        format!(
-            "headwork: your rules are longer than a hook may inject. Read them now, in this order: {dir}/global.md (if \
-             present), {dir}/{}.md, your project's file there (if present).",
-            role.as_str()
-        )
+        fill(&parts.join("\n\n"), config, exe, card).replace(&slot("parent"), parent)
     }
+}
+
+/// How a rules text reaches a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delivered {
+    /// One hook string holds it.
+    Whole(String),
+    /// Two hook strings, each opening with its part line.
+    Parts(String, String),
+    /// Too long for two: it goes to a file.
+    TooLong(String),
+}
+
+/// The length of `text` as Claude Code counts it against [`CONTEXT_LIMIT`].
+#[must_use]
+pub fn chars(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// The line a part of the rules opens with.
+#[must_use]
+pub fn part_line(part: usize) -> String {
+    format!("headwork rules, part {part} of 2; both parts apply\n\n")
+}
+
+/// `text` whole when it fits one hook string, else cut before a `## ` heading into the two most even parts that both fit,
+/// else too long.
+#[must_use]
+pub fn delivery(text: String) -> Delivered {
+    if chars(&text) <= CONTEXT_LIMIT {
+        return Delivered::Whole(text);
+    }
+    let cut = text
+        .match_indices("\n## ")
+        .filter_map(|(at, _)| text.split_at_checked(at + 1))
+        .map(|(head, tail)| {
+            (
+                format!("{}{}", part_line(1), head.trim_end()),
+                format!("{}{tail}", part_line(2)),
+            )
+        })
+        .map(|(head, tail)| (chars(&head).max(chars(&tail)), head, tail))
+        .min_by_key(|(longest, _, _)| *longest);
+    match cut {
+        Some((longest, head, tail)) if longest <= CONTEXT_LIMIT => Delivered::Parts(head, tail),
+        _ => Delivered::TooLong(text),
+    }
+}
+
+/// The folder under the rules folder that holds the rendered rules of sessions that need a file.
+pub const RENDERED_DIR: &str = "rendered";
+
+/// The rendered rules file of `name`.
+#[must_use]
+pub fn rendered_path(home: &Home, name: &str) -> PathBuf {
+    home.root()
+        .join("rules")
+        .join(RENDERED_DIR)
+        .join(format!("{name}.md"))
+}
+
+fn write_whole(path: &Path, text: &str) -> Result<()> {
+    let mut staged = path.as_os_str().to_owned();
+    staged.push(format!(".{}.tmp", std::process::id()));
+    let staged = PathBuf::from(staged);
+    std::fs::write(&staged, text).with_context(|| format!("writing {}", staged.display()))?;
+    std::fs::rename(&staged, path).with_context(|| format!("writing {}", path.display()))
 }
 
 /// Reads the rules as [`RuleFiles::load`] does and brings the rules folder up to date.
@@ -684,6 +768,7 @@ fn slot(name: &str) -> String {
 }
 
 #[cfg(test)]
+#[expect(clippy::expect_used, clippy::panic, reason = "test assertions")]
 mod tests {
     use super::*;
 
@@ -704,6 +789,60 @@ mod tests {
         assert!(
             !plain.contains(EPIC_EXPLORER_HEADING),
             "a plain explorer gets no epic section: {plain}"
+        );
+    }
+
+    fn section_of(heading: &str, len: usize) -> String {
+        format!("## {heading}\n\n{}\n\n", "x".repeat(len))
+    }
+
+    #[test]
+    fn rules_that_fit_one_string_stay_whole_and_unmarked() {
+        let text = section_of("a", 100);
+        assert_eq!(
+            delivery(text.clone()),
+            Delivered::Whole(text),
+            "short rules are untouched"
+        );
+    }
+
+    #[test]
+    fn longer_rules_are_cut_at_a_heading_and_lose_nothing() {
+        let sections = [
+            section_of("a", 4_000),
+            section_of("b", 4_000),
+            section_of("c", 4_000),
+        ];
+        let Delivered::Parts(head, tail) = delivery(sections.concat()) else {
+            panic!("12000 characters need two parts");
+        };
+        let head = head
+            .strip_prefix(&part_line(1))
+            .expect("part 1 opens with its line");
+        let tail = tail
+            .strip_prefix(&part_line(2))
+            .expect("part 2 opens with its line");
+        assert_eq!(
+            format!("{head}\n\n{tail}"),
+            sections.concat(),
+            "nothing is lost"
+        );
+        for section in &sections {
+            let body = section.trim_end();
+            assert!(
+                head.contains(body) || tail.contains(body),
+                "each section stays whole"
+            );
+        }
+    }
+
+    #[test]
+    fn rules_too_long_for_two_strings_go_to_a_file() {
+        let text = section_of("a", 2 * CONTEXT_LIMIT);
+        assert_eq!(
+            delivery(text.clone()),
+            Delivered::TooLong(text),
+            "no heading cut fits"
         );
     }
 

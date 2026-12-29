@@ -92,6 +92,8 @@ pub const fn plugin_timeout_s(event: HookEvent) -> u64 {
     match event {
         HookEvent::SessionEnd => 5,
         HookEvent::SessionStart
+        | HookEvent::SessionRules
+        | HookEvent::SessionContext
         | HookEvent::UserPromptSubmit
         | HookEvent::PreToolUse
         | HookEvent::PostToolUse
@@ -105,6 +107,8 @@ pub const fn deadline_s(event: HookEvent) -> u64 {
     match event {
         HookEvent::SessionEnd => 4,
         HookEvent::SessionStart
+        | HookEvent::SessionRules
+        | HookEvent::SessionContext
         | HookEvent::UserPromptSubmit
         | HookEvent::PreToolUse
         | HookEvent::PostToolUse

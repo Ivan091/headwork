@@ -9,6 +9,34 @@ use crate::queries::insert_event;
 use crate::records::{AskId, TaskId};
 use crate::{NOW, Store, StoreError};
 
+/// The event that records the rules a session got.
+pub const EVENT_RULES_INJECTED: &str = "rules-injected";
+
+/// How the rules reached a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RulesSent {
+    /// In one hook string.
+    Whole,
+    /// Cut into two hook strings.
+    Parts,
+    /// As a pointer to one rendered file.
+    File,
+}
+
+/// One delivery of the rules to a session.
+#[derive(Debug, Clone, Copy)]
+pub struct Injection<'a> {
+    /// The rules version.
+    pub version: i64,
+    /// How they were sent.
+    pub how: RulesSent,
+    /// The length of each rules string, in characters.
+    pub strings: &'a [usize],
+    /// Whether they were sent at the session's start, not after a mid-session change.
+    pub at_start: bool,
+}
+
 /// The event a `UserPromptSubmit` hook records; a turn starts there.
 pub const EVENT_PROMPT: &str = "prompt";
 /// The event a `Stop` hook records when it lets the turn end: the session sits at its prompt.
@@ -299,7 +327,7 @@ impl Store {
         Ok(next)
     }
 
-    /// Records that a session received the rules of `version`.
+    /// Records that a session received rules.
     ///
     /// # Errors
     ///
@@ -308,25 +336,46 @@ impl Store {
         &mut self,
         session: &str,
         task: Option<TaskId>,
-        version: i64,
-        chars: usize,
+        injection: &Injection<'_>,
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         tx.execute(
             "UPDATE sessions SET rules_seen = ?1 WHERE id = ?2",
-            params![version, session],
+            params![injection.version, session],
         )?;
-        let data = serde_json::json!({ "version": version, "chars": chars });
+        let data = serde_json::json!({
+            "version": injection.version,
+            "chars": injection.strings.iter().sum::<usize>(),
+            "how": injection.how,
+            "strings": injection.strings,
+            "start": injection.at_start,
+        });
         insert_event(
             &tx,
             Actor::Hook,
             task,
             Some(session),
-            "rules-injected",
+            EVENT_RULES_INJECTED,
             &data,
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// The sessions of the last `days` days that got a pointer to a rendered rules file at their start.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn rules_file_starts(&self, days: u32) -> Result<u32, StoreError> {
+        let since = format!("-{days} days");
+        Ok(self.conn.query_row(
+            "SELECT COUNT(DISTINCT session_id) FROM events WHERE type = ?1 AND json_valid(data)
+             AND json_extract(data, '$.how') = 'file' AND json_extract(data, '$.start') = 1
+             AND at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?2)",
+            params![EVENT_RULES_INJECTED, since],
+            |row| row.get(0),
+        )?)
     }
 
     /// Whether the session recorded a call of `tool` within the last `seconds`.

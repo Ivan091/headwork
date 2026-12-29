@@ -997,7 +997,18 @@ fn a_changed_rules_hash_bumps_the_version_once() {
     );
     let version = store.rules_version().unwrap();
     assert_eq!(version.hash.as_deref(), Some("bbb"), "{version:?}");
-    store.set_rules_seen(&id, Some(task.id), 2, 1234).unwrap();
+    store
+        .set_rules_seen(
+            &id,
+            Some(task.id),
+            &headwork_store::Injection {
+                version: 2,
+                how: headwork_store::RulesSent::Whole,
+                strings: &[1234],
+                at_start: true,
+            },
+        )
+        .unwrap();
     assert_eq!(
         store.hook_session(&id).unwrap().unwrap().rules_seen,
         2,

@@ -22,8 +22,10 @@ use headwork::ops::hook_journal::{
 };
 use serde_json::{Value, json};
 
-const ALL: [(HookEvent, &str); 6] = [
+const ALL: [(HookEvent, &str); 8] = [
     (HookEvent::SessionStart, "SessionStart"),
+    (HookEvent::SessionRules, "SessionStart"),
+    (HookEvent::SessionContext, "SessionStart"),
     (HookEvent::UserPromptSubmit, "UserPromptSubmit"),
     (HookEvent::PreToolUse, "PreToolUse"),
     (HookEvent::PostToolUse, "PostToolUse"),

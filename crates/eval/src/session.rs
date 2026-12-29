@@ -314,7 +314,7 @@ impl Session<'_> {
             "permission_mode": self.args.permission_mode,
             "hook_event_name": event.claude_name(),
         }));
-        if event == HookEvent::SessionStart {
+        if event.claude_name() == HookEvent::SessionStart.claude_name() {
             let source = if self.args.resume {
                 "resume"
             } else {

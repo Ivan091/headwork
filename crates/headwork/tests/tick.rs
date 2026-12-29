@@ -270,7 +270,7 @@ fn start(w: &mut World, task: &Task, launcher: u32, claude: u32) -> String {
         .unwrap();
     let version = w.store.rules_version().unwrap().version;
     w.store
-        .set_rules_seen(&session.id, Some(task.id), version, 0)
+        .set_rules_seen(&session.id, Some(task.id), &injection(version))
         .unwrap();
     w.store
         .transition(
@@ -3199,7 +3199,7 @@ fn a_session_on_old_rules_is_reported_until_it_catches_up() {
     );
     let version = w.store.rules_version().unwrap().version;
     w.store
-        .set_rules_seen(&session, Some(task.id), version, 0)
+        .set_rules_seen(&session, Some(task.id), &injection(version))
         .unwrap();
     run_tick(&mut w);
     assert_eq!(count(&w, "finding-cleared"), 1, "caught up");
@@ -12971,3 +12971,12 @@ fn an_installed_check_that_cannot_be_recorded_for_one_item_still_checks_the_next
 
 #[path = "tick/needs_you.rs"]
 mod needs_you;
+
+const fn injection(version: i64) -> headwork_store::Injection<'static> {
+    headwork_store::Injection {
+        version,
+        how: headwork_store::RulesSent::Whole,
+        strings: &[0],
+        at_start: true,
+    }
+}
