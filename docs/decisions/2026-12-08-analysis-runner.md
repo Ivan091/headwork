@@ -1,5 +1,7 @@
 # The analysis runner: analyze new ideas by default, one at a time (2026-12-08)
 
+Superseded in part on 2026-12-29: there is no analyzer cap any more (`2026-12-29-analyses-without-a-limit.md`).
+
 Backlog #513, child of epic #521, from the #509 exploration (finding 3; the user's answers 1 and 2: "by default it starts
 analysis now, then asks what to do with it"). It builds on the stored go and the item runner of #516 and adds no time
 window. `docs/backlog.md`, section 17a, is the reference.

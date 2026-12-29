@@ -32,8 +32,8 @@ use crate::{ChecksState, Mergeable};
 pub struct Marks {
     /// The items whose linked task is their analyzer and that are in progress: the Analyze column's `analyzing` cards.
     pub analyzing: BTreeSet<i64>,
-    /// The head of the analysis runner's queue: the first `[dispatch] max_analyzers` (at least 1) ideas of the runner's
-    /// candidates, the Analyze column's `next` cards. The caller reads them from the store, so this module stays pure.
+    /// The analysis runner's queue: every idea it may take, the Analyze column's `next` cards. The caller reads them from the
+    /// store, so this module stays pure.
     pub analysis_queue: BTreeSet<i64>,
     /// The blocked items whose newest block is an analysis: the Needs you column's "analysis ready" cards.
     pub analysis_ready: BTreeSet<i64>,

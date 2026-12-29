@@ -2027,17 +2027,10 @@ fn start_move(
     let start = BacklogMove::new(Target::InProgress, mover, env.actor, true)
         .with_via(via)
         .with_reason((via == MoveVia::StartNow).then_some(START_NOW_REASON));
-    let start = match stage_cap(store, env, row, kind)? {
+    Ok(match stage_cap(store, env, row, kind)? {
         Some(cap) => start.with_epic_cap(cap),
         None => start,
-    };
-    Ok(
-        if via == MoveVia::Analyze && mover == BacklogActor::Headwork {
-            start.with_analyzer_cap(env.config.dispatch.max_analyzers)
-        } else {
-            start
-        },
-    )
+    })
 }
 
 /// Whether a live task works on item `id`, so that a start of it refused just now lost to another one.

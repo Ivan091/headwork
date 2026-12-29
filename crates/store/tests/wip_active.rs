@@ -255,7 +255,7 @@ fn an_analysis_claim_not_taken_yet_holds_no_place() {
         )
         .unwrap();
     let idea = plain(&mut store, "idea");
-    store.claim_analysis(idea, 5, Actor::Tick).unwrap();
+    store.claim_analysis(idea, Actor::Tick).unwrap();
     assert_eq!(store.in_progress_held().unwrap(), 0);
 }
 

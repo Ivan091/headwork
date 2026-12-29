@@ -2979,7 +2979,7 @@ fn board(
             &ctx.config.usage,
             &waiting,
             &headwork_core::kanban::Options {
-                analysis_queue: headwork::ops::analysis_runner::queue_head(store, ctx.config)?,
+                analysis_queue: headwork::ops::analysis_runner::queue(store, ctx.config)?,
                 ..headwork_core::kanban::Options::default()
             },
         )?;

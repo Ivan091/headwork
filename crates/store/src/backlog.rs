@@ -209,9 +209,6 @@ pub struct BacklogMove<'a> {
     /// of a child that is not `explore` is refused, in the move's own transaction, while that many other non-explore
     /// children of the epic are in progress. `None` checks no cap.
     pub epic_cap: Option<u32>,
-    /// `[dispatch] max_analyzers` for a start of the analysis runner: the move is refused, in its own transaction, while that
-    /// many other analyzers hold a slot. `None` checks no cap: the user's own analysis is never held back.
-    pub analyzer_cap: Option<u32>,
     /// What a planned go from the console tier names ([`MoveVia::DeskPlan`]); `None` for every other move.
     pub desk_plan: Option<DeskPlanRequest<'a>>,
 }
@@ -305,7 +302,6 @@ impl<'a> BacklogMove<'a> {
             actor_epic: None,
             via: MoveVia::Plain,
             epic_cap: None,
-            analyzer_cap: None,
             desk_plan: None,
         }
     }
@@ -338,15 +334,6 @@ impl<'a> BacklogMove<'a> {
     pub fn with_epic_cap(self, cap: u32) -> Self {
         Self {
             epic_cap: Some(cap),
-            ..self
-        }
-    }
-
-    /// The same move checked against the cap `max` of analyzers ([`BacklogMove::analyzer_cap`]).
-    #[must_use]
-    pub fn with_analyzer_cap(self, max: u32) -> Self {
-        Self {
-            analyzer_cap: Some(max),
             ..self
         }
     }
@@ -1134,12 +1121,12 @@ fn check_typed(
             refusal: Some(refusal),
         })
     })?;
-    check_caps(conn, item, request)?;
+    check_stage_cap(conn, item, request)?;
     Ok(step)
 }
 
-/// Refuses a move that a cap it carries holds back: the stages of the item's epic, or the analyzers.
-fn check_caps(
+/// Refuses a move that the stage cap it carries holds back.
+fn check_stage_cap(
     conn: &Connection,
     item: &BacklogItem,
     request: &BacklogMove<'_>,
@@ -1148,9 +1135,6 @@ fn check_caps(
         && let Some(reason) = crate::epics::stage_cap_refusal(conn, item, cap)?
     {
         return Err(refused(item.id, reason));
-    }
-    if let Some(max) = request.analyzer_cap {
-        crate::analyses::check_cap(conn, item.id, max)?;
     }
     Ok(())
 }

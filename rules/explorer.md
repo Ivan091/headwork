@@ -71,9 +71,8 @@
   much of the plan a pushback would change, each with a background: reasoning, then at least three alternatives A, B, C, each with its trade-off; yes/no needs none; round 1 offers the variants of the whole approach), the returned file with
   `SendUserFile`, a `PushNotification`, every returned question in `AskUserQuestion` headed `Proposals` with the options
   `Accept all and implement (Recommended)`, `Park` and `Drop`. The reply is an option, `3b`, `up to 4` or words; headwork reads it and the next
-  round carries the open ones. Unread words: revise the proposals, run the next round. Never ask what you can look up.
-  `Accept all and implement` means call `analysis_finish` now, in the same turn, whatever the verdict (no `Go` ask; on a `reject` too: the
-  accepted outcome is that nothing is built, and `analysis_finish` then makes the item done so its dependents start, never leave it for later); nothing open means finish; `Park` (not now) or `Drop` (do not do it)
+  round carries the open ones. Unread words: revise the proposals, run the next round. Never ask what you can look up. Ask the whole plan's design choices here (looks, colours, sound); the build asks only what needs a result.
+  `Accept all and implement` means call `analysis_finish` now, in the same turn, whatever the verdict (no `Go` ask; on a `reject` too, never leave it for later); nothing open means finish; `Park` (not now) or `Drop` (do not do it)
   is recorded as the pick: call `analysis_finish`, headwork parks or cancels the item; any pushback keeps analysing. Put the accepted decisions into the
   `analysis_brief` or the children's briefs (headwork appends `## Decisions` to a plain item's brief).
 - Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later, and a `title` of 3 to 6 words

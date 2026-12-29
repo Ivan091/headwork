@@ -1,5 +1,7 @@
 # 2026-12-20: In progress slots per project, under the machine total
 
+Superseded in part on 2026-12-29: there is no analyzer cap any more (`2026-12-29-analyses-without-a-limit.md`).
+
 Item #925. One long car-training run in me-sim held one of the five global In progress places, so headwork items queued behind unrelated work. Two options were weighed.
 
 - **(a) A limit per project, the total kept as the machine cap.** A project cannot take more than its share, so a long task in one project never starves another, and the total still bounds sessions.

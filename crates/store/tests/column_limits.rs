@@ -313,33 +313,17 @@ fn an_epic_child_claim_stops_at_the_per_project_limit() {
 }
 
 #[test]
-fn an_analysis_claim_counts_the_cards_in_progress_and_not_the_claims_not_started() {
+fn an_analysis_claim_passes_a_full_in_progress_column() {
     let mut store = Store::open_in_memory().unwrap();
-    store
-        .set_column_limit(ColumnKey::InProgress, limit(2), Actor::User)
-        .unwrap();
-    let busy = add(&mut store, "Busy", &ItemShape::default()).id;
-    start(&mut store, busy);
-    let a = add(&mut store, "Idea A", &ItemShape::default()).id;
-    let b = add(&mut store, "Idea B", &ItemShape::default()).id;
-    assert!(matches!(
-        store.claim_analysis(a, 5, Actor::Tick).unwrap(),
-        AnalysisClaim::Claimed
-    ));
-    assert!(
-        matches!(
-            store.claim_analysis(b, 5, Actor::Tick).unwrap(),
-            AnalysisClaim::Claimed
-        ),
-        "the board shows a claimed idea in the backlog, so only the card in progress counts"
-    );
     store
         .set_column_limit(ColumnKey::InProgress, limit(1), Actor::User)
         .unwrap();
-    let c = add(&mut store, "Idea C", &ItemShape::default()).id;
+    let busy = add(&mut store, "Busy", &ItemShape::default()).id;
+    start(&mut store, busy);
+    let idea = add(&mut store, "Idea", &ItemShape::default()).id;
     assert!(matches!(
-        store.claim_analysis(c, 5, Actor::Tick).unwrap(),
-        AnalysisClaim::Skipped(_)
+        store.claim_analysis(idea, Actor::Tick).unwrap(),
+        AnalysisClaim::Claimed
     ));
 }
 

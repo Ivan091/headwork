@@ -1,5 +1,7 @@
 # 2026-12-09: an Analyze column, To Do from the go, and no groomed mark
 
+Superseded in part on 2026-12-29: there is no analyzer cap any more (`2026-12-29-analyses-without-a-limit.md`).
+
 Epic #521 (auto-start of items and epics) made the user's stored go (`backlog_items.go_at`, migration 0052) the word that starts an item, and the analysis runner (section 17a of `docs/backlog.md`) analyzes each new idea by itself. The board still showed a second, older signal for "ready": the `groomed` mark of migration 0049 (`docs/decisions/2026-12-05-board-five-columns.md`). This entry replaces it. It supersedes the groomed parts of that entry (the To Do rule, the mark, its clearing, the Backlog tab's To Do button and `POST /api/items/<id>/groom`); the rest stands.
 
 ## What changed
