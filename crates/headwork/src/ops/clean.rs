@@ -3,7 +3,8 @@
 //!
 //! A task's worktree goes through the project's own remove command (me-sim's `scripts/worktree.sh remove` refuses
 //! unmerged work); a Claude Code agent worktree inside a main checkout (`.claude/worktrees/agent-*`) through git. The
-//! decisions are `headwork_core::clean`'s.
+//! decisions are `headwork_core::clean`'s. A worktree recorded `kept` of a closed task, listed by git or not, goes through
+//! [`super::kept`], which saves what it holds first.
 
 use std::path::Path;
 
@@ -14,11 +15,12 @@ use headwork_core::clean::{
 };
 use headwork_core::lifecycle::WorktreeEnd;
 use headwork_core::{JobState, ProjectConfig, ProjectName, SessionState, TaskState};
-use headwork_store::{Store, StoreError, TaskId, WorktreeRow};
+use headwork_store::{KeptWorktree, Store, StoreError, TaskId, WorktreeRow};
 use serde::Serialize;
 
 use super::close::{RemovalMode, close_lock_folder, close_lock_path, close_lock_task};
 use super::close_steps::step_task;
+use super::kept::{KeptEnd, Mode, files_line, settle};
 use super::{Env, slashed};
 
 /// The folder, inside a main checkout, where Claude Code puts its agents' worktrees.
@@ -145,6 +147,18 @@ pub enum Outcome {
     WouldPrune,
     /// Its folder was gone; git forgot it.
     Pruned,
+    /// A dry run: its uncommitted files would be saved under a backup tag, and it would be removed.
+    WouldSave {
+        /// The files.
+        files: String,
+    },
+    /// Its uncommitted files were saved under a backup tag, and it was removed.
+    Saved {
+        /// The files.
+        files: String,
+        /// The tag.
+        tag: String,
+    },
     /// Left in place.
     Left {
         /// Why.
@@ -308,10 +322,16 @@ fn clean_project(
         .fetch_upstream()
         .err()
         .map(|error| error.to_string());
+    let kept = kept_of(store, name)?;
     let recorded = store.recorded_worktrees()?;
     for entry in entries
         .iter()
         .filter(|entry| !same_path(&entry.path, &main))
+        .filter(|entry| {
+            !kept
+                .iter()
+                .any(|kept| same_path(Path::new(&kept.path), &entry.path))
+        })
     {
         let owner = recorded
             .iter()
@@ -355,11 +375,83 @@ fn clean_project(
                 note: None,
             }));
     }
+    for row in &kept {
+        let cleaned = kept_worktree(store, env, &worktrees, row, options.dry_run);
+        report
+            .worktrees
+            .push(cleaned.unwrap_or_else(|error| WorktreeClean {
+                path: row.path.clone(),
+                branch: Some(row.branch.clone()),
+                owner: "unknown".to_owned(),
+                outcome: Outcome::Failed {
+                    error: format!("{error:#}"),
+                },
+                note: None,
+            }));
+    }
     report.branches = kept_branches(store, env, name, &worktrees, options.dry_run)?;
     if options.gc {
         report.gc = Some(gc(store, env, name, &main, &worktrees, options.dry_run)?);
     }
     Ok(report)
+}
+
+/// The kept worktrees of the project's closed tasks.
+fn kept_of(store: &Store, project: &ProjectName) -> Result<Vec<KeptWorktree>> {
+    let mut out = Vec::new();
+    for kept in store.kept_worktrees()? {
+        let task = store.task(kept.task)?;
+        if task.project() == project && task.state == TaskState::Closed {
+            out.push(kept);
+        }
+    }
+    Ok(out)
+}
+
+/// Settles one kept worktree now, however long ago the tick last tried it.
+fn kept_worktree(
+    store: &mut Store,
+    env: &Env<'_>,
+    worktrees: &Worktrees,
+    kept: &KeptWorktree,
+    dry_run: bool,
+) -> Result<WorktreeClean> {
+    let name = store.task(kept.task)?.name;
+    let mode = if dry_run { Mode::DryRun } else { Mode::Remove };
+    let end = settle(store, env, worktrees, kept, mode)?;
+    let mut note = None;
+    let outcome = match end {
+        KeptEnd::Gone if dry_run => Outcome::WouldPrune,
+        KeptEnd::Gone => {
+            worktrees.prune()?;
+            Outcome::Pruned
+        }
+        KeptEnd::Removed { tag: None } => Outcome::WouldRemove,
+        KeptEnd::Removed { tag: Some(tag) } => {
+            note = Some(format!("its commit is tagged {tag}"));
+            Outcome::Removed
+        }
+        KeptEnd::Saved { tag, files, count } => {
+            let files = files_line(&files, count);
+            match tag {
+                None => Outcome::WouldSave { files },
+                Some(tag) => Outcome::Saved { files, tag },
+            }
+        }
+        KeptEnd::Skipped { reason } | KeptEnd::Left { reason } => Outcome::Left { reason },
+        KeptEnd::Failed { error } => Outcome::Failed { error },
+    };
+    Ok(WorktreeClean {
+        path: kept.path.clone(),
+        branch: (!kept.branch.is_empty()).then(|| kept.branch.clone()),
+        owner: if kept.helper {
+            format!("helper of {name}")
+        } else {
+            format!("task {name}")
+        },
+        outcome,
+        note,
+    })
 }
 
 /// Deletes the branches closed tasks of the project kept because they looked unmerged at close, once the main

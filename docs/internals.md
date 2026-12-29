@@ -105,11 +105,20 @@ Every built-in `git worktree remove` (a task's, a helper's, a review's, `headwor
 goes through one function in `adapters/src/worktree.rs`. When git stops halfway (a held file, or ended at its timeout), headwork deletes the rest of
 the folder, never following links, only if git listed the worktree just before the call and no longer lists it after the
 failure. For a task's worktree, what cannot be deleted yet backs off like a transient failure, and a later try deletes only
-while no file left has changed since the last one began. A helper worktree is not tried again: it is logged
-`helper-worktree-refused` for removal by hand, recorded `kept`, and the close goes on. What a project's own remove script leaves is never
+while no file left has changed since the last one began. A helper worktree is not tried again by the close: it is logged
+`helper-worktree-refused`, recorded `kept` for the stage `kept_worktrees` (below), and the close goes on. What a project's own remove script leaves is never
 deleted this way (`docs/decisions/2026-12-26-one-half-removal-for-every-worktree.md`). A folder
-git does not list that holds files is never deleted otherwise: it is kept and the close finishes. One holding only a `.git`
+git does not list that holds files is never deleted by a close otherwise: it is kept, the close finishes, and the stage
+`kept_worktrees` (below) deletes it once nothing in it differs from its commit. One holding only a `.git`
 file whose `gitdir:` target is gone counts as empty (`docs/decisions/2026-12-26-half-removed-worktrees.md`).
+A worktree recorded `kept` whose task is closed is settled by `ops/kept.rs::settle` (pure decisions in `core/src/kept.rs`, git
+work in `adapters/src/worktree/kept.rs`), called by the slow tick stage `kept_worktrees` at most once a day per folder
+(`worktrees.removal_last_at`) and by `headwork clean` at once. It tags the checked-out commit `backup/<slug>`, or saves
+uncommitted files as a commit tagged `backup/<slug>-work`, then removes the folder; a folder git forgot goes only when it equals
+a backup or branch commit. What is uncertain, over 100 MB, in use or answered `Keep` in an older `worktree` ask stays. Events: `kept-worktree-removed`,
+`kept-worktree-left`. Every full pass the stage raises `worktree-refused` for each kept folder that exists and sweeps the rest,
+so the finding clears whoever removed the folder; a failed try is told once (`finding-told`). Over a sandbox it does nothing
+(`docs/decisions/2026-12-29-kept-worktrees-saved-and-removed.md`).
 The `ask-push` rule counts a `PushNotification` recorded at `PreToolUse` (event `tool-pre`) only for a short grace
 (`PRE_ONLY_GRACE_SECS`, 5 s: the same batch of tool calls), a completed one (`tool-used`) when it came since the turn's
 prompt and no more than 600 s ago, and an identical re-ask within 120 s of its deny is not logged again. An ask that
@@ -123,7 +132,8 @@ Migration 0053 dropped the `asks.batched_at` column and the digest, kanban and `
 `headwork clean` (`ops/clean.rs`, pure decisions in `core/src/clean.rs`; it also sweeps close locks, see above) removes the worktrees of merged (session
 ended) and closed tasks through the project's own `worktree_remove`, and Claude Code agent worktrees inside main
 checkouts (`.claude/worktrees/agent-*`) whose locking agent is gone and whose branch is merged (branch deleted with
-`git branch -d`), superseded by commits of the same subjects, or gone upstream (branch kept). It never touches a dirty
+`git branch -d`), superseded by commits of the same subjects, or gone upstream (branch kept). A kept worktree of a closed task, listed by git or not, goes through `settle`
+above instead, and `--dry-run` makes the same checks. Of the others it never touches a dirty
 tree, a live task's, a running agent's or one no task owns; it lists each with the reason. It also deletes the
 branches closed tasks were logged keeping (`branch-kept`) once they landed, and lists the rest. "Merged" means the main
 checkout's `HEAD` or its branch's upstream contains it; `clean` fetches that upstream first, and a close fetches it

@@ -48,6 +48,7 @@ pub mod items;
 pub mod job_hold;
 pub mod jobs;
 pub mod kanban;
+pub mod kept;
 pub mod launch;
 pub mod launchd;
 pub mod limits;

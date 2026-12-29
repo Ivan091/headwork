@@ -627,6 +627,8 @@ enum Command {
     },
     /// Remove the worktrees of merged and closed tasks through the project's own remove command, and Claude Code
     /// agent worktrees in main checkouts whose agent is gone and whose work landed; list the ones left and why.
+    /// A worktree a close kept goes through plain git instead, its uncommitted files saved first under the local tag
+    /// `backup/<slug>-work`; a folder git forgot is deleted when it equals its backup or branch commit.
     Clean {
         /// Print the plan and change nothing.
         #[arg(long)]

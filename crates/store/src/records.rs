@@ -319,6 +319,23 @@ pub struct RemovalAttempts {
     pub last_at: Option<u64>,
 }
 
+/// A worktree recorded `kept`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeptWorktree {
+    /// The task it was made for.
+    pub task: TaskId,
+    /// The folder.
+    pub path: String,
+    /// The recorded branch; empty for one its worker made without a new branch.
+    pub branch: String,
+    /// It is a helper worktree, not the task's own.
+    pub helper: bool,
+    /// Seconds since the last try to remove it.
+    pub since_try_s: Option<u64>,
+    /// Why the last try left it.
+    pub last_error: Option<String>,
+}
+
 /// A task's worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorktreeRow {

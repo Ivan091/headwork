@@ -2638,8 +2638,94 @@ fn a_dirty_worktree_is_kept_with_a_backup_tag_and_a_finding() {
         "kept",
         "kept"
     );
+    assert!(kept_finding(&w).is_some(), "a finding");
     run_tick(&mut w);
     assert_eq!(count(&w, "worktree-kept"), 1, "not again");
+    assert!(!dir.exists(), "the next pass saves and removes it");
+    assert!(tag_exists(&w, &task, "backup/sand-work"), "saved");
+    assert!(kept_finding(&w).is_none(), "the finding cleared");
+}
+
+fn kept_finding(w: &World) -> Option<String> {
+    w.store.finding_detail("worktree-kept:demo-sand").unwrap()
+}
+
+/// A closed task whose worktree a pass just kept, with a file too large to save, so every try leaves it.
+fn kept_for_good(w: &mut World) -> (Task, PathBuf) {
+    let (task, dir) = dirty_closing(w, "sand");
+    std::fs::File::create(dir.join("big.dat"))
+        .unwrap()
+        .set_len(headwork_core::kept::SAVE_LIMIT_BYTES + 1)
+        .unwrap();
+    run_tick(w);
+    assert_eq!(worktree_state(w, &task), "kept", "kept");
+    (task, dir)
+}
+
+fn a_day_later(w: &World) {
+    rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute(
+            "UPDATE worktrees SET removal_last_at = removal_last_at - 86400",
+            [],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_folder_that_stays_is_tried_once_a_day_and_told_once() {
+    let mut w = world();
+    let (_task, dir) = kept_for_good(&mut w);
+    assert_eq!(
+        told(&w, "could not remove the worktree"),
+        0,
+        "not tried yet"
+    );
+    let raised = count(&w, "finding");
+    for _ in 0..3 {
+        run_tick(&mut w);
+    }
+    assert_eq!(count(&w, "kept-worktree-left"), 1, "one try a day");
+    let detail = kept_finding(&w).unwrap();
+    assert!(detail.contains("big.dat"), "names the file: {detail}");
+    assert_eq!(told(&w, "could not remove the worktree"), 1, "told once");
+    a_day_later(&w);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "kept-worktree-left"), 2, "tried again");
+    assert_eq!(
+        told(&w, "could not remove the worktree"),
+        1,
+        "not told again"
+    );
+    assert_eq!(count(&w, "finding"), raised, "never closed and reopened");
+    assert!(dir.join("big.dat").exists(), "nothing deleted");
+}
+
+#[test]
+fn a_folder_removed_by_hand_clears_its_finding_within_the_day() {
+    let mut w = world();
+    let (task, dir) = kept_for_good(&mut w);
+    run_tick(&mut w);
+    assert!(kept_finding(&w).is_some(), "stands");
+    std::fs::remove_dir_all(&dir).unwrap();
+    run_tick(&mut w);
+    assert!(kept_finding(&w).is_none(), "cleared");
+    assert_eq!(worktree_state(&w, &task), "removed", "recorded");
+}
+
+#[test]
+fn a_kept_worktree_without_a_finding_gets_one() {
+    let mut w = world();
+    let (task, _dir) = kept_for_good(&mut w);
+    run_tick(&mut w);
+    w.store
+        .resolve_findings(FindingId::WorktreeRefused, &[], Actor::User)
+        .unwrap();
+    assert!(kept_finding(&w).is_none(), "as older builds left it");
+    run_tick(&mut w);
+    let detail = kept_finding(&w).unwrap();
+    assert!(detail.contains("big.dat"), "with the last reason: {detail}");
+    assert_eq!(worktree_state(&w, &task), "kept", "kept");
 }
 
 #[test]
@@ -2676,7 +2762,8 @@ fn a_worktree_holding_work_is_kept_at_once_and_is_not_retried() {
         w.store.topic_ask(task.id, "worktree").unwrap().is_none(),
         "no ask"
     );
-    assert!(dir.exists(), "nothing deleted");
+    assert!(tag_exists(&w, &task, "backup/sand-work"), "saved first");
+    assert!(!dir.exists(), "then removed");
 }
 
 #[test]
@@ -2738,9 +2825,9 @@ fn a_failed_delete_keeps_the_worktree_with_a_finding_instead_of_asking_again() {
         .unwrap();
     let opened = count(&w, "ask-opened");
     run_tick(&mut w);
+    assert!(dir.exists(), "kept");
     run_tick(&mut w);
     assert_eq!(count(&w, "ask-opened"), opened, "no new ask");
-    assert!(dir.exists(), "kept");
     assert_eq!(count(&w, "worktree-kept"), 1, "one finding");
 }
 

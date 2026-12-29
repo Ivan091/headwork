@@ -1210,6 +1210,10 @@ pub(crate) fn cleaned(report: &CleanReport) -> String {
                 CleanOutcome::Removed => "removed".to_owned(),
                 CleanOutcome::WouldPrune => "would forget (folder gone)".to_owned(),
                 CleanOutcome::Pruned => "forgot (folder gone)".to_owned(),
+                CleanOutcome::WouldSave { files } => format!("would save and remove: {files}"),
+                CleanOutcome::Saved { files, tag } => {
+                    format!("saved as {tag} and removed: {files}")
+                }
                 CleanOutcome::Left { reason } => format!("left: {reason}"),
                 CleanOutcome::Failed { error } => format!("FAILED: {error}"),
             };

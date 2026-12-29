@@ -1775,7 +1775,7 @@ fn is_empty_folder(folder: &Path) -> bool {
 
 /// Moves this process out of `folder` when it is the working directory, so the folder can be deleted: Windows refuses
 /// to delete the current directory of any process.
-fn leave_folder(env: &Env<'_>, folder: &Path) {
+pub(super) fn leave_folder(env: &Env<'_>, folder: &Path) {
     let inside =
         std::env::current_dir().is_ok_and(|cwd| slashed(&cwd).starts_with(&slashed(folder)));
     if inside {

@@ -744,6 +744,26 @@ In two parts, the first ends by naming a rendered copy to read if the second did
 update keeps its old `hooks.json`, which calls `session-start` without `--split`: that one hook then gives the rules (or
 the file's pointer), the item line and the tool hint.
 
+## Kept worktrees
+
+A close that cannot delete a worktree keeps it, and the tick or `headwork clean` later saves what it holds and removes the
+folder. `<slug>` below is the task's slug; for a helper worktree it is its branch, or its folder's name when it has none.
+`headwork clean --dry-run` shows what would happen to each: `would remove`, `would save and remove` with the files,
+or `left` with the reason. Everything saved is in local tags of the project's repository; nothing is pushed. To get work back:
+
+```bash
+git tag --list 'backup/*'                     # what was saved
+git show --stat backup/<slug>-work            # the uncommitted files of one worktree
+git switch -c <name> backup/<slug>-work       # a branch with them
+```
+
+A clean worktree's commit is at `backup/<slug>`. A second tag of a name already used ends in seven characters of its commit.
+Content that was only staged is in the commit below the last one (`backup/<slug>-work~1`). Ignored files are not saved.
+
+A folder headwork will not remove keeps its `worktree-refused` finding, which names the reason, and is tried again each day.
+Settle it by hand: once the folder is removed the finding clears in the next full pass; after a commit or a deleted file,
+at the next daily try or the next `headwork clean`. A worktree you once answered `Keep` for stays until you remove it.
+
 ## The MCP tool hint
 
 A worker, lead, part or reviewer session whose plugin cannot start `headwork mcp` runs without the headwork tools and idles
@@ -883,7 +903,7 @@ is ever signalled, so a seeded pid that names a real process is never ended. Eve
 (`runs`, `any_runs`, `end`, `end_all`, and with them `lost_sessions`, `closing`, `merged_grace`, the exit ladder, `park` and
 `close`) goes through it, so over a sandbox `lost_sessions` marks a seeded session with a pid lost, and `closing` runs on the
 store. Left out over a sandbox, because they read or act outside the store: worktree removal and the worktree commands
-(`remove_worktree` leaves a worktree as present, `settle_worktree` decides nothing, and `Env::worktrees` refuses every
+(`remove_worktree` leaves a worktree as present, `settle_worktree` decides nothing, `kept_worktrees` does nothing, and `Env::worktrees` refuses every
 other git call in a project's checkout, so a review that needs git reports an error), the `gates` stage (`$HEADWORK_GATE_DIR`
 can point it at the machine's slots), the `usage` ingest of transcripts, the `config` stage and the daily `migration_check` stage (the synced
 repository and the migration repositories), `queue` and `auto_resumes` (they start sessions). The stages that write files

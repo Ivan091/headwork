@@ -1,9 +1,11 @@
 //! Task worktrees, made and removed by the project's configured command or by git itself (`builtin`).
 
+pub mod kept;
+
 use crate::spawn::Logged;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -54,6 +56,9 @@ pub enum WorktreeError {
         #[source]
         source: std::io::Error,
     },
+    /// What a kept worktree holds cannot be told, or shows it must stay.
+    #[error("{0}")]
+    Unsure(String),
 }
 
 impl WorktreeError {
@@ -745,6 +750,21 @@ impl Worktrees {
         command: &mut Command,
         shown: &str,
     ) -> Result<String, WorktreeError> {
+        let finished = self.finished(command, shown, Stdio::null())?;
+        if finished.status.success() {
+            Ok(finished.stdout.unwrap_or_default())
+        } else {
+            Err(finished.failed(shown))
+        }
+    }
+
+    /// Runs `command` in the main checkout with `input` to its end, whatever its exit code.
+    fn finished(
+        &self,
+        command: &mut Command,
+        shown: &str,
+        input: Stdio,
+    ) -> Result<Finished, WorktreeError> {
         let program = command.get_program().to_string_lossy().into_owned();
         let run_error = |source| WorktreeError::Run {
             program: program.clone(),
@@ -752,7 +772,7 @@ impl Worktrees {
         };
         let mut child = command
             .current_dir(&self.main)
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn_logged()
@@ -773,21 +793,59 @@ impl Worktrees {
             std::thread::sleep(Duration::from_millis(20));
         };
         let grace = Duration::from_secs(2);
-        let stdout = stdout.recv_timeout(grace).unwrap_or_default();
-        let stderr = stderr.recv_timeout(grace).unwrap_or_default();
-        let printed = format!("{}{}", stderr.trim(), stdout.trim());
-        match status {
-            Some(status) if status.success() => Ok(stdout),
-            Some(_) => Err(WorktreeError::Failed {
-                command: shown.to_owned(),
-                output: printed,
-            }),
-            None => Err(WorktreeError::TimedOut {
-                command: shown.to_owned(),
-                seconds: self.timeout.as_secs(),
-                output: printed,
-            }),
+        let finished = |status| Finished {
+            status,
+            stdout: stdout.recv_timeout(grace).ok(),
+            stderr: stderr.recv_timeout(grace).unwrap_or_default(),
+        };
+        if let Some(status) = status {
+            return Ok(finished(status));
         }
+        Err(WorktreeError::TimedOut {
+            command: shown.to_owned(),
+            seconds: self.timeout.as_secs(),
+            output: finished(ExitStatus::default()).printed(),
+        })
+    }
+}
+
+/// A command that ran to its end.
+#[derive(Debug)]
+struct Finished {
+    status: ExitStatus,
+    /// What it printed; none when something still held the pipe, so the text may be cut.
+    stdout: Option<String>,
+    stderr: String,
+}
+
+impl Finished {
+    fn printed(&self) -> String {
+        format!(
+            "{}{}",
+            self.stderr.trim(),
+            self.stdout.as_deref().unwrap_or_default().trim()
+        )
+    }
+
+    fn failed(&self, shown: &str) -> WorktreeError {
+        WorktreeError::Failed {
+            command: shown.to_owned(),
+            output: self.printed(),
+        }
+    }
+
+    /// The whole output of a success; unlike [`Worktrees::output`], a cut one is an error.
+    fn whole(self, shown: &str) -> Result<String, WorktreeError> {
+        self.whole_or(0, shown)
+    }
+
+    /// The same, with `code` counting as a success too.
+    fn whole_or(self, code: i32, shown: &str) -> Result<String, WorktreeError> {
+        if !self.status.success() && self.status.code() != Some(code) {
+            return Err(self.failed(shown));
+        }
+        self.stdout
+            .ok_or_else(|| WorktreeError::Unsure(format!("`{shown}` did not finish its answer")))
     }
 }
 
