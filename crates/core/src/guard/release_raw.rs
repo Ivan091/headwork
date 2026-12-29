@@ -144,7 +144,8 @@ fn written(command: &SimpleCommand) -> Option<Target> {
     })
 }
 
-/// Refuses a raw dispatch of headwork's release workflow and a raw write of its releases, run in `cwd` (`None` when the guard cannot tell the folder).
+/// Refuses a raw dispatch of headwork's release workflow and a raw write of its releases, run in `cwd`
+/// (`None` when the guard cannot tell the folder).
 ///
 /// A repository the line names decides; without one the folder does, and only a folder of another configured project
 /// clears it.
@@ -170,9 +171,9 @@ pub(super) fn check_release_raw(
             RuleId::ReleaseRaw,
             format!(
                 "a headwork release starts with the `release` tool, never with raw `gh`, and its files and notes are not \
-                 written by hand: the tool checks the gate, logs the release and watches it. Call it when the user asks for a release in their own words; a worker of \
-                 headwork first asks with an `AskUserQuestion` headed `Allow` that names `{}`. For another repository \
-                 name it with `--repo owner/name`",
+                 written by hand: the tool checks the gate, logs the release and watches it. Call it when \
+                 the user asks for a release in their own words; a worker of headwork first asks with an \
+                 `AskUserQuestion` headed `Allow` that names `{}`. For another repository name it with `--repo owner/name`",
                 crate::release::COMMAND
             ),
         )

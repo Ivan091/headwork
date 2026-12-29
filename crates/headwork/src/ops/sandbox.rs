@@ -153,6 +153,12 @@ pub fn refuse_path(home: &Home, what: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The system's temp folder, where Claude's scratchpad lives and the guard lets a session write.
+#[must_use]
+pub fn scratch_root() -> std::path::PathBuf {
+    std::env::temp_dir()
+}
+
 /// The git facts the hooks, the MCP tools and `rule test` decide with, by the home's class.
 #[must_use]
 pub fn git_probe(home: &Home) -> Box<dyn GitProbe> {

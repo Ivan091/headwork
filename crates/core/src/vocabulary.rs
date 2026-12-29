@@ -838,7 +838,8 @@ text_enum!(
         StopPrComment => "stop-pr-comment",
         /// A worker posts a comment, a review or a thread resolution on a pull request with raw `gh` instead of `pr_reply`.
         PrCommentRaw => "pr-comment-raw",
-        /// A managed session dispatches headwork's release workflow or writes one of its releases with raw `gh` instead of the `release` tool.
+        /// A managed session dispatches headwork's release workflow or writes one of its releases with raw `gh`
+        /// instead of the `release` tool.
         ReleaseRaw => "release-raw",
     }
 );

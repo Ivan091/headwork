@@ -1946,10 +1946,10 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
     if !matches!(cli.command, Command::Dev { .. } | Command::Eval { .. })
         && let Err(error) = sandboxed::refuse_over_sandbox(&cli.command)
     {
-        return match cli.command {
-            Command::Hook { event } => Ok(failed_hook(event, &Unanswered::Error(error))),
-            _ => Err(error),
-        };
+        if let Command::Hook { event } = cli.command {
+            return Ok(failed_hook(event, &Unanswered::Error(error)));
+        }
+        return Err(error);
     }
     let command = match cli.command {
         Command::Dev { action } => return dev_command(action, out),

@@ -201,62 +201,62 @@ impl Line {
             behind: Vec::new(),
         };
         for command in commands {
-            line.add(&mut reading, command, 0);
+            line.add(&mut reading, &command, 0);
         }
         for command in behind {
-            line.add_behind(&mut reading, command, 0);
+            line.add_behind(&mut reading, &command, 0);
         }
         line
     }
 
-    fn add(&mut self, reading: &mut WideReading, command: SimpleCommand, depth: u8) {
+    fn add(&mut self, reading: &mut WideReading, command: &SimpleCommand, depth: u8) {
         let hidden = if depth < MAX_DEPTH {
             let latest = self
                 .commands
                 .iter()
                 .rev()
-                .filter(|earlier| earlier.reaches(&command))
-                .find_map(|earlier| program_value(earlier, &command));
+                .filter(|earlier| earlier.reaches(command))
+                .find_map(|earlier| program_value(earlier, command));
             let behind = reading
                 .behind
                 .iter()
-                .filter(|earlier| earlier.reaches(&command))
-                .filter_map(|earlier| program_value(earlier, &command));
-            hidden_words(&command, latest.into_iter().chain(behind))
+                .filter(|earlier| earlier.reaches(command))
+                .filter_map(|earlier| program_value(earlier, command));
+            hidden_words(command, latest.into_iter().chain(behind))
         } else {
             Vec::new()
         };
         self.commands.push(command.clone());
         for words in hidden {
-            let (found, behind) = reading.again(&command, &words);
+            let (found, behind) = reading.again(command, &words);
             for inner in found {
-                self.add(reading, inner, depth + 1);
+                self.add(reading, &inner, depth + 1);
             }
             for inner in behind {
-                self.add_behind(reading, inner, depth + 1);
+                self.add_behind(reading, &inner, depth + 1);
             }
         }
     }
 
     /// Adds a command behind a reserved word. Where it stands among the others is not known, so every assignment of the line
     /// that reaches it counts.
-    fn add_behind(&mut self, reading: &mut WideReading, command: SimpleCommand, depth: u8) {
+    fn add_behind(&mut self, reading: &mut WideReading, command: &SimpleCommand, depth: u8) {
         let hidden = if depth < MAX_DEPTH {
             let values = self
                 .commands
                 .iter()
                 .chain(&reading.behind)
-                .filter(|other| other.reaches(&command))
-                .filter_map(|other| program_value(other, &command));
-            hidden_words(&command, values)
+                .filter(|other| other.reaches(command))
+                .filter_map(|other| program_value(other, command));
+            hidden_words(command, values)
         } else {
             Vec::new()
         };
         self.behind.push(command.clone());
         for words in hidden {
-            let (found, behind) = reading.again(&command, &words);
+            let (found, behind) = reading.again(command, &words);
             for inner in found.into_iter().chain(behind) {
-                self.add_behind(reading, inner, depth + 1);
+                self.add_behind(reading, &inner, depth + 1);
             }
         }
     }
@@ -350,7 +350,7 @@ fn program_value(earlier: &SimpleCommand, command: &SimpleCommand) -> Option<Str
             .last()
             .map(|(_, value)| value.to_owned())
     } else if ASSIGNING_BUILTINS.contains(&program.as_str()) {
-        earlier.args().iter().filter_map(argument).last()
+        earlier.args().iter().filter_map(argument).next_back()
     } else {
         None
     }

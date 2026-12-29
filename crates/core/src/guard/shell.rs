@@ -1522,7 +1522,7 @@ fn substitution_text(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
                 heredocs.extend(started);
             }
             '\n' => copied(chars, &mut text, |chars| {
-                skip_heredocs(chars, &mut heredocs)
+                skip_heredocs(chars, &mut heredocs);
             }),
             _ => {}
         }
@@ -1571,10 +1571,10 @@ fn copied<T>(
     text: &mut String,
     read: impl FnOnce(&mut Peekable<Chars<'_>>) -> T,
 ) -> T {
-    let before = chars.clone();
+    let before: Vec<char> = chars.clone().collect();
     let result = read(chars);
-    let taken = before.clone().count().saturating_sub(chars.clone().count());
-    text.extend(before.take(taken));
+    let taken = before.len().saturating_sub(chars.clone().count());
+    text.extend(before.into_iter().take(taken));
     result
 }
 

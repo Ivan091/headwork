@@ -1769,7 +1769,7 @@ impl<'a> Server<'a> {
         cwd: &std::path::Path,
     ) -> Result<()> {
         let git = super::sandbox::git_probe(self.env.home);
-        let temp = std::env::temp_dir();
+        let temp = super::sandbox::scratch_root();
         let env = super::hook::HookEnv {
             home: self.env.home,
             config: self.env.config,

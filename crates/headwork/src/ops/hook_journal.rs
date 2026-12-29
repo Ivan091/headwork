@@ -282,8 +282,10 @@ enum Done {
     Panic(String),
 }
 
-/// Runs `answer` on a worker thread and waits at most `limits.deadline` for it. A failure, a timeout, a panic and a slow
-/// success are journaled; the caller still gets the failure, and [`Unanswered::exit`] says whether the call goes on.
+/// Runs `answer` on a worker thread and waits at most `limits.deadline` for it.
+///
+/// A failure, a timeout, a panic and a slow success are journaled; the caller still gets the failure, and
+/// [`Unanswered::exit`] says whether the call goes on.
 ///
 /// # Errors
 ///
