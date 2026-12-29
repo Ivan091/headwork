@@ -73,6 +73,7 @@ fn installing_twice_downloads_once_and_writes_the_layout() {
     assert_eq!(blocks.len(), 3);
     for block in blocks {
         assert!(block.contains("header \"false\""), "{block}");
+        assert!(block.contains("ledger \"false\""), "{block}");
         assert!(block.contains("glyphs \"nerd\""), "{block}");
     }
     assert_eq!(layout.matches("pane size=\"23%\" {").count(), 3);
