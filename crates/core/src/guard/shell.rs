@@ -115,6 +115,71 @@ struct Reader {
     out: Vec<SimpleCommand>,
     behind: Vec<SimpleCommand>,
     shells: usize,
+    quoted: bool,
+}
+
+/// The wider reading of a line that only the commands reserved for the user get (`guard/reserved.rs`): the commands of
+/// [`commands`] and [`keyword_commands`], with those of the `$(...)` and backticks inside double quotes among them.
+#[derive(Debug)]
+pub(super) struct WideReading {
+    /// The commands as [`commands`] orders them.
+    pub(super) commands: Vec<SimpleCommand>,
+    /// The commands behind reserved words.
+    pub(super) behind: Vec<SimpleCommand>,
+    shells: usize,
+}
+
+impl WideReading {
+    /// Reads a Bash line.
+    pub(super) fn bash(line: &str) -> Self {
+        Self::read(line, Escapes::Bash)
+    }
+
+    /// Reads a PowerShell line, with its backslashes kept.
+    pub(super) fn powershell(line: &str) -> Self {
+        Self::read(line, Escapes::Literal)
+    }
+
+    fn read(line: &str, escapes: Escapes) -> Self {
+        let mut reader = Reader {
+            quoted: true,
+            ..Reader::default()
+        };
+        reader.line(line, escapes, &Inherited::default());
+        Self {
+            commands: reader.out,
+            behind: reader.behind,
+            shells: reader.shells,
+        }
+    }
+
+    /// Reads `words` as a command standing where `command` stands: the commands it runs, then those behind reserved words.
+    pub(super) fn again(
+        &mut self,
+        command: &SimpleCommand,
+        words: &[String],
+    ) -> (Vec<SimpleCommand>, Vec<SimpleCommand>) {
+        let mut reader = Reader {
+            quoted: true,
+            shells: self.shells,
+            ..Reader::default()
+        };
+        let inherited = Inherited {
+            env: command.env.clone(),
+            assignments: command
+                .outer
+                .iter()
+                .chain(&command.assignments)
+                .cloned()
+                .collect(),
+            scope: command.scope.clone(),
+            moved: command.moved,
+            depth: 0,
+        };
+        reader.words(words, &inherited);
+        self.shells = reader.shells;
+        (reader.out, reader.behind)
+    }
 }
 
 /// Why the reader could not see what a command runs.
@@ -324,7 +389,7 @@ impl SimpleCommand {
 }
 
 /// A program's name without its folder or a Windows extension, lower case.
-fn base_name(program: &str) -> String {
+pub(super) fn base_name(program: &str) -> String {
     let program = program.replace('\\', "/");
     let base = program
         .rsplit('/')
@@ -337,10 +402,20 @@ fn base_name(program: &str) -> String {
         .map_or_else(|| base.clone(), str::to_owned)
 }
 
-fn normalize_word(word: &str) -> String {
+/// A word with its slashes forward and a leading `./` dropped.
+pub(super) fn normalize_word(word: &str) -> String {
     let word = word.replace('\\', "/");
     word.strip_prefix("./")
         .map_or_else(|| word.clone(), str::to_owned)
+}
+
+/// The Bash line that runs a program with exactly these arguments: each word in single quotes.
+#[must_use]
+pub fn quoted_line(argv: &[String]) -> String {
+    argv.iter()
+        .map(|word| format!("'{}'", word.replace('\'', "'\\''")))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Every simple command in a Bash command line, including those inside `bash -c`.
@@ -446,7 +521,7 @@ impl Reader {
 
     fn line(&mut self, line: &str, escapes: Escapes, inherited: &Inherited) {
         let mut numbers: BTreeMap<usize, usize> = BTreeMap::new();
-        for written in split_marked(line, escapes) {
+        for written in split_numbered(line, escapes, 0, self.quoted).0 {
             let mut scope = inherited.scope.clone();
             for local in written.path {
                 let global = *numbers.entry(local).or_insert_with(|| {
@@ -956,7 +1031,7 @@ enum Quote {
     Double,
 }
 
-/// One simple command's words as [`split_marked`] reads them, and the path of shells it runs in, numbered within the line
+/// One simple command's words as [`split_numbered`] reads them, and the path of shells it runs in, numbered within the line
 /// ([`Shells`]): empty for the line's own shell.
 #[derive(Debug)]
 struct Written {
@@ -999,7 +1074,7 @@ enum Separator {
     Or,
 }
 
-/// The shells [`split_marked`] numbers within one line, and where the command being read stands among them.
+/// The shells [`split_numbered`] numbers within one line, and where the command being read stands among them.
 ///
 /// A command's path is the open groups' numbers, then the number of its and-or element when that element may not run
 /// (after `||`, or after `&&` past a `||`, see [`Shells::join`]), then a number of its own when it is a pipeline's command
@@ -1121,7 +1196,7 @@ impl Shells {
     }
 }
 
-/// The commands and words [`split_marked`] has read so far, and the shells they run in.
+/// The commands and words [`split_numbered`] has read so far, and the shells they run in.
 #[derive(Debug, Default)]
 struct Builder {
     commands: Vec<Written>,
@@ -1130,6 +1205,7 @@ struct Builder {
     in_word: bool,
     redirect_target: bool,
     shells: Shells,
+    quoted: bool,
 }
 
 impl Builder {
@@ -1210,7 +1286,7 @@ impl Builder {
         let mut base = self.shells.base.clone();
         base.extend(self.shells.element);
         base.push(self.shells.fresh());
-        let (inner, next) = split_numbered(inside, escapes, self.shells.next);
+        let (inner, next) = split_numbered(inside, escapes, self.shells.next, self.quoted);
         self.shells.next = next;
         self.commands
             .extend(inner.into_iter().map(|written| Written {
@@ -1238,24 +1314,28 @@ impl Builder {
 
 /// Splits a line into simple commands, each a list of words.
 fn split(line: &str, escapes: Escapes) -> Vec<Vec<String>> {
-    split_marked(line, escapes)
+    split_numbered(line, escapes, 0, false)
+        .0
         .into_iter()
         .map(|written| written.words)
         .collect()
 }
 
-/// Splits a line into simple commands, each a list of words with the path of shells it runs in.
-fn split_marked(line: &str, escapes: Escapes) -> Vec<Written> {
-    split_numbered(line, escapes, 0).0
-}
-
-/// [`split_marked`] numbering shells after `first`; also gives the last number used.
-fn split_numbered(line: &str, escapes: Escapes, first: usize) -> (Vec<Written>, usize) {
+/// Splits a line into simple commands, each a list of words with the path of shells it runs in, numbered after `first`; also
+/// gives the last number used. With `quoted`, the commands of a `$(...)` or backticks inside double quotes come too, before the
+/// command whose word holds them.
+fn split_numbered(
+    line: &str,
+    escapes: Escapes,
+    first: usize,
+    quoted: bool,
+) -> (Vec<Written>, usize) {
     let mut out = Builder {
         shells: Shells {
             next: first,
             ..Shells::default()
         },
+        quoted,
         ..Builder::default()
     };
     let mut quote = Quote::None;
@@ -1279,6 +1359,10 @@ fn split_numbered(line: &str, escapes: Escapes, first: usize) -> (Vec<Written>, 
                     }
                     _ => out.push(c),
                 },
+                '$' | '`' if out.quoted => {
+                    out.push(c);
+                    quoted_substitution(c, &mut chars, &mut out, escapes);
+                }
                 _ => out.push(c),
             },
             Quote::None => match c {
@@ -1374,6 +1458,128 @@ fn dollar(chars: &mut Peekable<Chars<'_>>, out: &mut Builder, escapes: Escapes) 
             out.substituted(&rest, escapes);
         }
     }
+}
+
+/// Reads the commands of a `$(...)` or, in Bash, of backticks that `opening`, inside double quotes, starts; the text stays in
+/// the word. One that never closes is left as text.
+fn quoted_substitution(
+    opening: char,
+    chars: &mut Peekable<Chars<'_>>,
+    out: &mut Builder,
+    escapes: Escapes,
+) {
+    let mut ahead = chars.clone();
+    let inside = match opening {
+        '$' => ahead
+            .next_if_eq(&'(')
+            .and_then(|_| substitution_text(&mut ahead)),
+        '`' if escapes == Escapes::Bash => backtick_text(&mut ahead),
+        _ => None,
+    };
+    let Some(inside) = inside else { return };
+    let read = chars.clone().count().saturating_sub(ahead.clone().count());
+    chars.by_ref().take(read).for_each(|c| out.push(c));
+    out.substituted(&inside, escapes);
+}
+
+/// The text of a `$(...)` whose `(` is read, up to its matching `)`: quotes, comments and here-document bodies close
+/// nothing. `None` when it never closes.
+fn substitution_text(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
+    let mut depth = 1_usize;
+    let mut text = String::new();
+    let mut heredocs: Vec<Heredoc> = Vec::new();
+    let mut starts_word = true;
+    while let Some(c) = chars.next() {
+        let at_start = std::mem::replace(
+            &mut starts_word,
+            c.is_whitespace() || matches!(c, ';' | '&' | '|' | '('),
+        );
+        if c == ')' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(text);
+            }
+        }
+        text.push(c);
+        match c {
+            '(' => depth += 1,
+            '\\' => text.push(chars.next()?),
+            '\'' => {
+                read_quoted(chars, '\'', &mut text).then_some(())?;
+            }
+            '"' => double_quoted_text(chars, &mut text)?,
+            '`' => {
+                read_quoted(chars, '`', &mut text).then_some(())?;
+            }
+            '#' if at_start => {
+                while let Some(skipped) = chars.next_if(|next| *next != '\n') {
+                    text.push(skipped);
+                }
+            }
+            '<' if chars.next_if_eq(&'<').is_some() => {
+                text.push('<');
+                let started = copied(chars, &mut text, heredoc_start);
+                heredocs.extend(started);
+            }
+            '\n' => copied(chars, &mut text, |chars| {
+                skip_heredocs(chars, &mut heredocs);
+            }),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Reads to the `"` that ends a double-quoted text, with every `$(...)` and backtick pair in it read whole; `None` when
+/// it never ends.
+fn double_quoted_text(chars: &mut Peekable<Chars<'_>>, text: &mut String) -> Option<()> {
+    while let Some(c) = chars.next() {
+        text.push(c);
+        match c {
+            '"' => return Some(()),
+            '\\' => text.push(chars.next()?),
+            '$' if chars.next_if_eq(&'(').is_some() => {
+                text.push('(');
+                text.push_str(&substitution_text(chars)?);
+                text.push(')');
+            }
+            '`' => {
+                read_quoted(chars, '`', text).then_some(())?;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The command between backticks whose first one is read, with the backslashes that escape `` ` ``, `\`, `$` and `"` taken
+/// off. `None` when they never close.
+fn backtick_text(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
+    let mut text = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '`' => return Some(text),
+            '\\' => match chars.next()? {
+                escaped @ ('`' | '\\' | '$' | '"') => text.push(escaped),
+                other => text.extend([c, other]),
+            },
+            _ => text.push(c),
+        }
+    }
+    None
+}
+
+/// Runs `read` and adds the characters it took off `chars` to `text`.
+fn copied<T>(
+    chars: &mut Peekable<Chars<'_>>,
+    text: &mut String,
+    read: impl FnOnce(&mut Peekable<Chars<'_>>) -> T,
+) -> T {
+    let before: Vec<char> = chars.clone().collect();
+    let result = read(chars);
+    let taken = before.len().saturating_sub(chars.clone().count());
+    text.extend(before.into_iter().take(taken));
+    result
 }
 
 /// Reads an ANSI-C quote's text into the word (`chars` stands just after `$'`) up to its closing `'`: a backslash takes

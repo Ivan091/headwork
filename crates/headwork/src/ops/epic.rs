@@ -326,6 +326,7 @@ pub(crate) fn go_checked(
         project: &name,
         main_only: &config.main_only,
         user_only: &env.config.all_allowable(),
+        user_only_except: &env.config.all_user_only_except(),
         kind,
         brief,
         lead_allowed: None,

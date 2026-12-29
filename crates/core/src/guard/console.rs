@@ -7,8 +7,8 @@
 
 use super::shell::SimpleCommand;
 use super::{
-    BUILD_TOOLS, DELIVERY_SKILLS, Decision, GuardPath, Scope, git_subcommand, headwork_args, heavy,
-    is_git_write, is_wait_merge, user_only,
+    BUILD_TOOLS, DELIVERY_SKILLS, Decision, GuardPath, Scope, check_paid, git_subcommand,
+    headwork_args, heavy, is_git_write, is_wait_merge,
 };
 use crate::RuleId;
 
@@ -45,7 +45,7 @@ pub fn admin_hint(sub: &str) -> &'static str {
 
 /// Decides one simple command of the console's Bash line.
 pub(super) fn check_command(scope: &Scope, command: &SimpleCommand) -> Decision {
-    if let Some(decision) = user_only(scope, command) {
+    if let Some(decision) = check_paid(scope, command) {
         return decision;
     }
     if let Some(decision) = check_admin(command) {

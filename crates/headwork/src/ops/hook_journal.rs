@@ -9,12 +9,14 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use headwork_core::Actor;
+use headwork_core::hook_event::TIMED_OUT;
 use headwork_store::{Store, TaskId};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -138,6 +140,7 @@ pub struct Call {
     session: String,
     started: Instant,
     tool: Mutex<Option<String>>,
+    allowed: AtomicBool,
 }
 
 impl Call {
@@ -150,7 +153,15 @@ impl Call {
             session: session.to_owned(),
             started: Instant::now(),
             tool: Mutex::new(None),
+            allowed: AtomicBool::new(false),
         }
+    }
+
+    /// Set once the guard has allowed the call and only what follows from it is left, such as showing a stored question: from
+    /// then on a deadline no longer refuses.
+    #[must_use]
+    pub const fn allowed(&self) -> &AtomicBool {
+        &self.allowed
     }
 
     /// Notes the tool the hook input names.
@@ -236,18 +247,64 @@ fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "panic".to_owned())
 }
 
+/// Why a hook call has no answer.
+#[derive(Debug, thiserror::Error)]
+pub enum Unanswered {
+    /// The answer returned an error.
+    #[error("{0:#}")]
+    Error(anyhow::Error),
+    /// The answer did not finish within this many milliseconds.
+    #[error("{TIMED_OUT} {0} ms")]
+    Timeout(u128),
+    /// The answer panicked, with this message.
+    #[error("panicked: {0}")]
+    Panic(String),
+}
+
+impl Unanswered {
+    /// The exit code of a call of `event` left without an answer: 2, which refuses the call, for a tool call that ran out
+    /// of time or, over an eval home, failed in any way; else 1, which Claude Code shows and passes over.
+    #[must_use]
+    pub const fn exit(&self, event: HookEvent, over_eval_home: bool) -> u8 {
+        if matches!(event, HookEvent::PreToolUse)
+            && (over_eval_home || matches!(self, Self::Timeout(_)))
+        {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// What the model is told: the failure, and for a refusal that only the clock made, to try again.
+    #[must_use]
+    pub fn told(&self, event: HookEvent) -> String {
+        let again = if matches!((self, event), (Self::Timeout(_), HookEvent::PreToolUse)) {
+            "; the guard did not answer, run it again"
+        } else {
+            ""
+        };
+        format!("headwork hook {}: {self}{again}", event.claude_name())
+    }
+}
+
 enum Done {
     Answer(Result<HookReply>),
     Panic(String),
 }
 
-/// Runs `answer` on a worker thread and waits at most `limits.deadline` for it. A failure, a timeout, a panic and a slow
-/// success are journaled; the caller still gets the failure and lets the call through.
+/// Runs `answer` on a worker thread and waits at most `limits.deadline` for it.
+///
+/// A failure, a timeout, a panic and a slow success are journaled; the caller still gets the failure, and
+/// [`Unanswered::exit`] says whether the call goes on. A call already allowed ([`Call::allowed`]) goes on at the deadline.
 ///
 /// # Errors
 ///
-/// Returns the answer's error, or one that says the answer timed out or panicked.
-pub fn guard<F>(call: &Arc<Call>, limits: Limits, answer: F) -> Result<HookReply>
+/// Returns why there is no answer: its error, the time that ran out or its panic.
+pub fn guard<F>(
+    call: &Arc<Call>,
+    limits: Limits,
+    answer: F,
+) -> std::result::Result<HookReply, Unanswered>
 where
     F: FnOnce(&Call) -> Result<HookReply> + Send + 'static,
 {
@@ -274,21 +331,28 @@ where
         }
         Ok(Done::Answer(Err(error))) => {
             call.journal(FailureKind::Error, &format!("{error:#}"));
-            Err(error)
+            Err(Unanswered::Error(error))
         }
         Ok(Done::Panic(text)) => {
             call.journal(FailureKind::Panic, &text);
-            Err(anyhow!("panicked: {text}"))
+            Err(Unanswered::Panic(text))
         }
         Err(RecvTimeoutError::Timeout) => {
             let ms = limits.deadline.as_millis();
+            if call.allowed.load(Ordering::Acquire) {
+                call.journal(
+                    FailureKind::Slow,
+                    &format!("allowed; what follows did not end within {ms} ms"),
+                );
+                return Ok(HookReply::default());
+            }
             call.journal(FailureKind::Timeout, &format!("no answer within {ms} ms"));
-            Err(anyhow!("{} {ms} ms", headwork_core::hook_event::TIMED_OUT))
+            Err(Unanswered::Timeout(ms))
         }
         Err(RecvTimeoutError::Disconnected) => {
             let text = "the worker ended without an answer";
             call.journal(FailureKind::Panic, text);
-            Err(anyhow!("panicked: {text}"))
+            Err(Unanswered::Panic(text.to_owned()))
         }
     }
 }

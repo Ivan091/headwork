@@ -17,6 +17,9 @@ failure-output = "immediate-final"
 [profile.full.junit]
 path = "junit.xml"
 
+[test-groups]
+eval-homes = { max-threads = 2 }
+
 [[profile.default.overrides]]
 filter = '''
 binary(park_resume) & test(a_logon_resume)
@@ -28,6 +31,12 @@ filter = '''
 binary(eval_run) & test(a_release_is_fetched_played_and_stored)
 '''
 threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = '''
+binary(/^eval_/) | binary(fake_claude)
+'''
+test-group = "eval-homes"
 
 [profile.default.env]
 HEADWORK_TEST_TMP = { value = "tmp", relative-to = "target" }

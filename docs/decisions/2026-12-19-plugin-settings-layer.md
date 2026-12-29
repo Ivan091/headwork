@@ -13,5 +13,5 @@ repeated `--settings` (last wins is possible), each of them writes one merged fi
 `<home>/console/settings.json`: the layer, then the pin on top (objects merge by key, arrays join without repeats, the pin wins any
 other value), and passes only that. They now pass it for a start without `--project` too; the `.claude/settings.json` beside it stays
 the pin alone for a resume in that folder. `doctor` check `claude-config-overlap` (warning) names the copies the user's own config
-still holds (`skills/todo/`, `headwork clean*`/`reap*` in the allow list, `docs/headwork-guard-rules.md`, now `docs/guard-rules.md`
-here), until claude-config's migration note removes them. Sessions started before an update keep the old files until park and resume.
+still holds (`skills/todo/`, `headwork clean*`/`reap*` in the allow list, `docs/headwork-guard-rules.md`, now in this
+repository), until claude-config's migration note removes them. Sessions started before an update keep the old files until park and resume.

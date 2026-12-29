@@ -590,7 +590,7 @@ What changed in the live setup:
 The plugin is loaded only by sessions headwork starts (`--plugin-dir`, with `HEADWORK_PLUGIN_DIR` set; the guard rule
 `claude-plugin-dir` requires the flag of a nested `claude`), and its hooks and MCP command name the program that wrote
 it, so an unmanaged session runs none of it. Its MCP server connects with no tools in such a session. A hook that fails (missing
-binary: exit 127, broken config: exit 1) never blocks a call, and a hook takes about 30 ms.
+binary: exit 127, broken config: exit 1) never blocks a call, one that runs out of time refuses its tool call, and a hook takes about 30 ms.
 
 A release is made on the user's word (`headwork release`, or the `release` tool of the desk, the console and headwork's
 workers; `docs/autoupdate.md`, "Releasing: `headwork release`"; no merge starts it,

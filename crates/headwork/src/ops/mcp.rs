@@ -1670,8 +1670,9 @@ impl<'a> Server<'a> {
         };
         super::sandbox::refuse_path(self.env.home, "a helper tab's folder", &dir)?;
         let mut program = registration.argv;
-        if headwork_core::usage::fresh_claude(&program) {
-            let helper = uuid::Uuid::new_v4().to_string();
+        let helper =
+            headwork_core::usage::fresh_claude(&program).then(|| uuid::Uuid::new_v4().to_string());
+        if let Some(helper) = &helper {
             let mut flags = vec!["--session-id".to_owned(), helper.clone()];
             let plugin = super::plugin_files::load(self.env.home, self.env.exe)?;
             if let Some(dir) = plugin.flag() {
@@ -1679,8 +1680,11 @@ impl<'a> Server<'a> {
             }
             flags.extend(["--settings".to_owned(), plugin.settings]);
             program.splice(1..1, flags);
+        }
+        self.check_program("helper_tab", session, &task, &program, &dir)?;
+        if let Some(helper) = &helper {
             self.store
-                .record_helper_session(task.id, &helper, &program, self.env.actor)?;
+                .record_helper_session(task.id, helper, &program, self.env.actor)?;
         }
         let (row, _) = self
             .store
@@ -1698,6 +1702,7 @@ impl<'a> Server<'a> {
 
     fn job_register(&mut self, session: &str, task: &Task, args: &Value) -> Result<String> {
         let registration = registration(args)?;
+        self.check_registration("job_register", session, task, &registration)?;
         let row = jobs::register(self.store, &self.env, task, session, &registration)?;
         let warning = jobs::claim_gate(&self.env, task, &row);
         let mut value = serde_json::to_value(&row)?;
@@ -1719,14 +1724,17 @@ impl<'a> Server<'a> {
                 "`id` starts a parked job as it was registered: leave out `{}`",
                 mixed.join("`, `")
             );
-            let id = self.own_job(task, args)?.id;
-            return to_text(&jobs::start_parked(self.store, &self.env, id)?);
+            let job = self.own_job(task, args)?;
+            let cwd = self.job_dir(task, Some(&job.cwd))?;
+            self.check_program("job_start", session, task, &job.argv, &cwd)?;
+            return to_text(&jobs::start_parked(self.store, &self.env, job.id)?);
         }
         ensure!(
             given("label") && given("argv"),
             "give `label` and `argv` to start a new job, or `id` alone to start a parked one"
         );
         let registration = registration(args)?;
+        self.check_registration("job_start", session, task, &registration)?;
         to_text(&jobs::start(
             self.store,
             &self.env,
@@ -1734,6 +1742,61 @@ impl<'a> Server<'a> {
             session,
             &registration,
         )?)
+    }
+
+    /// Holds the command of a job to the guard, in the folder it names or the task's.
+    fn check_registration(
+        &self,
+        tool: &str,
+        session: &str,
+        task: &Task,
+        registration: &Registration,
+    ) -> Result<()> {
+        let dir = self.job_dir(task, registration.cwd.as_deref())?;
+        self.check_program(tool, session, task, &registration.argv, &dir)
+    }
+
+    /// The folder a job runs in: the one it names, a relative one from the task's folder, else the task's folder.
+    fn job_dir(&self, task: &Task, cwd: Option<&str>) -> Result<std::path::PathBuf> {
+        let named = cwd.map(std::path::PathBuf::from);
+        match named {
+            Some(dir) if dir.is_absolute() => Ok(dir),
+            Some(dir) => Ok(self.env.task_dir(task)?.join(dir)),
+            None => self.env.task_dir(task),
+        }
+    }
+
+    /// Holds a program one of the worker's tools starts to the guard ([`super::hook::check_program`]).
+    fn check_program(
+        &self,
+        tool: &str,
+        session: &str,
+        task: &Task,
+        argv: &[String],
+        cwd: &std::path::Path,
+    ) -> Result<()> {
+        let git = super::sandbox::git_probe(self.env.home);
+        let temp = super::sandbox::scratch_root();
+        let env = super::hook::HookEnv {
+            home: self.env.home,
+            config: self.env.config,
+            host: self.env.host,
+            git: git.as_ref(),
+            prs: self.git,
+            exe: self.env.exe,
+            temp: &temp,
+            slots: &super::waiting::LiveSlots {
+                home: self.env.home,
+                exe: self.env.exe,
+            },
+        };
+        super::hook::check_program(
+            self.store,
+            &env,
+            session,
+            task,
+            super::hook::ProgramStart { tool, argv, cwd },
+        )
     }
 
     /// The job `args.id` names, when it belongs to `task`.
@@ -2772,7 +2835,11 @@ fn text(args: &Value, key: &str) -> Result<String> {
 }
 
 fn brief_carries_go(brief: &str, config: &headwork_core::Config) -> bool {
-    !user_go::named_user_only(brief, &config.all_user_only()).is_empty()
+    let reserved = headwork_core::guard::Reserved {
+        patterns: &config.all_user_only(),
+        except: &config.all_user_only_except(),
+    };
+    !user_go::named_user_only(brief, &reserved).is_empty()
 }
 
 fn spawn_flags(

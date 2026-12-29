@@ -1791,6 +1791,24 @@ fn a_brief_naming_a_user_only_command_is_refused_at_plan_time() {
 }
 
 #[test]
+fn a_brief_naming_only_a_free_form_of_a_user_only_command_is_planned() {
+    let mut w = world();
+    let demo = headwork_core::ProjectName::new("demo").unwrap();
+    w.config
+        .projects
+        .get_mut(&demo)
+        .unwrap()
+        .user_only_except
+        .push("scripts/release.sh status".to_owned());
+    let (_, explorer) = w.spin_up("Reading plan");
+    w.worker_ok(
+        &explorer,
+        "plan_add",
+        &json!({ "text": "Reader", "brief": "Goal: fix\n\nRun `scripts/release.sh status` first." }),
+    );
+}
+
+#[test]
 fn analysis_brief_refuses_a_user_only_command_its_kind_may_not_name() {
     let mut w = world();
     let (id, analyzer) = w.analyze_plain("Quoting item");

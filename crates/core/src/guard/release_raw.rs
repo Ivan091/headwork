@@ -1,4 +1,5 @@
-//! The rule `release-raw`: a managed session starts a headwork release with the `release` tool, never with raw `gh`.
+//! The rule `release-raw`: a managed session starts a headwork release with the `release` tool, never with raw `gh`,
+//! and never writes one of its GitHub releases by hand.
 //!
 //! The tool checks who asked, the gate and that no release runs, then logs and watches the run; a raw dispatch skips all
 //! of it (`docs/decisions/2026-12-22-release-on-the-users-word.md`). Only the repository of `[update] project` counts: a
@@ -9,13 +10,23 @@ use super::{Decision, RuleId, Scope};
 use crate::config::Repo;
 use crate::release::{WORKFLOW, WORKFLOW_NAME};
 
-/// The options of `gh workflow run` whose value is the next word, or the rest of the same word.
+/// The verbs of `gh release` that make, change or delete a release or its files, `new` being gh's alias of `create`;
+/// `list`, `view` and `download` read.
+const RELEASE_WRITES: &[&str] = &["create", "new", "upload", "edit", "delete", "delete-asset"];
+
+/// The options of `gh workflow run` and `gh release` whose value is the next word, or the rest of the same word.
 const VALUED: &[(char, &str)] = &[
     ('R', "repo"),
     ('r', "ref"),
     ('f', "raw-field"),
     ('F', "field"),
+    ('F', "notes-file"),
+    ('n', "notes"),
+    ('t', "title"),
 ];
+
+/// The options of `gh release` with a value and no short form.
+const VALUED_LONG: &[&str] = &["discussion-category", "notes-start-tag", "tag", "target"];
 
 #[derive(Debug, Default)]
 struct Words<'a> {
@@ -33,16 +44,21 @@ impl<'a> Words<'a> {
                     .split_once('=')
                     .map_or((long, None), |(name, value)| (name, Some(value)));
                 (
-                    VALUED.iter().map(|(_, long)| *long).find(|l| *l == name),
+                    VALUED
+                        .iter()
+                        .map(|(_, long)| *long)
+                        .chain(VALUED_LONG.iter().copied())
+                        .find(|valued| *valued == name),
                     inline,
                 )
             } else if let Some(short) = arg.strip_prefix('-') {
                 let mut rest = short.chars();
-                let flag = rest.next();
-                let name = VALUED
-                    .iter()
-                    .find(|(short, _)| Some(*short) == flag)
-                    .map(|(_, long)| *long);
+                let name = rest.by_ref().find_map(|flag| {
+                    VALUED
+                        .iter()
+                        .find(|(short, _)| *short == flag)
+                        .map(|(_, long)| *long)
+                });
                 let inline = Some(rest.as_str())
                     .filter(|value| !value.is_empty())
                     .map(|value| value.strip_prefix('=').unwrap_or(value));
@@ -71,7 +87,7 @@ fn is_release_workflow(word: &str) -> bool {
     file.eq_ignore_ascii_case(WORKFLOW) || word.eq_ignore_ascii_case(WORKFLOW_NAME)
 }
 
-/// Whose release workflow a line dispatches.
+/// Whose release workflow a line dispatches, or whose release it writes.
 #[derive(Debug)]
 enum Target {
     /// The repository the line names.
@@ -98,14 +114,17 @@ fn api_dispatch(word: &str) -> Option<Target> {
     )
 }
 
-/// The target of a dispatch of a release workflow; `None` for any other command.
-fn dispatched(command: &SimpleCommand) -> Option<Target> {
+/// The target of a dispatch of a release workflow or of a writing `gh release`; `None` for any other command.
+fn written(command: &SimpleCommand) -> Option<Target> {
     if command.program_name() != "gh" {
         return None;
     }
     let words = Words::of(command.args());
     let target = match words.positional.as_slice() {
         ["workflow", "run", workflow, ..] if is_release_workflow(workflow) => {
+            words.repo.and_then(repo_name).into()
+        }
+        ["release", verb, ..] if RELEASE_WRITES.contains(verb) => {
             words.repo.and_then(repo_name).into()
         }
         ["api", ..] => command.args().iter().find_map(|arg| api_dispatch(arg))?,
@@ -126,7 +145,8 @@ fn dispatched(command: &SimpleCommand) -> Option<Target> {
     })
 }
 
-/// Refuses a raw dispatch of headwork's release workflow, run in `cwd` (`None` when the guard cannot tell the folder).
+/// Refuses a raw dispatch of headwork's release workflow and a raw write of its releases, run in `cwd`
+/// (`None` when the guard cannot tell the folder).
 ///
 /// A repository the line names decides; without one the folder does, and only a folder of another configured project
 /// clears it.
@@ -136,7 +156,7 @@ pub(super) fn check_release_raw(
     cwd: Option<&str>,
 ) -> Option<Decision> {
     let released = scope.release_repo.as_deref()?;
-    let elsewhere = match dispatched(command)? {
+    let elsewhere = match written(command)? {
         Target::Named(named) => !named.eq_ignore_ascii_case(released),
         Target::Folder => cwd
             .map(|cwd| scope.places.resolve(&scope.cwd, cwd))
@@ -151,10 +171,10 @@ pub(super) fn check_release_raw(
         Decision::deny(
             RuleId::ReleaseRaw,
             format!(
-                "a headwork release starts with the `release` tool, never with raw `gh`: the tool checks the gate, logs the \
-                 release and watches it. Call it when the user asks for a release in their own words; a worker of \
-                 headwork first asks with an `AskUserQuestion` headed `Allow` that names `{}`. For another repository \
-                 name it with `--repo owner/name`",
+                "a headwork release starts with the `release` tool, never with raw `gh`, and its files and notes are not \
+                 written by hand: the tool checks the gate, logs the release and watches it. Call it when \
+                 the user asks for a release in their own words; a worker of headwork first asks with an \
+                 `AskUserQuestion` headed `Allow` that names `{}`. For another repository name it with `--repo owner/name`",
                 crate::release::COMMAND
             ),
         )

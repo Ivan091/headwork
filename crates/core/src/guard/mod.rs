@@ -16,6 +16,7 @@ mod merge_ask;
 pub mod paths;
 mod pr_comment;
 mod release_raw;
+pub mod reserved;
 mod reset_soft;
 mod session_link;
 pub mod shell;
@@ -29,9 +30,11 @@ use crate::{Role, RuleId};
 use grants::{ForceKind, GrantedGit, PushForm, classify_push, granted_git};
 pub use merge_ask::{merge_ask, runs_delivery_merge};
 pub use paths::{GuardPath, Places};
+pub use reserved::Reserved;
+use shell::WideReading;
 pub use shell::{
     SimpleCommand, Unreadable, commands, keyword_commands, powershell_commands,
-    powershell_keyword_commands,
+    powershell_keyword_commands, quoted_line,
 };
 pub use worktree_add::{WorktreeAdd, worktree_adds};
 
@@ -275,6 +278,8 @@ pub struct Scope {
     pub protected: Vec<GuardPath>,
     /// Commands only the user runs.
     pub user_only: Vec<String>,
+    /// The forms of `user_only` any session runs, such as a read-only verb.
+    pub user_only_except: Vec<String>,
     /// Commands that must run as registered jobs, never in the background.
     pub long_jobs: Vec<String>,
     /// The worker's project names its own delivery command.
@@ -387,14 +392,11 @@ pub fn check_tool(scope: &Scope, call: &ToolCall<'_>) -> Decision {
             command,
             background,
         } => check_bash(scope, role, command, background),
-        ToolCall::PowerShell { command } => {
-            let denied = match role {
-                Role::Worker => check_worker_powershell(scope, command),
-                Role::Console => Some(check_console_powershell(scope, command)),
-                Role::Desk => Some(check_desk_powershell(scope, command)),
-            };
-            denied.unwrap_or(Decision::Allow)
-        }
+        ToolCall::PowerShell { command } => match role {
+            Role::Worker => refuse_worker_powershell(),
+            Role::Console => check_console_powershell(scope, command),
+            Role::Desk => check_desk_powershell(scope, command),
+        },
         ToolCall::Skill { name } => check_skill(scope, role, name),
         ToolCall::Agent {
             tool,
@@ -499,7 +501,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         },
         ..home
     };
-    let mut denies = Vec::new();
+    let mut denies = check_user_only(scope, WideReading::bash(line));
     if role == Role::Worker {
         denies.extend(check_stdin_shell(&parsed, line));
         denies.extend(written_session(line, home.sessions));
@@ -616,28 +618,39 @@ fn changed_dir(places: &Places, cwd: &str, command: &SimpleCommand) -> Option<St
     (target != "-").then(|| places.resolve(cwd, target).as_str().to_owned())
 }
 
-/// Whether a command an `Allow` ask names in backticks runs `pattern`: a paid eval command by its subcommand and tier,
-/// wherever the flags stand, any other pattern by its first words.
-#[must_use]
-pub fn names_pattern(command: &SimpleCommand, pattern: &str) -> bool {
-    paid_eval(command) == Some(pattern) || command.runs(pattern)
-}
-
 fn paid_eval(command: &SimpleCommand) -> Option<&'static str> {
     headwork_args(command).and_then(crate::eval::paid_command)
 }
 
-fn user_only(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
-    let configured = scope
-        .user_only
-        .iter()
-        .map(String::as_str)
-        .filter(|pattern| command.runs(pattern));
-    paid_eval(command)
+/// The refusals of the project's `user_only` commands a line runs, read by [`reserved`].
+fn check_user_only(scope: &Scope, reading: WideReading) -> Vec<Decision> {
+    let reserved = Reserved {
+        patterns: &scope.user_only,
+        except: &scope.user_only_except,
+    };
+    let start = reserved::Start {
+        cwd: &scope.cwd,
+        places: &scope.places,
+    };
+    reserved
+        .run_by(reading, start)
         .into_iter()
-        .chain(configured)
-        .find(|pattern| !scope.allowed_user_only.iter().any(|allowed| allowed == pattern))
-        .map(|pattern| {
+        .filter_map(|pattern| refuse_user_only(scope, pattern))
+        .collect()
+}
+
+/// The refusal of a paid eval command.
+fn check_paid(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
+    paid_eval(command).and_then(|pattern| refuse_user_only(scope, pattern))
+}
+
+/// The refusal of a command that runs `pattern`, unless the user allowed it for this task.
+fn refuse_user_only(scope: &Scope, pattern: &str) -> Option<Decision> {
+    let allowed = scope
+        .allowed_user_only
+        .iter()
+        .any(|allowed| allowed == pattern);
+    (!allowed).then(|| {
             let ask = if scope.task_name.is_some() {
                 format!(
                     "ask the user to run it, or to allow it for this task with an `AskUserQuestion` headed `{ALLOW_HEADER}` \
@@ -654,13 +667,13 @@ fn user_only(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
 }
 
 /// The refusals of commands reserved for the user among those behind a reserved word of the shell
-/// ([`keyword_commands`]): the project's `user_only` list and the headwork CLI commands the role leaves to the user. No
-/// other rule reads such a command (`docs/decisions/2026-12-24-default-branch-pushes-and-loops.md`).
+/// ([`keyword_commands`]): the paid eval commands and the headwork CLI commands the role leaves to the user. Besides
+/// [`check_user_only`] no other rule reads such a command (`docs/decisions/2026-12-24-default-branch-pushes-and-loops.md`).
 fn check_reserved(scope: &Scope, role: Role, behind: &[SimpleCommand]) -> Vec<Decision> {
     behind
         .iter()
         .filter_map(|command| {
-            user_only(scope, command).or_else(|| match role {
+            check_paid(scope, command).or_else(|| match role {
                 Role::Worker => check_admin(scope, command),
                 Role::Console => console::check_admin(command),
                 Role::Desk => desk::check_admin(scope, command),
@@ -680,7 +693,7 @@ fn check_worker_command(
     if let Some(decision) = check_unreadable(command) {
         return decision;
     }
-    if let Some(decision) = user_only(scope, command) {
+    if let Some(decision) = check_paid(scope, command) {
         return decision;
     }
     if let Some(decision) = check_identity_env(command, home) {
@@ -1230,6 +1243,7 @@ fn check_console_powershell(scope: &Scope, line: &str) -> Decision {
                 .unwrap_or_else(|| console::check_command(scope, command))
         })
         .filter(|decision| *decision != Decision::Allow)
+        .chain(check_user_only(scope, WideReading::powershell(line)))
         .chain(check_reserved(
             scope,
             Role::Console,
@@ -1253,6 +1267,7 @@ fn check_desk_powershell(scope: &Scope, line: &str) -> Decision {
                 .unwrap_or_else(|| desk::check_command(scope, command, folder, steady))
         })
         .filter(|decision| *decision != Decision::Allow)
+        .chain(check_user_only(scope, WideReading::powershell(line)))
         .chain(check_reserved(
             scope,
             Role::Desk,
@@ -1263,56 +1278,14 @@ fn check_desk_powershell(scope: &Scope, line: &str) -> Decision {
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
 }
 
-/// A worker's PowerShell line: any mention of one of [`IDENTITY_VARIABLES`]
-/// ([`powershell_identity`]), a shell fed from stdin naming headwork, and per command the Bash reader finds in it the
-/// user-only commands, a raw release dispatch, the identity variables, the admin commands, the backlog CLI and `headwork hook`, as in
-/// Bash. A sandbox home never opens `HEADWORK_HOME` here: workers run dev builds from Bash.
-fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
-    let parsed = powershell_commands(line);
-    let mut denies: Vec<Decision> = powershell_identity(line)
-        .into_iter()
-        .chain(check_stdin_shell(&parsed, line))
-        .chain(powershell_releases(scope, &parsed))
-        .collect();
-    for command in &parsed {
-        denies.extend(check_unreadable(command));
-        denies.extend(user_only(scope, command));
-        denies.extend(check_identity_env(
-            command,
-            LineHome {
-                sandbox: false,
-                sessions: 0,
-            },
-        ));
-        denies.extend(check_admin(scope, command));
-        denies.extend(backlog_cli::backlog_command(command, &scope.output_items));
-        denies.extend(hook_cli::hook_command(command));
-        denies.extend(claude_plugin::claude_command(scope, command));
-    }
-    denies.extend(check_reserved(
-        scope,
-        Role::Worker,
-        &powershell_keyword_commands(line),
-    ));
-    blocking_first(scope, denies)
-}
-
-/// A PowerShell line that names one of [`IDENTITY_VARIABLES`] anywhere, without case: PowerShell sets and removes a
-/// variable in too many forms to list (`$env:NAME=`, `${env:NAME}`, `Remove-Item Env:\NAME`, `Set-Content env:NAME`,
-/// `SetEnvironmentVariable('NAME', ...)`, `@{NAME=...}`), and workers use Bash, so a mention is refused outright, a read
-/// too. Unlike Bash, a sandbox home does not open `HEADWORK_HOME`.
-fn powershell_identity(line: &str) -> Option<Decision> {
-    let lower = line.to_lowercase();
-    let named = IDENTITY_VARIABLES
-        .iter()
-        .find(|name| lower.contains(&name.to_lowercase()))?;
-    Some(Decision::deny(
-        RuleId::WorkerAdmin,
-        format!(
-            "the PowerShell line names {named}, which tells headwork the session and store it acts for: workers run \
-             headwork from Bash, with the environment their session was started with"
-        ),
-    ))
+/// A worker's PowerShell call: refused whole, so every command of a worker goes through the one reader the rules are
+/// written for.
+fn refuse_worker_powershell() -> Decision {
+    Decision::deny(
+        RuleId::WorkerPowershell,
+        "workers run commands with the Bash tool, never PowerShell, so the guard reads one shell: run it from Bash, and a \
+         Windows-only cmdlet as `powershell -NoProfile -Command '...'` from Bash",
+    )
 }
 
 /// Whether `headwork update` runs with only `--dry-run`, `--json` and `--wait <minutes>`: what a worker of a project

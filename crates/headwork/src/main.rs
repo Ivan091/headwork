@@ -26,9 +26,9 @@ use headwork::ops::console::{ConsoleHere, ConsoleOpened, ConsoleStart};
 use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
 use headwork::ops::hook::{
-    Git, GitProbe, HookEnv, HookEvent, parse_input, release_facts, run_hook, scope_for,
+    HookEnv, HookEvent, parse_input, release_facts, run_hook_within, scope_for,
 };
-use headwork::ops::hook_journal;
+use headwork::ops::hook_journal::{self, Unanswered};
 use headwork::ops::identity::Identity;
 use headwork::ops::install::{Stamp, install};
 use headwork::ops::launch::{StartMode, exited};
@@ -41,7 +41,7 @@ use headwork::ops::release::{ReleaseEnv, ReleaseOptions, release, tell_error};
 use headwork::ops::reload;
 use headwork::ops::restart::RestartOptions;
 use headwork::ops::resume::{self, ResumeOptions, TaskOutcome, resume};
-use headwork::ops::sandbox::{EvalGit, OfflineGit};
+use headwork::ops::sandbox::git_probe;
 use headwork::ops::schedule::Schtasks;
 use headwork::ops::shadow::shadow_report;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump};
@@ -1949,7 +1949,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         && let Err(error) = sandboxed::refuse_over_sandbox(&cli.command)
     {
         if let Command::Hook { event } = cli.command {
-            return Ok(failed_hook(event, &error));
+            return Ok(failed_hook(event, &Unanswered::Error(error)));
         }
         return Err(error);
     }
@@ -4328,7 +4328,8 @@ fn verify_installed(target: &Path) -> Result<()> {
 }
 
 /// Runs one hook. A session without `HEADWORK_SESSION` is unmanaged and allowed at once. A failure inside the hook
-/// never blocks: it goes to stderr with exit code 1, which Claude shows without stopping the call.
+/// goes to stderr with exit code 1, which Claude shows without stopping the call; a tool call the guard did not answer in time is
+/// refused ([`Unanswered::exit`]).
 fn hook_command(event: HookEvent, out: &mut impl Write) -> ExitCode {
     let Ok(session) = std::env::var(headwork_adapters::runtime::ENV_SESSION) else {
         return ExitCode::SUCCESS;
@@ -4356,20 +4357,15 @@ fn hook_command(event: HookEvent, out: &mut impl Write) -> ExitCode {
     }
 }
 
-/// Reports a hook that could not answer: exit 1, which lets the turn go on, but 2, which blocks the call, for a tool call
-/// over an eval home.
-fn failed_hook(event: HookEvent, error: &anyhow::Error) -> ExitCode {
-    let written = writeln!(
-        io::stderr().lock(),
-        "headwork hook {}: {error:#}",
-        event.claude_name()
-    );
-    ExitCode::from(if event == HookEvent::PreToolUse && over_eval_home() {
-        2
-    } else if written.is_ok() {
-        1
-    } else {
+/// Reports a hook that could not answer and ends with the code [`Unanswered::exit`] gives, or 3 when a failure that blocks
+/// nothing could not even be told.
+fn failed_hook(event: HookEvent, error: &Unanswered) -> ExitCode {
+    let written = writeln!(io::stderr().lock(), "{}", error.told(event));
+    let code = error.exit(event, event == HookEvent::PreToolUse && over_eval_home());
+    ExitCode::from(if code == 1 && written.is_err() {
         3
+    } else {
+        code
     })
 }
 
@@ -4413,7 +4409,7 @@ fn answer_hook(
         temp: &temp,
         slots: &slots,
     };
-    run_hook(&mut store, &env, event, session, &input)
+    run_hook_within(&mut store, &env, event, session, &input, call.allowed())
 }
 
 /// What `rule test` decides.
@@ -4424,17 +4420,6 @@ struct RuleProbe<'a> {
     cwd: Option<PathBuf>,
     branch: Option<String>,
     background: bool,
-}
-
-/// The git facts the hooks and `rule test` decide with, by the home's class.
-fn git_probe(home: &Home) -> Box<dyn GitProbe> {
-    if home.is_sandbox() {
-        Box::new(OfflineGit)
-    } else if home.is_eval() {
-        Box::new(EvalGit::of_home(home.root()))
-    } else {
-        Box::new(Git)
-    }
 }
 
 fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<ExitCode> {

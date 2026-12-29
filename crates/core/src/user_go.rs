@@ -10,7 +10,7 @@
 
 use crate::config::EXPLORE_KIND;
 use crate::eval;
-use crate::guard::{SimpleCommand, commands};
+use crate::guard::Reserved;
 use crate::names::ProjectName;
 use crate::release;
 
@@ -23,6 +23,8 @@ pub struct GoFacts<'a> {
     pub main_only: &'a [String],
     /// Every pattern an `Allow` ask may name ([`crate::Config::all_allowable`]).
     pub user_only: &'a [String],
+    /// The forms of them any session may run ([`crate::Config::all_user_only_except`]).
+    pub user_only_except: &'a [String],
     /// The task kind.
     pub kind: &'a str,
     /// The brief's text.
@@ -96,10 +98,16 @@ pub fn quoted_list(words: &[String]) -> String {
 /// brief names a user-only command while its kind is not main-only. A task of kind `explore` may quote them: an explorer
 /// edits nothing and its guard refuses the command itself.
 pub fn check_go(facts: &GoFacts<'_>) -> Result<(), GoRefusal> {
-    let named: Vec<(String, String)> = named_with_lines(facts.brief, facts.user_only)
-        .into_iter()
-        .filter(|(pattern, _)| needs_main_only(pattern))
-        .collect();
+    let named: Vec<(String, String)> = named_with_lines(
+        facts.brief,
+        &Reserved {
+            patterns: facts.user_only,
+            except: facts.user_only_except,
+        },
+    )
+    .into_iter()
+    .filter(|(pattern, _)| needs_main_only(pattern))
+    .collect();
     if let Some(allowed) = facts.lead_allowed
         && let Some((pattern, _)) = named.iter().find(|(pattern, _)| !allowed.contains(pattern))
     {
@@ -134,24 +142,24 @@ fn needs_main_only(pattern: &str) -> bool {
 /// is no command, and neither does a command in backticks that the words right before it forbid or introduce as
 /// context ("after `x`", "the wrapper `x`"). A fenced block always counts.
 #[must_use]
-pub fn named_user_only(brief: &str, user_only: &[String]) -> Vec<String> {
-    named_with_lines(brief, user_only)
+pub fn named_user_only(brief: &str, reserved: &Reserved<'_>) -> Vec<String> {
+    named_with_lines(brief, reserved)
         .into_iter()
         .map(|(pattern, _)| pattern)
         .collect()
 }
 
 /// The user-only patterns a brief names, in configured order, each with the first line that names it.
-fn named_with_lines(brief: &str, user_only: &[String]) -> Vec<(String, String)> {
+fn named_with_lines(brief: &str, reserved: &Reserved<'_>) -> Vec<(String, String)> {
     let mut fenced = false;
-    let mut found: Vec<(SimpleCommand, &str)> = Vec::new();
+    let mut found: Vec<(Vec<&str>, &str)> = Vec::new();
     for line in brief.lines() {
         if line.trim_start().starts_with("```") {
             fenced = !fenced;
             continue;
         }
         if fenced {
-            found.extend(commands(line).into_iter().map(|command| (command, line)));
+            found.push((reserved.named_in(line), line));
             continue;
         }
         let mut pieces = line.split('`');
@@ -159,22 +167,23 @@ fn named_with_lines(brief: &str, user_only: &[String]) -> Vec<(String, String)> 
         let mut negated = false;
         while let Some(span) = pieces.next() {
             let Some(after) = pieces.next() else {
-                found.extend(commands(span).into_iter().map(|command| (command, line)));
+                found.push((reserved.named_in(span), line));
                 break;
             };
             negated = forbidden(before, negated);
             if !negated && !mentioned(before) {
-                found.extend(commands(span).into_iter().map(|command| (command, line)));
+                found.push((reserved.named_in(span), line));
             }
             before = after;
         }
     }
-    user_only
+    reserved
+        .patterns
         .iter()
         .filter_map(|pattern| {
             found
                 .iter()
-                .find(|(command, _)| command.runs(pattern))
+                .find(|(named, _)| named.contains(&pattern.as_str()))
                 .map(|(_, line)| (pattern.clone(), line.trim().to_owned()))
         })
         .collect()
@@ -305,6 +314,7 @@ mod tests {
             project: &project,
             main_only: &main_only,
             user_only: &user_only,
+            user_only_except: &[],
             kind: case.kind,
             brief: case.brief,
             lead_allowed: None,
@@ -326,6 +336,7 @@ mod tests {
             project: &project,
             main_only: &main_only,
             user_only: &user_only,
+            user_only_except: &[],
             kind,
             brief,
             lead_allowed: Some(&lead_allowed),
@@ -340,6 +351,7 @@ mod tests {
             project: &project,
             main_only: &[],
             user_only: &user_only,
+            user_only_except: &[],
             kind: "code",
             brief: "Tell the user to run `headwork eval baseline` and `headwork eval run --tier live -k 3`.",
             lead_allowed: Some(&[]),
@@ -357,6 +369,7 @@ mod tests {
                 project: &project,
                 main_only: &main_only,
                 user_only: &user_only,
+                user_only_except: &[],
                 kind: "code",
                 brief,
                 lead_allowed: None,
@@ -420,7 +433,13 @@ mod tests {
         ];
         for (name, brief) in table {
             assert_eq!(
-                named_user_only(brief, &strings(USER_ONLY)),
+                named_user_only(
+                    brief,
+                    &Reserved {
+                        patterns: &strings(USER_ONLY),
+                        except: &[],
+                    }
+                ),
                 Vec::<String>::new(),
                 "{name}: {brief}"
             );
@@ -547,7 +566,13 @@ mod tests {
     fn a_command_not_forbidden_right_before_it_still_counts() {
         for (name, brief, expected) in STILL_COUNTS {
             assert_eq!(
-                named_user_only(brief, &strings(USER_ONLY)),
+                named_user_only(
+                    brief,
+                    &Reserved {
+                        patterns: &strings(USER_ONLY),
+                        except: &[],
+                    }
+                ),
                 strings(expected),
                 "{name}: {brief}"
             );
@@ -763,6 +788,7 @@ mod tests {
             project: &project,
             main_only: &[],
             user_only: &user_only,
+            user_only_except: &[],
             kind: "task",
             brief: "`scripts/release.sh`",
             lead_allowed: None,

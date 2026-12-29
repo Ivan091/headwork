@@ -10,6 +10,7 @@ use headwork_adapters::spawn::Logged;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -26,8 +27,8 @@ use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::grants::brief_grants;
 use headwork_core::guard::stop::{StopFacts, check_stop, closes_on_stop, stops_unfinished};
 use headwork_core::guard::{
-    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Rewrite,
-    Scope, SimpleCommand, ToolCall, check_tool, commands, names_pattern, repo_from_url,
+    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Reserved,
+    Rewrite, Scope, ToolCall, Verdict, check_tool, quoted_line, repo_from_url,
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
@@ -212,13 +213,37 @@ pub fn run_hook(
     session_id: &str,
     input: &Value,
 ) -> Result<HookReply> {
+    run_hook_within(
+        store,
+        env,
+        event,
+        session_id,
+        input,
+        &AtomicBool::new(false),
+    )
+}
+
+/// Runs one hook as [`run_hook`] under a deadline: `allowed` is set once the answer is known to be yes and only its side
+/// effects are left ([`super::hook_journal::Call::allowed`]).
+///
+/// # Errors
+///
+/// Fails when the store fails; the caller reports it without blocking.
+pub fn run_hook_within(
+    store: &mut Store,
+    env: &HookEnv<'_>,
+    event: HookEvent,
+    session_id: &str,
+    input: &Value,
+    allowed: &AtomicBool,
+) -> Result<HookReply> {
     let Some(mut session) = store.hook_session(session_id)? else {
         return Ok(HookReply::default());
     };
     let claude_id = input.get("session_id").and_then(Value::as_str);
     adopt_conversation(store, &mut session, event, claude_id, input)?;
     if !session.owns(claude_id) {
-        return nested(store, env, &session, event, claude_id, input);
+        return nested(store, env, &session, event, claude_id, input, allowed);
     }
     store.touch_session(&session.id)?;
     store.set_session_waiting(&session.id, false, Actor::Hook)?;
@@ -243,6 +268,7 @@ pub fn run_hook(
         session: &session,
         task: task.as_ref(),
         input,
+        allowed,
     };
     let changes_state = changes_shown_state(event, &call);
     let reply = match event {
@@ -356,6 +382,7 @@ fn nested(
     event: HookEvent,
     claude_id: Option<&str>,
     input: &Value,
+    allowed: &AtomicBool,
 ) -> Result<HookReply> {
     let task = session.task_id.map(|id| store.task(id)).transpose()?;
     let call = Call {
@@ -363,6 +390,7 @@ fn nested(
         session,
         task: task.as_ref(),
         input,
+        allowed,
     };
     match event {
         HookEvent::PreToolUse => pre_tool(store, &call),
@@ -462,6 +490,7 @@ struct Call<'a> {
     session: &'a HookSession,
     task: Option<&'a Task>,
     input: &'a Value,
+    allowed: &'a AtomicBool,
 }
 
 impl Call<'_> {
@@ -1223,12 +1252,13 @@ pub fn scope_for(
         }
     }
     scope.user_only = config.all_user_only();
+    scope.user_only_except = config.all_user_only_except();
     scope.enforced = enforced_rules(config);
     scope.writable = writable;
     Ok(scope)
 }
 
-/// What the rule `release-raw` needs, read only for a line that names `gh` and a workflow.
+/// What the rule `release-raw` needs, read only for a line that names `gh` and a workflow or a release.
 ///
 /// These are the repository headwork is released from and the folders of the other projects: their main checkouts and
 /// recorded worktrees.
@@ -1245,7 +1275,11 @@ pub fn release_facts(
     let Some(repo) = env.config.update_repo() else {
         return Ok(());
     };
-    if !names_program(command, "gh") || !command.contains("workflow") {
+    if !names_program(command, "gh")
+        || !["workflow", "release"]
+            .iter()
+            .any(|word| command.contains(word))
+    {
         return Ok(());
     }
     scope.release_repo = Some(repo.as_str().to_owned());
@@ -1454,6 +1488,10 @@ fn tool_call<'a>(name: &'a str, input: &'a Value) -> ToolCall<'a> {
                 .and_then(Value::as_bool)
                 .unwrap_or_default(),
         }),
+        "Monitor" => text("command").map_or(ToolCall::Other, |command| ToolCall::Bash {
+            command,
+            background: true,
+        }),
         "PowerShell" => {
             text("command").map_or(ToolCall::Other, |command| ToolCall::PowerShell { command })
         }
@@ -1606,6 +1644,7 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         &decision,
     )?;
     if tool == "AskUserQuestion" && reply.exit == 0 {
+        call.allowed.store(true, Ordering::Release);
         open_ask(store, call, tool_input)?;
         free_session_while_asking(store, call)?;
     }
@@ -2411,10 +2450,16 @@ fn close_go(asked: &Value, response: &Value) -> bool {
 }
 
 /// The user-only patterns an answered `Allow` ask grants: for each question headed `Allow` whose chosen answer starts
-/// with `Allow`, the patterns ([`Config::all_allowable`]) that a command in backticks in the question runs.
+/// with `Allow`, the patterns ([`Config::all_allowable`]) that a command in backticks in the question runs. A form
+/// any session may run (`user_only_except`, `--help`, `--dry-run`) grants nothing.
 fn allowed_patterns(config: &Config, asked: &Value, response: &Value) -> Vec<String> {
     let answers = response.get("answers");
     let user_only = config.all_allowable();
+    let except = config.all_user_only_except();
+    let reserved = Reserved {
+        patterns: &user_only,
+        except: &except,
+    };
     let mut allowed: Vec<String> = questions(asked)
         .into_iter()
         .filter(|(_, header, _)| header.trim().eq_ignore_ascii_case(ALLOW_HEADER))
@@ -2425,16 +2470,12 @@ fn allowed_patterns(config: &Config, asked: &Value, response: &Value) -> Vec<Str
                 .is_some_and(|answer| answer.trim_start().to_lowercase().starts_with("allow"))
         })
         .flat_map(|(question, _, _)| {
-            let named: Vec<SimpleCommand> = question
+            question
                 .split('`')
                 .skip(1)
                 .step_by(2)
-                .flat_map(commands)
-                .collect();
-            user_only
-                .iter()
-                .filter(|pattern| named.iter().any(|command| names_pattern(command, pattern)))
-                .cloned()
+                .flat_map(|quoted| reserved.named_in(quoted))
+                .map(str::to_owned)
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -2778,6 +2819,105 @@ fn rewritten(
     })
 }
 
+/// A rule's deny of one call, as the event log keeps it and the model reads it.
+struct Denied<'a> {
+    verdict: &'a Verdict,
+    enforced: bool,
+    event: HookEvent,
+    tool: &'a str,
+    input: Option<&'a str>,
+    cwd: &'a str,
+}
+
+impl Denied<'_> {
+    fn log(
+        &self,
+        store: &Store,
+        task: Option<headwork_store::TaskId>,
+        session: &str,
+    ) -> Result<()> {
+        let event = if self.enforced {
+            EVENT_DENY
+        } else {
+            EVENT_WOULD_DENY
+        };
+        store.append_event(
+            Actor::Hook,
+            task,
+            Some(session),
+            event,
+            &json!({
+                "hook": self.event.claude_name(),
+                "tool": self.tool,
+                "rule": self.verdict.rule,
+                "reason": self.verdict.reason,
+                "input": self.input,
+                "cwd": self.cwd,
+            }),
+        )?;
+        Ok(())
+    }
+
+    fn text(&self) -> String {
+        format!(
+            "headwork rule {}: {}",
+            self.verdict.rule, self.verdict.reason
+        )
+    }
+}
+
+/// A program an MCP tool starts or records for a worker.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ProgramStart<'a> {
+    /// The MCP tool.
+    pub(super) tool: &'a str,
+    /// The program and its arguments.
+    pub(super) argv: &'a [String],
+    /// The folder it runs in.
+    pub(super) cwd: &'a Path,
+}
+
+/// Holds a program an MCP tool would start to the rules of the worker's Bash line, and logs a deny as the hook does. A heavy
+/// command passes as it is: a job may run without a gate.
+///
+/// # Errors
+///
+/// Fails with the rule and its reason when an enforced rule refuses the program, or when the store fails.
+pub(super) fn check_program(
+    store: &Store,
+    env: &HookEnv<'_>,
+    session: &str,
+    task: &Task,
+    start: ProgramStart<'_>,
+) -> Result<()> {
+    let line = quoted_line(start.argv);
+    let cwd = slashed(start.cwd);
+    let mut scope = scope_for(store, env, Role::Worker, Some(task), &cwd, Some(&line))?;
+    release_facts(&mut scope, store, env, &line)?;
+    let decision = check_tool(
+        &scope,
+        &ToolCall::Bash {
+            command: &line,
+            background: false,
+        },
+    );
+    let Some(verdict) = decision.verdict() else {
+        return Ok(());
+    };
+    let input = tail_chars(&line, 300);
+    let denied = Denied {
+        verdict,
+        enforced: env.config.hooks.enforces(verdict.rule),
+        event: HookEvent::PreToolUse,
+        tool: start.tool,
+        input: Some(&input),
+        cwd: &cwd,
+    };
+    denied.log(store, Some(task.id), session)?;
+    anyhow::ensure!(!denied.enforced, "{}", denied.text());
+    Ok(())
+}
+
 /// Logs a deny and turns it into the reply: blocking when enforced, silent in shadow mode.
 fn decide(
     store: &Store,
@@ -2790,7 +2930,6 @@ fn decide(
     let Some(verdict) = decision.verdict() else {
         return Ok(HookReply::default());
     };
-    let enforce = call.env.config.hooks.enforces(verdict.rule);
     let repeat = verdict.rule == RuleId::AskPush
         && store.denied_within(
             &call.session.id,
@@ -2798,30 +2937,21 @@ fn decide(
             input,
             REPEAT_DENY_SECS,
         )?;
+    let denied = Denied {
+        verdict,
+        enforced: call.env.config.hooks.enforces(verdict.rule),
+        event,
+        tool,
+        input,
+        cwd: &call.cwd(),
+    };
     if !repeat {
-        store.append_event(
-            Actor::Hook,
-            call.session.task_id,
-            Some(&call.session.id),
-            if enforce {
-                EVENT_DENY
-            } else {
-                EVENT_WOULD_DENY
-            },
-            &json!({
-                "hook": event.claude_name(),
-                "tool": tool,
-                "rule": verdict.rule,
-                "reason": verdict.reason,
-                "input": input,
-                "cwd": call.cwd(),
-            }),
-        )?;
+        denied.log(store, call.session.task_id, &call.session.id)?;
     }
-    if !enforce {
+    if !denied.enforced {
         return Ok(HookReply::default());
     }
-    let text = format!("headwork rule {}: {}", verdict.rule, verdict.reason);
+    let text = denied.text();
     if event == HookEvent::Stop && continues_on_context(call) {
         return Ok(HookReply {
             refused: true,
@@ -2851,7 +2981,7 @@ fn summary(tool: &str, input: &Value) -> Option<String> {
             .map(|value| tail_chars(value, 300))
     };
     match tool {
-        "Bash" => text("command"),
+        "Bash" | "PowerShell" | "Monitor" => text("command"),
         "Edit" | "Write" | "MultiEdit" => text("file_path"),
         "NotebookEdit" => text("notebook_path"),
         "Skill" => text("skill"),

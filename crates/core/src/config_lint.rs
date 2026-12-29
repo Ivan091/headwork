@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::config::{Config, EXPLORE_KIND, PlannedStart, REVIEW_KIND, SILENT_KIND};
+use crate::guard::reserved::narrows;
 use crate::vocabulary::Model;
 
 /// Programs so common that a `user_only` or `long_jobs` pattern naming only one blocks ordinary work.
@@ -61,6 +62,7 @@ impl Config {
         let mut found = self.lint_models();
         found.extend(self.lint_kinds());
         found.extend(self.lint_user_only());
+        found.extend(self.lint_user_only_except());
         found
     }
 
@@ -197,6 +199,33 @@ impl Config {
             }
         }
         found
+    }
+
+    /// An exception that narrows no reserved command: no `user_only` pattern of any project starts it, or it is as wide as
+    /// one.
+    fn lint_user_only_except(&self) -> Vec<ConfigLint> {
+        let patterns = self.all_user_only();
+        self.projects
+            .iter()
+            .flat_map(|(name, project)| {
+                project
+                    .user_only_except
+                    .iter()
+                    .map(move |entry| (name, entry))
+            })
+            .filter(|(_, entry)| !patterns.iter().any(|pattern| narrows(entry, pattern)))
+            .map(|(name, entry)| {
+                ConfigLint::new(
+                    "user-only-except",
+                    LintStatus::Warn,
+                    format!("project.{name}.user_only_except"),
+                    format!(
+                        "`{entry}` is no narrower form of a `user_only` command: write the reserved command and then the verb \
+                         that is free"
+                    ),
+                )
+            })
+            .collect()
     }
 
     fn lint_user_only(&self) -> Vec<ConfigLint> {

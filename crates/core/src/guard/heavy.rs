@@ -24,11 +24,9 @@ const CARGO_VALUE_OPTIONS: &[&str] = &[
 const HINT: &str = "heavy work outside a gate: run it as `headwork gate run cpu -- <the command>`; a gated check may wait \
                     for a free slot, so run long ones in the background (`job_start` with `gate: \"cpu\"`)";
 
-/// Refuses a heavy command that does not run under `headwork gate run <class> --` or a `heavy.sh` wrapper.
+/// Refuses a heavy command that does not run under `headwork gate run <class> --` or a `heavy.sh` wrapper: behind either,
+/// the program of the command is the wrapper, which is not heavy.
 pub(super) fn check_heavy(command: &SimpleCommand) -> Option<Decision> {
-    if is_gate_command(command) || is_heavy_wrapper(command) {
-        return None;
-    }
     is_heavy(command).then(|| Decision::deny(RuleId::HeavyUngated, HINT))
 }
 
@@ -39,20 +37,6 @@ pub(super) fn gated_line(line: &str) -> String {
         "headwork gate run cpu -- bash -c '{}'",
         line.replace('\'', "'\\''")
     )
-}
-
-/// `headwork gate run <class> -- <command>`, as `headwork` under any path or extension.
-fn is_gate_command(command: &SimpleCommand) -> bool {
-    let args = command.args();
-    command.program_name() == "headwork"
-        && args.first().is_some_and(|word| word == "gate")
-        && args.get(1).is_some_and(|word| word == "run")
-        && args.iter().skip(2).any(|word| word == "--")
-}
-
-/// `scripts/heavy.sh <command>`, the older wrapper, by its file name.
-fn is_heavy_wrapper(command: &SimpleCommand) -> bool {
-    command.program_name() == "heavy.sh"
 }
 
 /// `check.sh` by its file name (`precheck.sh` is not it), or a heavy cargo subcommand.

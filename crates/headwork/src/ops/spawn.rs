@@ -279,6 +279,7 @@ fn spawn_checked(
             project: &new.request.project,
             main_only: &project.main_only,
             user_only: &env.config.all_allowable(),
+            user_only_except: &env.config.all_user_only_except(),
             kind: &new.request.kind,
             brief: &brief,
             lead_allowed: lead_allowed.as_deref(),

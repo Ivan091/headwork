@@ -18,7 +18,7 @@ use headwork::home::Home;
 use headwork::ops::hook::{HookEvent, HookReply};
 use headwork::ops::hook_journal::{
     self, Call, EVENT_HOOK_CAPPED, EVENT_HOOK_FAILED, EVENT_HOOK_SLOW, INGEST_CAP, INGESTING_FILE,
-    JOURNAL_FILE, Limits,
+    JOURNAL_FILE, Limits, Unanswered,
 };
 use serde_json::{Value, json};
 
@@ -122,6 +122,102 @@ fn an_answer_past_the_deadline_journals_a_timeout() {
     let journal = lines(dir.path());
     assert_eq!(journal.len(), 1, "{journal:?}");
     assert_eq!(journal[0]["kind"], "timeout");
+}
+
+#[test]
+fn only_a_tool_call_the_guard_did_not_answer_in_time_is_refused() {
+    let dir = common::tempdir();
+    let late = |event| {
+        hook_journal::guard(&call(dir.path(), event), short(20, 10), |_| {
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(HookReply::default())
+        })
+        .unwrap_err()
+    };
+    for (event, name) in ALL {
+        let error = late(event);
+        let refused = event == HookEvent::PreToolUse;
+        assert!(matches!(error, Unanswered::Timeout(_)), "{name}: {error}");
+        assert_eq!(
+            error.exit(event, false),
+            if refused { 2 } else { 1 },
+            "{name}"
+        );
+        assert_eq!(
+            error
+                .told(event)
+                .contains("the guard did not answer, run it again"),
+            refused,
+            "{name}"
+        );
+    }
+    let failed = Unanswered::Error(anyhow::anyhow!("a config key"));
+    let panicked = Unanswered::Panic("boom".to_owned());
+    for error in [failed, panicked] {
+        assert_eq!(error.exit(HookEvent::PreToolUse, false), 1, "{error}");
+        assert_eq!(
+            error.exit(HookEvent::PreToolUse, true),
+            2,
+            "{error}: an eval home"
+        );
+        assert_eq!(
+            error.exit(HookEvent::Stop, true),
+            1,
+            "{error}: no tool call"
+        );
+        assert!(
+            !error.told(HookEvent::PreToolUse).contains("run it again"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_call_already_allowed_goes_on_when_what_follows_is_late() {
+    let dir = common::tempdir();
+    let reply = hook_journal::guard(
+        &call(dir.path(), HookEvent::PreToolUse),
+        short(100, 50),
+        |call| {
+            call.allowed()
+                .store(true, std::sync::atomic::Ordering::Release);
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(HookReply::default())
+        },
+    )
+    .unwrap();
+    assert_eq!(reply, HookReply::default(), "the call goes on");
+    let journal = lines(dir.path());
+    assert_eq!(journal.len(), 1, "{journal:?}");
+    assert_eq!(journal[0]["kind"], "slow", "it is still recorded");
+}
+
+#[test]
+fn the_program_refuses_a_late_tool_call_and_lets_a_late_stop_go() {
+    let dir = common::tempdir();
+    let started = ["pre-tool-use", "stop"].map(|event| {
+        let child = Command::new(env!("CARGO_BIN_EXE_headwork"))
+            .args(["hook", event])
+            .env(headwork::home::HOME_VAR, dir.path().join(event))
+            .env("HEADWORK_SESSION", "s1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        (event, child)
+    });
+    for ((event, mut child), code) in started.into_iter().zip([2, 1]) {
+        let input_never_ends = child.stdin.take();
+        let output = child.wait_with_output().unwrap();
+        drop(input_never_ends);
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(code), "{event}: {said}");
+        assert!(
+            said.contains(headwork_core::hook_event::TIMED_OUT),
+            "{event}: {said}"
+        );
+    }
 }
 
 #[test]

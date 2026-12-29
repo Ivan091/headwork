@@ -1,5 +1,33 @@
 # Guard rules and their modes
 
+## What the guard is
+
+The guard is a seatbelt: it stops an honest mistake of an agent, a reserved command typed by habit or a push to the wrong
+branch. It is not a wall against a session that wants to get past it, which runs as the same OS user
+(`docs/decisions/2026-12-29-guard-seatbelt.md`).
+
+**What it reads.** The tool calls the `PreToolUse` matcher in `plugin/hooks/hooks.json` names: file edits, Bash, `Monitor`
+(as a Bash line started in the background), the desk's and the console's PowerShell, skills, subagents and questions. The
+MCP tools `job_start` (a parked job started by its id too), `job_register` and `helper_tab` hold their `argv` to the
+worker's Bash rules before anything is stored or started; a heavy build passes there as it is. A line is read as text: the
+simple commands on it, through wrappers, launchers and `bash -c`.
+
+**What it lets through when it fails.** A tool call the guard did not answer within 13 seconds is refused ("the guard did not
+answer, run it again"), in every managed session; a question already allowed goes on. A config, schema or other error, a panic, a missing binary and a hook
+that Claude Code kills before it answers let the call through; over an eval home every failure refuses. "Hook failures" in
+`docs/internals.md` has the details. A session headwork does not run is never checked.
+
+**What it does not see.**
+
+- what a script file does (`bash deploy.sh`), and a script's text written by an earlier call;
+- the commands `xargs`, `eval` or `find -exec` put together;
+- a shell fed from stdin (`echo ... | bash`), but for a line that names headwork, and `$(...)` in a here-document body;
+- a variable set in an earlier call, and for all but the reserved commands a program named by any variable;
+- files a shell line writes (`echo x > file`, `sed -i`): only the edit tools are held to the folders;
+- for every rule but `user-only`, a command behind `headwork gate run <gate> --` (backlog #856) or in `$(...)` inside double quotes.
+
+## Modes
+
 Each hard rule has one mode, a constant in code: `RuleId::mode` (`crates/core/src/vocabulary.rs`). `Enforce` means a
 deny blocks the call; `Log` means the hook logs a `would-deny` event and lets the call go ahead (`headwork shadow-report`
 lists them by rule). Promoting a rule is a reviewed change to that table, backed by its `shadow-report` evidence, not a
@@ -72,7 +100,7 @@ no longer refuses a worker's Bash line: the hook rewrites the whole line into `h
 (single quotes escaped as `'\''`) and answers with `updatedInput` and no permission decision, so Claude Code still checks the
 new command against the user's permission rules and the auto-mode classifier; a `heavy-rewritten` event keeps the old and
 new command. A line already gated or run through `heavy.sh` is left alone, `check.sh --help` and `-h` are not heavy, and
-where another rule denies the same line that deny wins. PowerShell lines keep the deny
+where another rule denies the same line that deny wins
 (`docs/decisions/2026-12-11-heavy-rewrite.md`).
 
 `worker-admin` and `worker-hook-cli` joined them with backlog #458 (M2, the role-forgery hole; the user's decision of
@@ -80,8 +108,7 @@ where another rule denies the same line that deny wins. PowerShell lines keep th
 (`cmd /c`, `powershell -Command`, `Start-Process`, `iex`, `bash -lc`) or a wrapper (`nice`, `timeout`, `stdbuf`, ...);
 a line that changes `HEADWORK_HOME` for headwork (open only to a sandbox home; a text mention of it in a here-document body, or on a line whose only headwork commands are `headwork wait` or `headwork migrate check`, is not counted as a change, while a write in front of or exported before any of them still is, `docs/decisions/2026-12-11-worker-admin-heredocs.md`);
 `headwork wait --merge` on a line that names `HEADWORK_HOME` at all, sandbox home or not;
-any line that writes `HEADWORK_SESSION` or `HEADWORK_ROLE`, whatever its program (reads stay open in Bash); in
-PowerShell any line that names one of the three; a shell fed from stdin on a line naming headwork; a launcher nested too
+any line that writes `HEADWORK_SESSION` or `HEADWORK_ROLE`, whatever its program (reads stay open); a shell fed from stdin on a line naming headwork; a launcher nested too
 deep to read; and `powershell -EncodedCommand`. Over a sandbox home (`headwork dev init`) the rule opens two more
 things, both only for a headwork command that assigns a literal sandbox `HEADWORK_HOME` in its own words: `headwork mcp`
 runs (the binary serves it over the sandbox store with `--serve` and refuses the relay), and `HEADWORK_SESSION` may be
@@ -89,6 +116,29 @@ set, each write counted against the line's text so a second one, an `env -u`, an
 or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
 (`docs/decisions/2026-12-06-sandbox-mcp.md`). `worker-hook-cli` refuses `headwork hook` run from a shell
 (`docs/decisions/2026-12-04-role-from-the-store.md`).
+
+`worker-powershell` is enforced from the start (2026-12-29): a worker, a reviewer or an explorer runs no command with the
+PowerShell tool, so one reader sees all of them. The way out is Bash, and `powershell -NoProfile -Command '...'` from Bash
+for a Windows-only cmdlet, which the guard reads. The desk's and the console's PowerShell keep their rules.
+
+### Reserved commands
+
+`user-only` refuses the commands of every project's `user_only`, for a session of any project, and gives them a reading of
+their own (`crates/core/src/guard/reserved.rs`) that no other rule shares:
+
+- options may stand between the words of a pattern, each perhaps with a value: `pubtool --db x publish upload y` runs
+  `pubtool publish`. A `--` in a pattern stands for itself: `cargo run -- publish`;
+- a script pattern (`scripts/send.sh`) also matches under the folder the line moved to: `cd scripts && ./send.sh`;
+- `$(...)` and backticks inside double quotes, a program in a variable the same line sets (`P=pubtool; $P publish`), and the
+  command behind `headwork gate run <gate> --` are read;
+- only what stands where a command can start counts: `rg "pubtool publish"`, `echo pubtool publish` and a commit message
+  run nothing.
+
+`--help`, `-h` and `--dry-run` after the pattern, before any `--`, let any reserved command through. `user_only_except` of a
+project lists more free forms as full patterns (`pubtool publish list`), again for sessions of every project; the lint
+`user-only-except` finds an entry that narrows no `user_only` pattern. An exception clears its own command, never the rest
+of the line, and only the patterns it narrows: a longer reserved pattern (`pubtool publish sync --release`) still holds. The paid eval commands have no exceptions and keep the shared reading. A brief that names a reserved command
+and an `Allow` answer are read by the same matcher, so an ask that names only a free form grants nothing.
 
 ### Commands behind reserved words
 
@@ -116,7 +166,7 @@ word as an argument (`echo do x`) is an argument (`docs/decisions/2026-12-24-def
 | `merge-auto-comment` | `gh pr merge` or `headwork wait --merge` of a task on `merge: auto` while a comment of the user's on its pull requests has no `pr_reply`; a `Merge` answer releases it (epic #501, `docs/internals.md`, "PR comments") |
 | `session-link-attribution` | `Enforce` from the start: a `git commit`, `gh pr create` or `gh pr edit` on a line (here-document bodies included) that carries `claude.ai/code/session_` or a `Claude-Session:` trailer; the harness reminder asks for it, the user's rules forbid attribution, and auto mode refuses the push as a sensitive leak. `-F` and `--body-file` contents are not read (backlog #915) |
 | `pr-comment-raw` | `Enforce` since 2026-12-17: a worker's `gh pr comment`, `gh pr review`, or `gh api` call that posts a comment or resolves a review thread; `pr_reply` is the way (epic #501) |
-| `release-raw` | `Enforce` from the start, for workers, the desk and the console, Bash and PowerShell: `gh workflow run` of `release.yml` or `release`, or the same dispatch through `gh api`, in the repository of `[update] project`; the `release` tool is the way. The repository is the one the line names (`-R`, `--repo`, `GH_REPO`), else the folder's: only a folder of another configured project clears it. `gh run watch`, `view` and `rerun` stay open (`docs/decisions/2026-12-22-release-on-the-users-word.md`) |
+| `release-raw` | `Enforce` from the start, for workers, the desk and the console: `gh workflow run` of `release.yml` or `release`, or the same dispatch through `gh api`, and since 2026-12-29 `gh release create` (or its alias `new`), `upload`, `edit`, `delete` and `delete-asset`, in the repository of `[update] project`; the `release` tool is the way. The repository is the one the line names (`-R`, `--repo`, `GH_REPO`), else the folder's: only a folder of another configured project clears it. `gh run watch`, `view` and `rerun` and `gh release list`, `view` and `download` stay open (`docs/decisions/2026-12-22-release-on-the-users-word.md`) |
 | `ask-push` | `Enforce` since 2026-12-18, the desk included; the refusal says how to load the deferred `PushNotification` (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`) |
 | `subagent-opus` | `Enforce` since 2026-12-19: an `Agent` or `Task` call on Opus without an `Opus because:` line in its prompt (`docs/decisions/2026-12-19-enforce-subagent-opus.md`) |
 | `review-unfinished` | `Enforce` since 2026-12-18, once the notice parser recognised subagent hand-backs (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`) |

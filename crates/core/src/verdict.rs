@@ -96,6 +96,7 @@ impl RuleId {
             | Self::StopReportedDone
             | Self::StopMergedNotDone
             | Self::WorkerAdmin
+            | Self::WorkerPowershell
             | Self::HeavyUngated
             | Self::WorkerHookCli
             | Self::ClaudePluginDir

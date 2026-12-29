@@ -372,6 +372,27 @@ mod tests {
     }
 
     #[test]
+    fn the_guard_is_asked_about_every_tool_it_reads() {
+        let hooks: serde_json::Value = serde_json::from_str(HOOKS).unwrap();
+        let named: Vec<&str> = hooks["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|entry| entry["matcher"].as_str().unwrap().split('|'))
+            .collect();
+        for tool in [
+            "Bash",
+            "PowerShell",
+            "Monitor",
+            "Edit",
+            "Write",
+            "AskUserQuestion",
+        ] {
+            assert!(named.contains(&tool), "{tool} in {named:?}");
+        }
+    }
+
+    #[test]
     fn merge_settings_joins_arrays_and_lets_the_pins_win_scalars() {
         let layer = r#"{"permissions":{"allow":["a","b"]}}"#;
         let pins = r#"{"model":"m","permissions":{"defaultMode":"auto","allow":["b","c"]}}"#;
