@@ -796,10 +796,10 @@ the event stays in the log, so a later, a text edit, a cancel and a reopen all k
 
 ### Stages (idea flow F6)
 
-The board's columns map onto the rows above: Analyze (the items under their analyzer and the head of the analysis runner's queue), To Do (the items with a go, and the planned children of a started epic or one with a go), In progress (
+The board's columns map onto the rows above: Analyze (the items under their analyzer and the analysis runner's queue), To Do (the items with a go, and the planned children of a started epic or one with a go), In progress (
 queued, working, pull request open, merged and closing), Needs you (blocked `decision` and the other blocks that wait on the user and can be acted on from the page),
 On hold (blocks that wait on something else, parked and task-less items) and Paused (paused and `dep_paused`); an open item with no go is an idea, listed in the
-Backlog tab and no card; Done leaves the board. Ideas are started by the user's word (the console or `headwork backlog`) or, once analyzed, by default (`docs/decisions/2026-12-13-analysis-go-by-default.md`); since 2026-12-08 the analysis runner (section 17a) analyzes each new agent idea by itself, one at a time. The analyzer itself pushes
+Backlog tab and no card; Done leaves the board. Ideas are started by the user's word (the console or `headwork backlog`) or, once analyzed, by default (`docs/decisions/2026-12-13-analysis-go-by-default.md`); since 2026-12-08 the analysis runner (section 17a) analyzes each new agent idea by itself, every waiting one at once. The analyzer itself pushes
 the user when it asks a scoping question (below), so nothing else pushes when `analysis_finish` lands.
 
 ### Why a move is made: `MoveVia`
@@ -1229,7 +1229,7 @@ the same case: its `DeskPlan` move is a logged analysis, so the runner skips the
 There is no cap of its own: every idea gets its analyzer in the pass that finds it, and the board's In progress and Needs
 you limits do not hold it back (`docs/decisions/2026-12-29-analyses-without-a-limit.md`). What bounds a pass:
 
-- the constant `many_sessions` (20) minus the live sessions;
+- the constant `many_sessions` (20) minus the live sessions and the queued tasks, read before each start;
 - the machine in `normal` mode with dispatch running: `headwork dispatch pause` stops analyses together with builds;
 - worker caps, gates and start holds, as for any spawn.
 

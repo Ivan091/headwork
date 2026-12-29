@@ -6,7 +6,8 @@ sitting, then leave while the builds run.
 ## What changed
 
 - The cap `[dispatch] max_analyzers` (default 1) is gone; the key is retired and only warns. Every idea gets its analyzer in
-  the pass that finds it, inside `many_sessions` (20) minus the live sessions.
+  the pass that finds it, inside `many_sessions` (20) minus the live sessions and the
+  queued tasks.
 - A full In progress or Needs you column no longer holds an analysis back. Both still gate builds.
 - There is no separate off switch: `headwork dispatch pause` stops analyses together with builds.
 - The board's Analyze column shows every waiting idea.

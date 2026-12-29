@@ -1,5 +1,7 @@
 # 2026-12-16: items the user plans at the desk or a console start at once, as a planned add with a go
 
+Superseded in part on 2026-12-29: there is no analyzer cap any more (`2026-12-29-analyses-without-a-limit.md`).
+
 Backlog #797 (exploration, no code). The user wants an item they plan by talking to the desk or a console to start right
 away by default, with no analysis runner and no grill in between. Today a console `backlog_add` makes an idea: the
 analysis runner (`[dispatch] max_analyzers`) analyzes it and its finished analysis starts it (section 17a,

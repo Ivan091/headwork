@@ -221,12 +221,9 @@ fn every_idea_gets_its_analyzer_in_one_pass_in_backlog_order() {
     let started: Vec<serde_json::Value> = w
         .events("analysis-started")
         .iter()
-        .rev()
         .map(|data| data["item"].clone())
         .collect();
-    let mut in_order = started.clone();
-    in_order.sort_by_key(serde_json::Value::as_i64);
-    assert_eq!(in_order, ids, "one analyzer each: {started:?}");
+    assert_eq!(started, ids, "one analyzer each, in backlog order");
 }
 
 #[test]
@@ -269,7 +266,51 @@ fn many_sessions_bounds_a_pass() {
     assert_eq!(w.status(ids[0]), BacklogStatus::InProgress);
     assert_eq!(w.status(ids[1]), BacklogStatus::InProgress);
     assert_eq!(w.status(ids[2]), BacklogStatus::Backlog);
+    w.pump();
+    assert_eq!(
+        w.status(ids[2]),
+        BacklogStatus::Backlog,
+        "the live analyzers take the room"
+    );
     assert_eq!(w.events("analysis-started").len(), 2);
+}
+
+#[test]
+fn queued_analyzers_take_the_room_too() {
+    let mut w = world("[watch]\nmany_sessions = 2\n");
+    w.host.set_unrunnable(true);
+    let ids: Vec<i64> = (1..=5).map(|n| w.idea(&format!("Held idea {n}"))).collect();
+    w.pump();
+    w.pump();
+    assert_eq!(w.store.queued().unwrap().len(), 2);
+    assert_eq!(w.status(ids[2]), BacklogStatus::Backlog);
+    assert_eq!(w.events("analysis-started").len(), 2);
+}
+
+#[test]
+fn a_many_sessions_of_zero_sets_no_bound() {
+    let mut w = world("[watch]\nmany_sessions = 0\n");
+    let ids: Vec<i64> = (1..=3).map(|n| w.idea(&format!("Free idea {n}"))).collect();
+    w.pump();
+    for id in ids {
+        assert_eq!(w.status(id), BacklogStatus::InProgress);
+    }
+}
+
+#[test]
+fn the_queue_holds_every_idea_of_a_project_headwork_runs() {
+    let mut w = world("");
+    let ids: std::collections::BTreeSet<i64> = (1..=3)
+        .map(|n| w.idea(&format!("Shown idea {n}")))
+        .collect();
+    w.add(
+        &draft("elsewhere", "Unknown project"),
+        &ItemShape::default(),
+    );
+    assert_eq!(
+        headwork::ops::analysis_runner::queue(&w.store, &w.config).unwrap(),
+        ids
+    );
 }
 
 #[test]

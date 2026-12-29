@@ -1,9 +1,10 @@
 //! The analysis runner (`docs/backlog.md`, section 17a; `docs/decisions/2026-12-08-analysis-runner.md`).
 //!
 //! At any hour it starts an analyzer, as `backlog analyze` does, for the ideas nobody has worked on yet, in the backlog's
-//! order, every one of them at once while `[watch] many_sessions` leaves room; the board's column limits do not hold it back.
-//! The analyzer's grill asks the user Go, Park or Drop, so nothing past the analysis starts without the user's word. It
-//! always acts as headwork, whoever ran the pump, and only while the machine is in `normal` mode, so a dispatch pause stops it.
+//! order, every one of them at once while `[watch] many_sessions` leaves room beside the live sessions and the queued tasks;
+//! the board's column limits do not hold it back. The analyzer's grill asks the user Go, Park or Drop, so nothing past the
+//! analysis starts without the user's word. It always acts as headwork, whoever ran the pump, and only while the machine is
+//! in `normal` mode, so a dispatch pause stops it.
 //!
 //! An idea is an item that is top-level, an agent's, in `backlog` (so not paused, blocked or waiting on a dependency),
 //! past its `not_before`, every dependency done, in a project headwork runs, and never worked on: no task was ever linked
@@ -109,21 +110,12 @@ fn pass(
     if !env.config.dispatch.analysis_runner || !super::dispatch::may_dispatch(store)? {
         return Ok(false);
     }
-    let limit = env.config.watch.many_sessions;
-    let live = store.live_session_pids()?.len();
-    let room = usize::try_from(limit)
-        .unwrap_or(usize::MAX)
-        .saturating_sub(live);
-    let mut started = 0_usize;
     for item in store.analysis_candidates()? {
-        if limit != 0 && started >= room {
+        if !has_room(store, env)? {
             return Ok(false);
         }
         match candidate(store, env, &item, failed) {
-            Ok(Some(queue)) => {
-                started += 1;
-                out.extend(queue);
-            }
+            Ok(Some(queue)) => out.extend(queue),
             Ok(None) => {}
             Err(error) => log_error(
                 store,
@@ -134,6 +126,14 @@ fn pass(
         }
     }
     Ok(!store.analysis_retry_waiting()?)
+}
+
+/// Whether `[watch] many_sessions` leaves room for one more analyzer; 0 sets no limit. A queued task counts beside the live
+/// sessions, since it opens one as soon as it can, and both are read before each start, so another pump's starts count too.
+fn has_room(store: &Store, env: &Env<'_>) -> Result<bool> {
+    let limit = usize::try_from(env.config.watch.many_sessions).unwrap_or(usize::MAX);
+    let taken = store.live_session_pids()?.len() + store.queued()?.len();
+    Ok(limit == 0 || taken < limit)
 }
 
 /// Claims idea `item` and starts its analyzer; returns the queue lines, or `None` when the item is not one to
