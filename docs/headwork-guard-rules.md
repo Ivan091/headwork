@@ -13,7 +13,7 @@ worker's Bash rules before anything is stored or started; a heavy build passes t
 simple commands on it, through wrappers, launchers and `bash -c`.
 
 **What it lets through when it fails.** A tool call the guard did not answer within 13 seconds is refused ("the guard did not
-answer, run it again"), in every managed session. A config, schema or other error, a panic, a missing binary and a hook
+answer, run it again"), in every managed session; a question already allowed goes on. A config, schema or other error, a panic, a missing binary and a hook
 that Claude Code kills before it answers let the call through; over an eval home every failure refuses. "Hook failures" in
 `docs/internals.md` has the details. A session headwork does not run is never checked.
 
@@ -137,7 +137,7 @@ their own (`crates/core/src/guard/reserved.rs`) that no other rule shares:
 `--help`, `-h` and `--dry-run` after the pattern, before any `--`, let any reserved command through. `user_only_except` of a
 project lists more free forms as full patterns (`pubtool publish list`), again for sessions of every project; the lint
 `user-only-except` finds an entry that narrows no `user_only` pattern. An exception clears its own command, never the rest
-of the line. The paid eval commands have no exceptions and keep the shared reading. A brief that names a reserved command
+of the line, and only the patterns it narrows: a longer reserved pattern (`pubtool publish sync --release`) still holds. The paid eval commands have no exceptions and keep the shared reading. A brief that names a reserved command
 and an `Allow` answer are read by the same matcher, so an ask that names only a free form grants nothing.
 
 ### Commands behind reserved words
@@ -166,7 +166,7 @@ word as an argument (`echo do x`) is an argument (`docs/decisions/2026-12-24-def
 | `merge-auto-comment` | `gh pr merge` or `headwork wait --merge` of a task on `merge: auto` while a comment of the user's on its pull requests has no `pr_reply`; a `Merge` answer releases it (epic #501, `docs/internals.md`, "PR comments") |
 | `session-link-attribution` | `Enforce` from the start: a `git commit`, `gh pr create` or `gh pr edit` on a line (here-document bodies included) that carries `claude.ai/code/session_` or a `Claude-Session:` trailer; the harness reminder asks for it, the user's rules forbid attribution, and auto mode refuses the push as a sensitive leak. `-F` and `--body-file` contents are not read (backlog #915) |
 | `pr-comment-raw` | `Enforce` since 2026-12-17: a worker's `gh pr comment`, `gh pr review`, or `gh api` call that posts a comment or resolves a review thread; `pr_reply` is the way (epic #501) |
-| `release-raw` | `Enforce` from the start, for workers, the desk and the console: `gh workflow run` of `release.yml` or `release`, or the same dispatch through `gh api`, and since 2026-12-29 `gh release create`, `upload`, `edit`, `delete` and `delete-asset`, in the repository of `[update] project`; the `release` tool is the way. The repository is the one the line names (`-R`, `--repo`, `GH_REPO`), else the folder's: only a folder of another configured project clears it. `gh run watch`, `view` and `rerun` and `gh release list`, `view` and `download` stay open (`docs/decisions/2026-12-22-release-on-the-users-word.md`) |
+| `release-raw` | `Enforce` from the start, for workers, the desk and the console: `gh workflow run` of `release.yml` or `release`, or the same dispatch through `gh api`, and since 2026-12-29 `gh release create` (or its alias `new`), `upload`, `edit`, `delete` and `delete-asset`, in the repository of `[update] project`; the `release` tool is the way. The repository is the one the line names (`-R`, `--repo`, `GH_REPO`), else the folder's: only a folder of another configured project clears it. `gh run watch`, `view` and `rerun` and `gh release list`, `view` and `download` stay open (`docs/decisions/2026-12-22-release-on-the-users-word.md`) |
 | `ask-push` | `Enforce` since 2026-12-18, the desk included; the refusal says how to load the deferred `PushNotification` (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`) |
 | `subagent-opus` | `Enforce` since 2026-12-19: an `Agent` or `Task` call on Opus without an `Opus because:` line in its prompt (`docs/decisions/2026-12-19-enforce-subagent-opus.md`) |
 | `review-unfinished` | `Enforce` since 2026-12-18, once the notice parser recognised subagent hand-backs (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`) |

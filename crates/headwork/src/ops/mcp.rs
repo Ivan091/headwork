@@ -1725,8 +1725,8 @@ impl<'a> Server<'a> {
                 mixed.join("`, `")
             );
             let job = self.own_job(task, args)?;
-            let cwd = std::path::Path::new(&job.cwd);
-            self.check_program("job_start", session, task, &job.argv, cwd)?;
+            let cwd = self.job_dir(task, Some(&job.cwd))?;
+            self.check_program("job_start", session, task, &job.argv, &cwd)?;
             return to_text(&jobs::start_parked(self.store, &self.env, job.id)?);
         }
         ensure!(
@@ -1752,11 +1752,18 @@ impl<'a> Server<'a> {
         task: &Task,
         registration: &Registration,
     ) -> Result<()> {
-        let dir = match &registration.cwd {
-            Some(cwd) => std::path::PathBuf::from(cwd),
-            None => self.env.task_dir(task)?,
-        };
+        let dir = self.job_dir(task, registration.cwd.as_deref())?;
         self.check_program(tool, session, task, &registration.argv, &dir)
+    }
+
+    /// The folder a job runs in: the one it names, a relative one from the task's folder, else the task's folder.
+    fn job_dir(&self, task: &Task, cwd: Option<&str>) -> Result<std::path::PathBuf> {
+        let named = cwd.map(std::path::PathBuf::from);
+        match named {
+            Some(dir) if dir.is_absolute() => Ok(dir),
+            Some(dir) => Ok(self.env.task_dir(task)?.join(dir)),
+            None => self.env.task_dir(task),
+        }
     }
 
     /// Holds a program one of the worker's tools starts to the guard ([`super::hook::check_program`]).

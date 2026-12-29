@@ -10,8 +10,9 @@ use super::{Decision, RuleId, Scope};
 use crate::config::Repo;
 use crate::release::{WORKFLOW, WORKFLOW_NAME};
 
-/// The verbs of `gh release` that make, change or delete a release or its files; `list`, `view` and `download` read.
-const RELEASE_WRITES: &[&str] = &["create", "upload", "edit", "delete", "delete-asset"];
+/// The verbs of `gh release` that make, change or delete a release or its files, `new` being gh's alias of `create`;
+/// `list`, `view` and `download` read.
+const RELEASE_WRITES: &[&str] = &["create", "new", "upload", "edit", "delete", "delete-asset"];
 
 /// The options of `gh workflow run` and `gh release` whose value is the next word, or the rest of the same word.
 const VALUED: &[(char, &str)] = &[

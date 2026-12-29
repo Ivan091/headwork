@@ -9,6 +9,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -139,6 +140,7 @@ pub struct Call {
     session: String,
     started: Instant,
     tool: Mutex<Option<String>>,
+    allowed: AtomicBool,
 }
 
 impl Call {
@@ -151,7 +153,15 @@ impl Call {
             session: session.to_owned(),
             started: Instant::now(),
             tool: Mutex::new(None),
+            allowed: AtomicBool::new(false),
         }
+    }
+
+    /// Set once the guard has allowed the call and only what follows from it is left, such as showing a stored question: from
+    /// then on a deadline no longer refuses.
+    #[must_use]
+    pub const fn allowed(&self) -> &AtomicBool {
+        &self.allowed
     }
 
     /// Notes the tool the hook input names.
@@ -285,7 +295,7 @@ enum Done {
 /// Runs `answer` on a worker thread and waits at most `limits.deadline` for it.
 ///
 /// A failure, a timeout, a panic and a slow success are journaled; the caller still gets the failure, and
-/// [`Unanswered::exit`] says whether the call goes on.
+/// [`Unanswered::exit`] says whether the call goes on. A call already allowed ([`Call::allowed`]) goes on at the deadline.
 ///
 /// # Errors
 ///
@@ -329,6 +339,13 @@ where
         }
         Err(RecvTimeoutError::Timeout) => {
             let ms = limits.deadline.as_millis();
+            if call.allowed.load(Ordering::Acquire) {
+                call.journal(
+                    FailureKind::Slow,
+                    &format!("allowed; what follows did not end within {ms} ms"),
+                );
+                return Ok(HookReply::default());
+            }
             call.journal(FailureKind::Timeout, &format!("no answer within {ms} ms"));
             Err(Unanswered::Timeout(ms))
         }

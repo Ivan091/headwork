@@ -73,7 +73,7 @@ old build is told too.
 - A worker: only on a task of the `[update]` project that is no part, review or exploration, after an `Allow` ask of its
   own that names `headwork release`. One answer covers one release; a release refused before its dispatch does not use it up.
 
-Raw `gh workflow run release.yml` in a managed session is refused by the guard rule `release-raw`
+Raw `gh workflow run release.yml` and the writing `gh release` verbs on headwork's repository, in a managed session, are refused by the guard rule `release-raw`
 (`docs/headwork-guard-rules.md`). The user's own `! headwork release` and `gh` are not touched.
 
 Goal: every merge to master becomes a release on GitHub, and each machine (Windows here, the Mac through Zellij) installs

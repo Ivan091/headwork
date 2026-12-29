@@ -1530,7 +1530,8 @@ fn substitution_text(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
     None
 }
 
-/// Reads to the `"` that ends a double-quoted text, with every `$(...)` in it read whole; `None` when it never ends.
+/// Reads to the `"` that ends a double-quoted text, with every `$(...)` and backtick pair in it read whole; `None` when
+/// it never ends.
 fn double_quoted_text(chars: &mut Peekable<Chars<'_>>, text: &mut String) -> Option<()> {
     while let Some(c) = chars.next() {
         text.push(c);
@@ -1541,6 +1542,9 @@ fn double_quoted_text(chars: &mut Peekable<Chars<'_>>, text: &mut String) -> Opt
                 text.push('(');
                 text.push_str(&substitution_text(chars)?);
                 text.push(')');
+            }
+            '`' => {
+                read_quoted(chars, '`', text).then_some(())?;
             }
             _ => {}
         }

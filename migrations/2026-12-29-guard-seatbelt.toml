@@ -8,7 +8,7 @@ so the key may enter ~/.headwork/config.toml only after this build is installed:
 before it is added. Without the key nothing breaks, the read-only verbs of reserved commands stay refused. The PreToolUse matcher in \
 plugin/hooks/hooks.json now names Monitor; plugin files load at session start, so an open session gets it after a park and \
 resume."""
-check = "headwork config reference | grep -q user_only_except"
+check = 'grep -q "^user_only_except" "${HEADWORK_HOME:-$HOME/.headwork}/config.toml"'
 
 [[step]]
 kind = "confirm"

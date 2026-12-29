@@ -767,7 +767,8 @@ A `PreToolUse` hook that runs out of time refuses the call: it exits 2 with "the
 tool of the matcher and every managed session, the desk and the console included. Every other failure lets the turn go on
 with exit 1: an error (a config the build cannot read, a newer schema) or a panic of any hook, and a timeout of any other
 event. Over an eval home every failed `PreToolUse` exits 2. A retried `AskUserQuestion` leaves one open ask: a new ask of a
-session supersedes the one the timed-out call may have stored. The hook side records each failure itself.
+session supersedes the one the timed-out call may have stored. A question the guard has already allowed goes on when only
+showing or storing it is late; the journal keeps it as `slow`. The hook side records each failure itself.
 It appends one JSON line to `$HEADWORK_HOME/hook-failures.jsonl` (the default home when the variable is unset), with no
 SQLite: `at`, `kind` (`error`, `timeout`, `panic` or `slow`), `event`, `session`, `tool` (tool hooks, when the input parsed),
 `error` (cut to 500 characters), `elapsed_ms`, `version` and `commit`. A failed journal write changes nothing else: the stderr

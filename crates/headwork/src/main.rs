@@ -25,7 +25,9 @@ use headwork::ops::close::{
 use headwork::ops::console::{ConsoleHere, ConsoleOpened, ConsoleStart};
 use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
-use headwork::ops::hook::{HookEnv, HookEvent, parse_input, release_facts, run_hook, scope_for};
+use headwork::ops::hook::{
+    HookEnv, HookEvent, parse_input, release_facts, run_hook_within, scope_for,
+};
 use headwork::ops::hook_journal::{self, Unanswered};
 use headwork::ops::identity::Identity;
 use headwork::ops::install::{Stamp, install};
@@ -4407,7 +4409,7 @@ fn answer_hook(
         temp: &temp,
         slots: &slots,
     };
-    run_hook(&mut store, &env, event, session, &input)
+    run_hook_within(&mut store, &env, event, session, &input, call.allowed())
 }
 
 /// What `rule test` decides.

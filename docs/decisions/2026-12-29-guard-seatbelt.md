@@ -26,3 +26,11 @@ Taken while building:
 - **A lint also finds an exception as wide as its pattern**, which would free the whole command.
 - **`helper_tab` checks the program it starts**, with the `--plugin-dir` it adds itself; `claude --resume` in a helper tab now
   needs the flag, as in Bash.
+- **An exception frees only the patterns it narrows**, so a longer `user_only` pattern (`pubtool publish sync --release`) can
+  still reserve a form of a free verb (`pubtool publish sync`).
+- **A question already allowed goes on at the deadline.** The hook stores an ask and shows the blocked state after its answer
+  is known. When only that is late, refusing would leave an open ask whose question the user never saw, so the call passes
+  and the journal records it as `slow`. A guard with no answer yet still refuses.
+- **The migration note checks the config, not the build**: the build that carries the note always knows the key, so a check
+  of the build would settle the note before anyone read it.
+- **The old `docs/guard-rules.md` is deleted**; it was a stale copy of a part of `docs/headwork-guard-rules.md`.

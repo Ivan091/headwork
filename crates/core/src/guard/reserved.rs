@@ -108,6 +108,7 @@ impl<'a> Reserved<'a> {
                 || self
                     .except
                     .iter()
+                    .filter(|except| narrows(except, found))
                     .any(|except| words_after(&words, &resolved, except).is_some())
         };
         self.patterns
@@ -121,6 +122,7 @@ impl<'a> Reserved<'a> {
 }
 
 /// Whether `entry`, a pattern of `user_only_except`, is a form of the reserved `pattern`: it starts with it and says more.
+/// It frees no other pattern, so a longer one can still reserve a form of a free verb.
 #[must_use]
 pub fn narrows(entry: &str, pattern: &str) -> bool {
     let words: Vec<String> = entry.split_whitespace().map(normalize_word).collect();
@@ -304,7 +306,10 @@ impl Line {
 }
 
 fn is_move(command: &SimpleCommand) -> bool {
-    matches!(command.program_name().as_str(), "cd" | "pushd")
+    matches!(
+        command.program_name().as_str(),
+        "cd" | "chdir" | "pushd" | "set-location" | "sl" | "push-location"
+    )
 }
 
 /// The folder a run of commands leads to; `None` when the guard cannot tell, such as after `cd -` or `popd`.
@@ -315,7 +320,7 @@ fn moved<'c>(
     commands.try_fold(start.cwd.to_owned(), |cwd, command| {
         if is_move(command) {
             changed_dir(start.places, &cwd, command)
-        } else if command.program_name() == "popd" {
+        } else if matches!(command.program_name().as_str(), "popd" | "pop-location") {
             None
         } else {
             Some(cwd)
@@ -455,6 +460,28 @@ mod tests {
             "the pattern itself"
         );
         assert!(!narrows("other list", "tool publish"), "another program");
+    }
+
+    #[test]
+    fn an_exception_frees_only_the_pattern_it_narrows() {
+        let patterns = strings(&["pubtool publish", "pubtool publish sync --release"]);
+        let except = strings(&["pubtool publish sync"]);
+        let reserved = Reserved {
+            patterns: &patterns,
+            except: &except,
+        };
+        let table: &[(&str, &[&str])] = &[
+            ("pubtool publish sync", &[]),
+            ("pubtool publish sync --fast", &[]),
+            (
+                "pubtool publish sync --fast --release",
+                &["pubtool publish sync --release"],
+            ),
+            ("pubtool publish upload y", &["pubtool publish"]),
+        ];
+        for (line, expected) in table {
+            assert_eq!(reserved.named_in(line), *expected, "{line}");
+        }
     }
 
     #[test]

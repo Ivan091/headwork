@@ -10,6 +10,7 @@ use headwork_adapters::spawn::Logged;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -212,13 +213,37 @@ pub fn run_hook(
     session_id: &str,
     input: &Value,
 ) -> Result<HookReply> {
+    run_hook_within(
+        store,
+        env,
+        event,
+        session_id,
+        input,
+        &AtomicBool::new(false),
+    )
+}
+
+/// Runs one hook as [`run_hook`] under a deadline: `allowed` is set once the answer is known to be yes and only its side
+/// effects are left ([`super::hook_journal::Call::allowed`]).
+///
+/// # Errors
+///
+/// Fails when the store fails; the caller reports it without blocking.
+pub fn run_hook_within(
+    store: &mut Store,
+    env: &HookEnv<'_>,
+    event: HookEvent,
+    session_id: &str,
+    input: &Value,
+    allowed: &AtomicBool,
+) -> Result<HookReply> {
     let Some(mut session) = store.hook_session(session_id)? else {
         return Ok(HookReply::default());
     };
     let claude_id = input.get("session_id").and_then(Value::as_str);
     adopt_conversation(store, &mut session, event, claude_id, input)?;
     if !session.owns(claude_id) {
-        return nested(store, env, &session, event, claude_id, input);
+        return nested(store, env, &session, event, claude_id, input, allowed);
     }
     store.touch_session(&session.id)?;
     store.set_session_waiting(&session.id, false, Actor::Hook)?;
@@ -243,6 +268,7 @@ pub fn run_hook(
         session: &session,
         task: task.as_ref(),
         input,
+        allowed,
     };
     let changes_state = changes_shown_state(event, &call);
     let reply = match event {
@@ -356,6 +382,7 @@ fn nested(
     event: HookEvent,
     claude_id: Option<&str>,
     input: &Value,
+    allowed: &AtomicBool,
 ) -> Result<HookReply> {
     let task = session.task_id.map(|id| store.task(id)).transpose()?;
     let call = Call {
@@ -363,6 +390,7 @@ fn nested(
         session,
         task: task.as_ref(),
         input,
+        allowed,
     };
     match event {
         HookEvent::PreToolUse => pre_tool(store, &call),
@@ -462,6 +490,7 @@ struct Call<'a> {
     session: &'a HookSession,
     task: Option<&'a Task>,
     input: &'a Value,
+    allowed: &'a AtomicBool,
 }
 
 impl Call<'_> {
@@ -1615,6 +1644,7 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         &decision,
     )?;
     if tool == "AskUserQuestion" && reply.exit == 0 {
+        call.allowed.store(true, Ordering::Release);
         open_ask(store, call, tool_input)?;
         free_session_while_asking(store, call)?;
     }

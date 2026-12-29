@@ -5842,6 +5842,8 @@ const RESERVED_RUN: &[&str] = &[
     "cd scripts && ./send.sh",
     "cd scripts && bash send.sh",
     "cd scripts; cd ../scripts; ./send.sh",
+    "pushd scripts && ./send.sh",
+    "echo \"$(echo \"`echo ')'`\"; pubtool publish upload x)\"",
     "cd scripts && at=\"$(cd .. && pwd)\" && ./send.sh",
     "if cd scripts; then ./send.sh; fi",
     "if true; then cd scripts; ./send.sh; fi",
@@ -5988,6 +5990,9 @@ fn the_desk_and_the_console_hold_powershell_to_the_reserved_commands() {
             (r"C:\tools\pubtool.exe --db x publish upload y", true),
             ("Write-Output \"$(pubtool publish upload x)\"", true),
             ("cd scripts; .\\send.sh", true),
+            ("Set-Location scripts; .\\send.sh", true),
+            ("Push-Location -Path scripts; .\\send.sh", true),
+            ("sl other; .\\send.sh", false),
             ("pubtool publish list", false),
             ("Write-Output 'pubtool publish upload x'", false),
         ] {
@@ -6067,6 +6072,7 @@ fn a_release_of_headwork_is_never_written_by_hand() {
     let refused = Some(RuleId::ReleaseRaw);
     let table: &[(&str, Option<RuleId>)] = &[
         ("gh release create v1", refused),
+        ("gh release new v1 a.zip", refused),
         (
             "gh release create v1 -t 'a title' -n notes -F notes.md --target master",
             refused,
@@ -6087,6 +6093,7 @@ fn a_release_of_headwork_is_never_written_by_hand() {
         ("gh release download v1 -p '*.zip'", None),
         ("gh release list create", None),
         ("gh release create v1 --repo Ivan091/me-sim", None),
+        ("gh release new v1 --repo Ivan091/me-sim", None),
         ("gh release -R Ivan091/me-sim delete v1", None),
         ("gh release create v1 -dR Ivan091/me-sim -t 'x'", None),
         ("GH_REPO=Ivan091/me-sim gh release upload v1 a.zip", None),

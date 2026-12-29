@@ -173,6 +173,26 @@ fn only_a_tool_call_the_guard_did_not_answer_in_time_is_refused() {
 }
 
 #[test]
+fn a_call_already_allowed_goes_on_when_what_follows_is_late() {
+    let dir = common::tempdir();
+    let reply = hook_journal::guard(
+        &call(dir.path(), HookEvent::PreToolUse),
+        short(100, 50),
+        |call| {
+            call.allowed()
+                .store(true, std::sync::atomic::Ordering::Release);
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(HookReply::default())
+        },
+    )
+    .unwrap();
+    assert_eq!(reply, HookReply::default(), "the call goes on");
+    let journal = lines(dir.path());
+    assert_eq!(journal.len(), 1, "{journal:?}");
+    assert_eq!(journal[0]["kind"], "slow", "it is still recorded");
+}
+
+#[test]
 fn the_program_refuses_a_late_tool_call_and_lets_a_late_stop_go() {
     let dir = common::tempdir();
     let started = ["pre-tool-use", "stop"].map(|event| {

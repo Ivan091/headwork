@@ -18,7 +18,7 @@ use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::actions::{Action, WriteAction};
 use headwork::ops::hook::{
-    EVENT_UNSENT, GitProbe, HookEnv, HookEvent, HookReply, UNSENT_REASON, run_hook,
+    EVENT_UNSENT, GitProbe, HookEnv, HookEvent, HookReply, UNSENT_REASON, run_hook_within,
 };
 use headwork::ops::identity::Identity;
 use headwork::ops::mcp::Server;
@@ -97,6 +97,8 @@ struct World {
     task: Task,
     session: String,
     slots: FakeSlots,
+    /// Whether the last hook had allowed its call before the side effects.
+    allowed: std::sync::atomic::AtomicBool,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
     dir: common::TestDir,
 }
@@ -213,6 +215,7 @@ fn world_flagged(
         task,
         session,
         slots: FakeSlots::hook_of_claude(false),
+        allowed: std::sync::atomic::AtomicBool::new(false),
     }
 }
 
@@ -234,7 +237,8 @@ impl World {
             slots: &self.slots,
         };
         let session = self.session.clone();
-        run_hook(&mut self.store, &env, event, &session, input).unwrap()
+        self.allowed = std::sync::atomic::AtomicBool::new(false);
+        run_hook_within(&mut self.store, &env, event, &session, input, &self.allowed).unwrap()
     }
 
     fn start(&mut self) -> HookReply {
@@ -12422,8 +12426,12 @@ fn a_close_that_the_ticks_merge_overtakes_closes_all_the_same() {
 
 /// A world whose project reserves `pubtool publish` but for its `list`.
 fn reserving_world() -> World {
+    reserving_world_with("")
+}
+
+fn reserving_world_with(hooks: &str) -> World {
     let mut w = world_in(
-        "",
+        hooks,
         "user_only_except = [\"pubtool publish list\"]\nlong_jobs = [\"scripts/train.sh\"]\n",
         false,
     );
@@ -12581,6 +12589,65 @@ fn a_job_or_a_helper_tab_runs_no_reserved_command() {
 }
 
 #[test]
+fn a_job_is_checked_in_the_folder_it_names() {
+    let mut w = reserving_world();
+    let scripts = w.worktree().join("scripts").display().to_string();
+    for (cwd, refused) in [
+        (Some(scripts.as_str()), true),
+        (Some("scripts"), true),
+        (Some("other"), false),
+        (None, false),
+    ] {
+        let mut args = json!({
+            "label": "x", "argv": ["bash", "publish.sh"], "pid": std::process::id()
+        });
+        if let Some(cwd) = cwd {
+            args["cwd"] = json!(cwd);
+        }
+        let identity = worker_identity(&w);
+        let (is_error, text) = w.tool(identity, "job_register", &args);
+        assert_eq!(
+            text.contains("headwork rule user-only"),
+            refused,
+            "{cwd:?}: {text}"
+        );
+        assert_eq!(is_error, refused, "{cwd:?}: {text}");
+    }
+}
+
+#[test]
+fn a_job_or_a_helper_tab_writes_no_release_by_hand() {
+    let mut w = world_in("\n[update]\nproject = \"demo\"", "", false);
+    w.start();
+    for tool in ["job_start", "job_register", "helper_tab"] {
+        let identity = worker_identity(&w);
+        let (is_error, text) = w.tool(
+            identity,
+            tool,
+            &json!({ "label": "x", "argv": ["gh", "release", "delete", "v1", "-y"] }),
+        );
+        assert!(
+            is_error && text.contains("headwork rule release-raw"),
+            "{tool}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_part_s_brief_may_name_a_free_form_of_a_reserved_command() {
+    let mut w = reserving_world_with(LEADS);
+    let (is_error, text) = part_spawn(
+        &mut w,
+        &json!({ "slug": "look", "brief": "Run `pubtool publish list` and report." }),
+    );
+    assert!(!is_error, "{text}");
+    assert!(
+        !part_named(&w, "sand-look").in_main,
+        "it carries no go of the user's"
+    );
+}
+
+#[test]
 fn a_training_or_a_heavy_job_passes_unchanged() {
     let mut w = reserving_world();
     for argv in [
@@ -12603,9 +12670,17 @@ fn a_training_or_a_heavy_job_passes_unchanged() {
 
 #[test]
 fn a_parked_job_is_checked_again_when_it_starts_by_its_id() {
-    let mut w = reserving_world();
-    let cwd = w.dir.path().display().to_string();
-    let argv = ["pubtool", "publish", "upload", "y"].map(str::to_owned);
+    for argv in [
+        ["pubtool", "publish", "upload"],
+        ["bash", "publish.sh", "x"],
+    ] {
+        let mut w = reserving_world();
+        refuses_the_parked_job(&mut w, &argv.map(str::to_owned));
+    }
+}
+
+fn refuses_the_parked_job(w: &mut World, argv: &[String]) {
+    let cwd = w.dir.path().join("scripts").display().to_string();
     let id = w
         .store
         .register_job(
@@ -12615,7 +12690,7 @@ fn a_parked_job_is_checked_again_when_it_starts_by_its_id() {
                 project: "demo",
                 label: "old",
                 park_policy: headwork_core::config::ParkPolicy::Rerun,
-                argv: &argv,
+                argv,
                 cwd: &cwd,
                 pid: None,
                 identity: None,
@@ -12635,7 +12710,7 @@ fn a_parked_job_is_checked_again_when_it_starts_by_its_id() {
             Actor::Worker,
         )
         .unwrap();
-    let identity = worker_identity(&w);
+    let identity = worker_identity(w);
     let (is_error, text) = w.tool(identity, "job_start", &json!({ "id": id }));
     assert!(
         is_error && text.contains("headwork rule user-only"),
@@ -12646,6 +12721,21 @@ fn a_parked_job_is_checked_again_when_it_starts_by_its_id() {
         headwork_core::JobState::Parked,
         "it stays parked"
     );
+}
+
+#[test]
+fn only_a_question_the_guard_let_through_is_marked_allowed() {
+    let mut w = world("", false);
+    w.start();
+    let one_option = ask_input(&["Ship it (Recommended)"], "Ship");
+    for (tool, input, exit, allowed) in [
+        ("AskUserQuestion", plain_ask(), 0, true),
+        ("AskUserQuestion", one_option, 2, false),
+        ("Bash", json!({ "command": "ls" }), 0, false),
+    ] {
+        assert_eq!(w.pre(tool, &input).exit, exit, "{tool} {input}");
+        assert_eq!(*w.allowed.get_mut(), allowed, "{tool} {input}");
+    }
 }
 
 #[test]
