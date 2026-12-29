@@ -68,7 +68,7 @@
   `explore` and review 3). Leave `close`, `merge` and `effort` out unless the item or the user says otherwise: the table fills them.
 - Send the draft plan file with `SendUserFile`, then research until you have an opinion and answer your own questions, then put every open choice
   to the user as proposals rounds until none is open: `proposals` (4 to 10 statements, 1 is the floor for a late round, ordered by how
-  much of the plan a pushback would change, each with a background: reasoning, then at least three alternatives A, B, C, each with its trade-off; yes/no needs none; round 1 offers the variants of the whole approach), print its `report` as is,
+  much of the plan a pushback would change, each with a background: reasoning, then at least three alternatives A, B, C, each with its trade-off; yes/no needs none; round 1 offers the variants of the whole approach), print its `report`,
   `SendUserFile` the file, a `PushNotification`, `ask_question` in `AskUserQuestion` headed `Proposals` with the options
   `Accept all and implement (Recommended)`, `Park` and `Drop`. The reply is an option, `3b`, `up to 4` or words; headwork reads it and the next
   round carries the open ones. Unread words: revise the proposals, run the next round. Never ask what you can look up. Ask the whole plan's design choices here (looks, colours, sound); the build asks only what needs a result.
