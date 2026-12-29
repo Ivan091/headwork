@@ -62,7 +62,7 @@ const REVIEWED_TOOLS: &[&str] = &["review_start", "review_resolve"];
 
 /// The `merge` parameter of `spawn` and `part_spawn`.
 const SPAWN_MERGE_HELP: &str = concat!(
-    "ask: user merges; auto: worker merges when clean (the default, except for done_check kinds and ",
+    "ask: user merges; auto: worker merges when clean (the default, except for ",
     "projects with merge = human)"
 );
 
@@ -624,11 +624,6 @@ pub(super) const TOOLS: &[ToolDef] = &[
                         "enum": TaskOutcome::WORDS,
                         "description": "`partial` blocks the backlog item instead of finishing it; say what is left in `summary`.",
                     },
-                    "scenes": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Scene ids made; required when the project's `done_check` applies."
-                    }
                 }),
                 &[],
             )
@@ -2666,29 +2661,6 @@ impl<'a> Server<'a> {
         ) {
             bail!("the task is already {}", task.state);
         }
-        let unsure = match super::done_check::run(&self.env, &task, args) {
-            Ok(super::done_check::Outcome::Pass) => None,
-            Ok(super::done_check::Outcome::Unsure(why)) => {
-                self.store.append_event(
-                    self.env.actor,
-                    Some(task.id),
-                    Some(session),
-                    "done-check-unsure",
-                    &json!({ "why": why }),
-                )?;
-                Some(why)
-            }
-            Err(refusal) => {
-                self.store.append_event(
-                    self.env.actor,
-                    Some(task.id),
-                    Some(session),
-                    "done-check-refused",
-                    &json!({ "why": refusal.to_string() }),
-                )?;
-                return Err(refusal);
-            }
-        };
         let task = self.drop_empty_review(task, session)?;
         let outcome = if task.state == TaskState::Merged {
             super::flags::PlannedOutcome::None
@@ -2735,7 +2707,7 @@ impl<'a> Server<'a> {
             .record_report(task.id, session, "done", &summary, &[], None)?;
         let partial = self.record_outcome(&task, session, outcome, said)?;
         self.closing = Some(task);
-        Ok(done_reply(partial, unsure, report_warning))
+        Ok(done_reply(partial, report_warning))
     }
 }
 
@@ -2753,17 +2725,9 @@ fn begin_done_close(
     }
 }
 
-fn done_reply(
-    partial: Option<String>,
-    unsure: Option<String>,
-    report_warning: Option<String>,
-) -> String {
-    let head = "done recorded; this session, its pane and its worktree close now";
+fn done_reply(partial: Option<String>, report_warning: Option<String>) -> String {
     let text = partial.unwrap_or_else(|| {
-        unsure.map_or_else(
-            || head.to_owned(),
-            |why| format!("{head}. The done check could not tell ({why}): it did not block"),
-        )
+        "done recorded; this session, its pane and its worktree close now".to_owned()
     });
     match report_warning {
         Some(warning) => format!("{text}. Warning: {warning}"),
@@ -2868,7 +2832,7 @@ fn spawn_flags(
         close,
         review,
         merge,
-        super::flags::merge_facts(config, project, kind),
+        super::flags::merge_facts(config, project),
     )
 }
 

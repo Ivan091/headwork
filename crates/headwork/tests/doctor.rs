@@ -1417,7 +1417,7 @@ fn a_main_that_is_not_a_repository_or_has_no_worktree_folder_fails() {
 }
 
 #[test]
-fn a_missing_delivery_script_fails_and_a_missing_done_check_program_warns() {
+fn a_missing_delivery_script_fails_and_an_undecidable_one_warns() {
     let install = install();
     let main = checkout(&install, "main");
     write(&Path::new(&main).join("scripts/ship.sh"), "");
@@ -1449,22 +1449,6 @@ fn a_missing_delivery_script_fails_and_a_missing_done_check_program_warns() {
         status(&run(&install, &FakeProbe::default()), "project-scripts"),
         Status::Fail,
         "worktree_new"
-    );
-    let probe = FakeProbe {
-        missing: vec!["render-check"],
-        ..FakeProbe::default()
-    };
-    set_config(
-        &install,
-        &project_text(
-            &main,
-            "done_check = { kinds = [\"code\"], command = [\"render-check\", \"--x\"] }",
-        ),
-    );
-    assert_eq!(
-        status(&run(&install, &probe), "project-scripts"),
-        Status::Warn,
-        "done_check"
     );
     set_config(
         &install,

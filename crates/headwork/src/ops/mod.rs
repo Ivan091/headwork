@@ -23,7 +23,6 @@ pub mod dev_seed;
 pub mod digest;
 pub mod dispatch;
 pub mod doctor;
-pub mod done_check;
 pub mod effort;
 pub mod entry;
 pub mod epic;

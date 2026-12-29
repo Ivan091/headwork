@@ -31,8 +31,6 @@ pub struct TableFacts<'a> {
 pub struct MergeFacts {
     /// Who merges the project's pull requests.
     pub policy: MergePolicy,
-    /// The kind is one of the project's `done_check` kinds, whose result the user judges before it merges.
-    pub done_check: bool,
     /// Reviews and leads are enabled, so the default review of a kind that gets one is planned. It decides only that
     /// default review; the merge mode does not read it.
     pub reviews_run: bool,
@@ -179,11 +177,10 @@ pub fn default_close(kind: &str) -> CloseMode {
 
 /// The merge mode of a start that names none.
 ///
-/// `auto` for every review level and kind, else `ask` for a `done_check` kind (the user's Good on the render) and for a
-/// project whose merges are the human's.
+/// `auto` for every review level and kind, else `ask` for a project whose merges are the human's.
 #[must_use]
 pub const fn default_merge(facts: MergeFacts) -> MergeMode {
-    if !facts.done_check && facts.refusal(MergeMode::Auto).is_none() {
+    if facts.refusal(MergeMode::Auto).is_none() {
         MergeMode::Auto
     } else {
         MergeMode::Ask
@@ -200,7 +197,6 @@ mod tests {
 
     const PLAIN: MergeFacts = MergeFacts {
         policy: MergePolicy::Deliver,
-        done_check: false,
         reviews_run: true,
     };
 
@@ -380,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn the_merge_row_is_auto_except_for_done_check_kinds_and_human_policy() {
+    fn the_merge_row_is_auto_except_for_human_policy() {
         let levels = [
             None,
             Some(Level::Light),
@@ -390,29 +386,26 @@ mod tests {
         let models = ModelsConfig::default();
         for review in levels {
             for policy in [MergePolicy::Deliver, MergePolicy::Human] {
-                for done_check in [false, true] {
-                    for reviews_run in [false, true] {
-                        let merge = MergeFacts {
-                            policy,
-                            done_check,
-                            reviews_run,
-                        };
-                        let expected = if done_check || policy == MergePolicy::Human {
-                            MergeMode::Ask
-                        } else {
-                            MergeMode::Auto
-                        };
-                        assert_eq!(default_merge(merge), expected, "{review:?} {merge:?}");
-                        let flags = defaults(
-                            "code",
-                            Some(review),
-                            &TableFacts {
-                                merge,
-                                ..facts(&models)
-                            },
-                        );
-                        assert_eq!(flags.merge, expected, "defaults {review:?} {merge:?}");
-                    }
+                for reviews_run in [false, true] {
+                    let merge = MergeFacts {
+                        policy,
+                        reviews_run,
+                    };
+                    let expected = if policy == MergePolicy::Human {
+                        MergeMode::Ask
+                    } else {
+                        MergeMode::Auto
+                    };
+                    assert_eq!(default_merge(merge), expected, "{review:?} {merge:?}");
+                    let flags = defaults(
+                        "code",
+                        Some(review),
+                        &TableFacts {
+                            merge,
+                            ..facts(&models)
+                        },
+                    );
+                    assert_eq!(flags.merge, expected, "defaults {review:?} {merge:?}");
                 }
             }
         }

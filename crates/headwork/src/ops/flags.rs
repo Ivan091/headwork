@@ -15,20 +15,14 @@ use headwork_store::{ReviewError, Store, Task};
 
 pub use headwork_core::flags::MergeFacts;
 
-/// The merge facts of a start of `kind` in `project`.
+/// The merge facts of a start in `project`.
 ///
-/// A project the config does not know delivers and has no `done_check`. Reviews run where leads and
-/// reviews are enabled, for a lead and a part alike.
+/// A project the config does not know delivers. Reviews run where leads and reviews are enabled, for a lead and a part
+/// alike.
 #[must_use]
-pub fn merge_facts(config: &Config, project: &ProjectName, kind: &str) -> MergeFacts {
+pub fn merge_facts(config: &Config, project: &ProjectName) -> MergeFacts {
     MergeFacts {
         policy: project_policy(config, project),
-        done_check: config.project(project).is_some_and(|project| {
-            project
-                .done_check
-                .as_ref()
-                .is_some_and(|check| check.kinds.iter().any(|checked| checked == kind))
-        }),
         reviews_run: true,
     }
 }
@@ -42,7 +36,7 @@ pub fn table_facts<'c>(config: &'c Config, project: &ProjectName, kind: &str) ->
         main_only: config
             .project(project)
             .is_some_and(|project| project.is_main_only(kind)),
-        merge: merge_facts(config, project, kind),
+        merge: merge_facts(config, project),
     }
 }
 
@@ -56,7 +50,7 @@ fn project_policy(config: &Config, project: &ProjectName) -> MergePolicy {
 ///
 #[must_use]
 pub fn merge_refusal(config: &Config, task: &Task, mode: MergeMode) -> Option<MergeRefusal> {
-    merge_facts(config, task.project(), &task.kind).refusal(mode)
+    merge_facts(config, task.project()).refusal(mode)
 }
 
 /// What a spawn's flag arguments resolved to.
@@ -221,15 +215,10 @@ mod tests {
 
     const PLAIN: MergeFacts = MergeFacts {
         policy: MergePolicy::Deliver,
-        done_check: false,
         reviews_run: true,
     };
     const HUMAN: MergeFacts = MergeFacts {
         policy: MergePolicy::Human,
-        ..PLAIN
-    };
-    const VIDEO: MergeFacts = MergeFacts {
-        done_check: true,
         ..PLAIN
     };
 
@@ -279,15 +268,10 @@ mod tests {
     }
 
     #[test]
-    fn an_unnamed_merge_is_auto_except_for_done_check_kinds_and_human_projects() {
+    fn an_unnamed_merge_is_auto_except_for_human_projects() {
         let merge = |facts, review| resolve("task", None, review, None, facts).unwrap().merge;
         for review in [None, Some(1), Some(2), Some(3)] {
             assert_eq!(merge(PLAIN, review), MergeMode::Auto, "{review:?}");
-            assert_eq!(
-                merge(VIDEO, review),
-                MergeMode::Ask,
-                "done_check {review:?}"
-            );
             assert_eq!(merge(HUMAN, review), MergeMode::Ask, "human {review:?}");
         }
     }
@@ -314,41 +298,6 @@ mod tests {
             PLAIN.planned_merge(None, None),
             (Auto, None),
             "nothing named: the flag table's auto, nothing refused"
-        );
-        assert_eq!(
-            VIDEO.planned_merge(None, None),
-            (Ask, None),
-            "a done_check kind keeps the Good"
-        );
-    }
-
-    #[test]
-    fn merge_facts_read_the_done_check_kinds_and_whether_reviews_run() {
-        let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
-        let text = std::fs::read_to_string(fixture).unwrap();
-        let checked = Config::parse(
-            &format!(
-                "{text}
-[project.me-sim.done_check]
-kinds = [\"video\"]
-command = [\"check\"]
-"
-            ),
-            "test",
-        )
-        .unwrap();
-        let project = ProjectName::new("me-sim").unwrap();
-        let video = merge_facts(&checked, &project, "video");
-        assert!(video.done_check, "a done_check kind");
-        assert_eq!(
-            video.unnamed_mode(),
-            MergeMode::Ask,
-            "a done_check kind keeps the ask"
-        );
-        assert!(
-            !merge_facts(&checked, &project, "scene").done_check,
-            "a kind the check does not list"
         );
     }
 }

@@ -129,14 +129,6 @@ const ABSENT_DEFAULTS: &[(&str, &str)] = &[
         "none (detected: `%LOCALAPPDATA%/heavy-slots` on Windows, `~/.heavy-slots` elsewhere)",
     ),
     ("project.<name>.push", "none (`machine.push` applies)"),
-    (
-        "project.<name>.done_check.kinds",
-        "required with `done_check`",
-    ),
-    (
-        "project.<name>.done_check.command",
-        "required with `done_check`",
-    ),
     ("project.<name>.jobs.<name>.park_policy", "required"),
     ("project.<name>.jobs.<name>.checkpoint", "none"),
 ];
@@ -305,7 +297,6 @@ mod tests {
             "machine.push_outbox",
             "machine.backup_dir",
             "gates.dir",
-            "project.<name>.done_check.command",
             "project.<name>.push",
         ] {
             assert!(keys.iter().any(|own| own == key), "{key} is a settable key");

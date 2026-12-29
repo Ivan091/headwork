@@ -37,8 +37,8 @@ pub(crate) fn with_way_out(home: &Home, error: &anyhow::Error) -> anyhow::Error 
 /// # Errors
 ///
 /// Fails when the main checkout is the home itself or has no repository of its own inside the home, when a worktree or a
-/// remote would lie outside, when a worktree command is not headwork's or the project's own script, when a writable path
-/// lies outside, or when it has a `done_check`.
+/// remote would lie outside, when a worktree command is not headwork's or the project's own script, or when a writable
+/// path lies outside.
 pub(crate) fn check_project(home: &Home, name: &str, project: &ProjectConfig) -> Result<()> {
     let main = home.expand(&project.main);
     let outside = |what: &str, path: &Path| {
@@ -80,9 +80,6 @@ pub(crate) fn check_project(home: &Home, name: &str, project: &ProjectConfig) ->
         if !home.contains(&path) {
             bail!(outside("a writable path", &path));
         }
-    }
-    if project.done_check.is_some() {
-        bail!("project `{name}` has a `done_check`: an eval home runs none");
     }
     check_repository(home, name, &main)
 }

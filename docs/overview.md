@@ -25,7 +25,7 @@ idea -> analysis -> go -> task -> session -> pull request -> review -> merge -> 
 | task, session | A task gets its own worktree and one Claude session in a host pane (Zellij) | `docs/operations.md`, `docs/zellij.md` |
 | pull request | The worker delivers a branch and a pull request; the required check is the CI gate | `CLAUDE.md` "Delivery", `docs/autoupdate.md` |
 | review | Review flows at levels 0 to 3 (frozen: fixes and deletions only) | `docs/review-flows.md` |
-| merge | `auto` after checks pass, or an ask for the user (`done_check` kinds, `human` projects) | glossary "Review and merge" |
+| merge | `auto` after checks pass, or an ask for the user (`human` projects) | glossary "Review and merge" |
 | close | The checked close: session, pane, process tree and worktree removed and verified; a recap and outputs stay on the ticket | `docs/internals.md` |
 
 ## The layers
@@ -37,7 +37,7 @@ idea -> analysis -> go -> task -> session -> pull request -> review -> merge -> 
 | Hosts | Zellij, the one real host; the fake host for tests | `docs/zellij.md` |
 | Watchers | the tick, quiet and lost sessions, gates, reap and clean | `docs/internals.md` "The tick loop", `docs/quiet-workers.md`, `docs/operations.md` |
 | Rules | hard rules in the guard (enforce or log), soft rules in `rules/`, six hook events | `docs/headwork-guard-rules.md`, `docs/internals.md` |
-| Delivery | review flows, merge flag and policy, PR comments, `done_check` | `docs/review-flows.md`, `docs/internals.md` "PR comments" |
+| Delivery | review flows, merge flag and policy, PR comments | `docs/review-flows.md`, `docs/internals.md` "PR comments" |
 | Shipping headwork | release, autoupdate, schema and migration notes, the single config file | `docs/autoupdate.md`, `docs/migrations.md`, `docs/release-notes.md`, `docs/store-backup.md` |
 | Surfaces | push and asks, console, `board`, `status`, inbox, digest | `docs/operations.md` "The console", `docs/reference.md` |
 | Measurement | `headwork numbers`, `usage`, shadow report | `docs/numbers.md`, `docs/usage.md` |

@@ -851,7 +851,7 @@ a test that walks the tool table, so a new tool has to be placed:
   `drop`, `answer`, `clean`, `reap`, `update`, `release`, `migrate_list`, `migrate_mark`, `park`, `resume`,
   `job_register`, `job_start`, `job_stop`, `job_forget`, `worktree_add`, `backlog_start`, `backlog_analyze`,
   `backlog_unblock`, `backlog_retry`, `item_unblock` and every `review_*` tool (they run `git worktree` in the project's checkout, which a sandbox's project folder resolves to the enclosing repository). `done` runs its checks and then stops at the
-  close it would start, which refuses, as does the done check's command.
+  close it would start, which refuses.
 - `git_host` gives the server `FakeGit`, so nothing asks GitHub.
 
 **The tick over a sandbox** (`docs/decisions/2026-12-06-sandbox-tick.md`). `headwork tick` runs there so the reconciliation
@@ -886,7 +886,7 @@ export HEADWORK_HOME=<checkout>/target/headwork-eval/case-1
 |---|---|
 | Commands | what a sandbox runs (`dev` and `eval` run anywhere), and `spawn`, `launch`, `hook`, `mcp`, `mcp-missing`, `close`, `answer`, `reap`, `wait`, `backlog start`, `finish`, `self-exit`, `exited`; the rest is refused (`sandboxed::runs_over_eval`) |
 | Paths | arguments, and the paths of `spawn`, `item_output_add` and `helper_tab`, lie inside the home; `--home` may name only an eval home |
-| Projects | main checkout with a repository of its own, worktrees, remotes and `extra_writable` inside the home; built-in or `scripts/worktree.sh` worktree commands; no `done_check`. Checked each time the config loads (`confine.rs`); a refusal names the way out |
+| Projects | main checkout with a repository of its own, worktrees, remotes and `extra_writable` inside the home; built-in or `scripts/worktree.sh` worktree commands. Checked each time the config loads (`confine.rs`); a refusal names the way out |
 | Recorded worktrees | inside the home, checked each time the store opens. One a worker makes outside is logged (`worktree-outside-home`) and never recorded |
 | Hooks | a tool call that cannot be judged, also because the home is refused, is blocked (exit 2) |
 | Terminal host | Zellij in the one session `hw-eval-<name>`, whatever `zellij_sessions` says; a command naming another session is refused (`OnlySession`). A home under `target/tmp` with no `host_bin` gets the fake host. With `[machine] host = "process"` it gets the process host instead |

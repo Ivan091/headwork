@@ -218,9 +218,7 @@ fn a_project_inside_the_home_runs_and_one_that_leads_outside_is_refused_at_load(
     configure(&home, &linked, "");
     checkout.refused(&home, &["board"], "no repository of its own");
 
-    let done_check = "[project.app.done_check]\nkinds = [\"code\"]\ncommand = [\"true\"]\n";
     let cases = [
-        (done_check, "done_check"),
         ("worktree_remove = \"rm -r ../../{slug}\"\n", "worktrees"),
         (worktrees.as_str(), needle),
         (writable.as_str(), needle),
