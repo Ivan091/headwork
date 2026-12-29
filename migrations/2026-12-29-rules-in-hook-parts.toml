@@ -1,0 +1,13 @@
+id = "2026-12-29-rules-in-hook-parts"
+title = "Session rules arrive over three SessionStart hooks"
+since = "2026-12-29"
+requires = ["headwork"]
+why = """plugin/hooks/hooks.json runs three SessionStart commands, so long rules arrive whole \
+(docs/decisions/2026-12-29-rules-in-hook-parts.md). Plugin files load at session start: a session started before the \
+update keeps one command, and after /clear or compaction gets long rules as a file to read. Park and resume it to get \
+them whole."""
+check = "headwork doctor"
+
+[[step]]
+kind = "agent"
+run = "headwork doctor"

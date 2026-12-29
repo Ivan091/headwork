@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "\"${HEADWORK_EXE:-true}\" hook session-start", "timeout": 15 },
+          { "type": "command", "command": "\"${HEADWORK_EXE:-true}\" hook session-start --split", "timeout": 15 },
           { "type": "command", "command": "\"${HEADWORK_EXE:-true}\" hook session-rules", "timeout": 15 },
           { "type": "command", "command": "\"${HEADWORK_EXE:-true}\" hook session-context", "timeout": 15 }
         ]

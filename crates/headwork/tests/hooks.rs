@@ -18,15 +18,16 @@ use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::actions::{Action, WriteAction};
 use headwork::ops::hook::{
-    EVENT_UNSENT, GitProbe, HookEnv, HookEvent, HookReply, UNSENT_REASON, run_hook_within,
+    EVENT_UNSENT, GitProbe, HookEnv, HookEvent, HookReply, SINGLE_START, UNSENT_REASON,
+    run_hook_within,
 };
 use headwork::ops::identity::Identity;
 use headwork::ops::mcp::Server;
 use headwork::ops::rules::{
     ANALYZER_HEADING, ASK_BEFORE_CLOSE_HEADING, CLOSE_WHEN_CLEAN_HEADING, CLOSING_HEADING,
     CONTEXT_LIMIT, EPIC_EXPLORER_HEADING, EXPLORER_PART_HEADING, EXPLORER_REPORT_HEADING,
-    EXPLORER_RULES, LOOP_HEADING, MERGE_WHEN_CLEAN_HEADING, PLAIN_LEAD_HEADING, RuleFiles,
-    WORKER_RULES, chars, part_line, platform_words, rendered_path,
+    EXPLORER_RULES, LEAD_HEADING, LOOP_HEADING, MERGE_WHEN_CLEAN_HEADING, PARTS_HEADING,
+    PLAIN_LEAD_HEADING, RuleFiles, WORKER_RULES, chars, part_line, platform_words, rendered_path,
 };
 use headwork::ops::spawn::{Explored, SpawnRequest, spawn_shaped};
 use headwork::ops::standing::ReleaseVia;
@@ -2102,6 +2103,12 @@ fn every_role_text_stays_three_percent_under_the_hook_limit() {
         let strings = start_strings(&mut w, "startup");
         let all = strings.join("\n");
         assert!(all.contains(marker), "{role:?} lacks {marker:?}: {all}");
+        if role == SizeRole::LeadLoop {
+            assert!(
+                !all.contains(LEAD_HEADING) && !all.contains(PARTS_HEADING),
+                "a loop holds no lead scope: {all}"
+            );
+        }
         assert!(
             !all.contains("longer than hooks may inject"),
             "{role:?} needs the file fallback: {all}"
@@ -2114,10 +2121,10 @@ fn every_role_text_stays_three_percent_under_the_hook_limit() {
         if sizes.iter().any(|size| *size > STRING_BUDGET) {
             over.push(role);
         }
+        writeln!(std::io::stderr().lock(), "rules size: {role:?} {sizes:?}").unwrap();
         report.push(format!("{role:?} {sizes:?}"));
     }
     let report = report.join(", ");
-    writeln!(std::io::stderr().lock(), "start strings: {report}").unwrap();
     assert!(
         over.is_empty(),
         "a start string is over {STRING_BUDGET} characters for {over:?}: {report}"
@@ -2200,6 +2207,13 @@ fn rules_in_two_parts_are_the_whole_rules_and_the_event_says_so() {
     let first = strings[0].strip_prefix(&part_line(1)).unwrap();
     let second = strings[1].strip_prefix(&part_line(2)).unwrap();
     assert!(second.starts_with("## "), "{second}");
+    let file = rendered_path(&w.home, "demo-sand");
+    let named = file.display().to_string().replace('\\', "/");
+    assert!(
+        first.ends_with(&format!("read all the rules in {named}.)")),
+        "part 1 says where part 2 can be read: {first}"
+    );
+    assert!(std::fs::read_to_string(&file).unwrap().contains("own rule"));
     let files = RuleFiles::load(&w.home, &w.config).unwrap();
     for heading in files
         .render(Role::Worker, &w.config, Path::new(EXE), None)
@@ -2238,6 +2252,49 @@ fn own_global_rules(w: &World, filler: usize) -> PathBuf {
     let path = dir.join("global.md");
     std::fs::write(&path, format!("own rule\n\n{}", "x".repeat(filler))).unwrap();
     path
+}
+
+#[test]
+fn a_session_on_the_old_hooks_file_gets_everything_from_its_one_start_hook() {
+    let mut w = world(LEADS, false);
+    own_global_rules(&w, TWO_PARTS);
+    link_item_to_task(&mut w);
+    let input = json!({ "session_id": w.session, "source": "startup", SINGLE_START: true });
+    let text = context(&w.hook(HookEvent::SessionStart, &input));
+    for wanted in ["longer than hooks may inject", "backlog item #", "`select:"] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    assert!(chars(&text) <= CONTEXT_LIMIT, "{text}");
+    let rendered = std::fs::read_to_string(rendered_path(&w.home, "demo-sand")).unwrap();
+    assert!(rendered.contains("own rule"), "{rendered}");
+    let event = w
+        .events()
+        .into_iter()
+        .find(|event| event.kind == "rules-injected")
+        .unwrap();
+    assert_eq!(event.data["how"], "file");
+}
+
+#[test]
+fn a_change_that_only_the_header_and_waiting_lines_push_over_the_limit_keeps_the_lines() {
+    let prompt = |filler: usize| {
+        let mut w = world("", false);
+        w.start();
+        own_global_rules(&w, filler);
+        context(&w.hook(
+            HookEvent::UserPromptSubmit,
+            &json!({ "prompt": "merge auto" }),
+        ))
+    };
+    let base = prompt(0);
+    assert!(base.contains("your rules changed"), "{base}");
+    let text = prompt(CONTEXT_LIMIT - chars(&base) + 40);
+    assert!(text.contains("longer than hooks may inject"), "{text}");
+    assert!(
+        text.contains("the user set this task to merge auto"),
+        "{text}"
+    );
+    assert!(chars(&text) <= CONTEXT_LIMIT, "{text}");
 }
 
 #[test]

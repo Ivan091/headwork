@@ -919,6 +919,28 @@ fn redirect_checkouts(install: &Install, me_sim: Option<&Path>) {
 }
 
 #[test]
+fn doctor_warns_after_a_start_that_got_its_rules_as_a_file() {
+    let install = install();
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "rules-size"), Status::Ok, "no file yet");
+    let store = install.home.open_store().unwrap();
+    store
+        .append_event(
+            Actor::Hook,
+            None,
+            Some("a-session"),
+            "rules-injected",
+            &serde_json::json!({ "how": "file", "start": true }),
+        )
+        .unwrap();
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "rules-size"), Status::Warn, "a file start");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(store.rules_file_starts(7).unwrap(), 1, "inside the window");
+    assert_eq!(store.rules_file_starts(0).unwrap(), 0, "older than it");
+}
+
+#[test]
 fn doctor_warns_while_a_migration_note_waits_and_is_quiet_once_it_is_applied() {
     let install = install_with_note();
     let report = run(&install, &FakeProbe::default());

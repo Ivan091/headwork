@@ -523,7 +523,7 @@ still records pushes and pull requests as the task's; `SessionStart`, `UserPromp
 `session-rules` and `session-context` return nothing and log nothing (they accept the new id of a pending switch without
 adopting it). The
 conversation is adopted on a `SessionStart` with source `clear` or `resume` right after a `session-end` with the reason `clear`
-or `resume` (the exit ladder's `/clear`). A hook of the session's own conversation (not `SessionEnd`) that arrives while the
+or `resume` (the exit ladder's `/clear`). A hook of the session's own conversation (not `SessionEnd`, `session-rules` or `session-context`) that arrives while the
 task is `interrupted` fires the core trigger `SessionAlive`: `interrupted` back to the state before it, the session `live`.
 The tick's pull request pass also walks `interrupted` tasks (it records, it moves nothing), and a close of an `interrupted` or
 `parked` task records its pull requests before the worktree goes (`docs/decisions/2026-12-11-nested-claude-hooks.md`).

@@ -740,6 +740,10 @@ rules changed in a running session are over the limit, the session gets one rend
 or role>.md`, and a pointer to it; it is rewritten at each use and removed when the task closes. `doctor` warns
 (`rules-size`) when a session of the last 7 days got the file at its start.
 
+In two parts, the first ends by naming a rendered copy to read if the second did not arrive. A session started before an
+update keeps its old `hooks.json`, which calls `session-start` without `--split`: that one hook then gives the rules (or
+the file's pointer), the item line and the tool hint.
+
 ## The MCP tool hint
 
 A worker, lead, part or reviewer session whose plugin cannot start `headwork mcp` runs without the headwork tools and idles

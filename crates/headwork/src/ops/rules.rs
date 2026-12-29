@@ -209,8 +209,8 @@ impl RuleFiles {
 
     /// What the rules folder lacks or has stale: the built-in role files that are missing or are older copies headwork
     /// wrote itself. A role file edited by hand is
-    /// an override and is not listed (see [`RuleFiles::overrides`]). Empty when the folder is as [`RuleFiles::render`]'s
-    /// pointer says.
+    /// an override and is not listed (see [`RuleFiles::overrides`]). Empty when nothing is
+    /// missing or stale.
     #[must_use]
     pub fn folder_problems(&self) -> Vec<String> {
         self.folder_wanted()
@@ -515,9 +515,9 @@ pub fn part_line(part: usize) -> String {
 }
 
 /// `text` whole when it fits one hook string, else cut before a `## ` heading into the two most even parts that both fit,
-/// else too long.
+/// else too long. `footer` ends the first part and counts against its length.
 #[must_use]
-pub fn delivery(text: String) -> Delivered {
+pub fn delivery(text: String, footer: &str) -> Delivered {
     if chars(&text) <= CONTEXT_LIMIT {
         return Delivered::Whole(text);
     }
@@ -526,7 +526,7 @@ pub fn delivery(text: String) -> Delivered {
         .filter_map(|(at, _)| text.split_at_checked(at + 1))
         .map(|(head, tail)| {
             (
-                format!("{}{}", part_line(1), head.trim_end()),
+                format!("{}{}{footer}", part_line(1), head.trim_end()),
                 format!("{}{tail}", part_line(2)),
             )
         })
@@ -800,7 +800,7 @@ mod tests {
     fn rules_that_fit_one_string_stay_whole_and_unmarked() {
         let text = section_of("a", 100);
         assert_eq!(
-            delivery(text.clone()),
+            delivery(text.clone(), ""),
             Delivered::Whole(text),
             "short rules are untouched"
         );
@@ -813,7 +813,7 @@ mod tests {
             section_of("b", 4_000),
             section_of("c", 4_000),
         ];
-        let Delivered::Parts(head, tail) = delivery(sections.concat()) else {
+        let Delivered::Parts(head, tail) = delivery(sections.concat(), "") else {
             panic!("12000 characters need two parts");
         };
         let head = head
@@ -840,7 +840,7 @@ mod tests {
     fn rules_too_long_for_two_strings_go_to_a_file() {
         let text = section_of("a", 2 * CONTEXT_LIMIT);
         assert_eq!(
-            delivery(text.clone()),
+            delivery(text.clone(), ""),
             Delivered::TooLong(text),
             "no heading cut fits"
         );

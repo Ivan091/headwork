@@ -1066,7 +1066,8 @@ fn rules_file_check(store: &Store) -> Check {
             format!(
                 "{count} session(s) of the last {RULES_FILE_DAYS} days got their rules as a file at their start"
             ),
-            "shorten your own rule files under <home>/rules (global.md, a project's file, or an edited role file)",
+            "shorten your own rule files under <home>/rules (global.md, a project's file, or an edited role file); a session \
+             started before headwork was updated also gets a file, until it is parked and resumed",
         ),
         Err(error) => Check::warn("rules-size", format!("{error}"), "check the store"),
     }

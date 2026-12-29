@@ -407,10 +407,11 @@ fn reading_hook(
         session,
         task: task.as_ref(),
         input,
+        allowed: &AtomicBool::new(false),
     };
     let text = if event == HookEvent::SessionRules {
         let files = rules::RuleFiles::load(env.home, env.config)?;
-        match rules::delivery(render_rules(store, &call, &files)?) {
+        match rules::delivery(render_rules(store, &call, &files)?, &lost_part_note(&call)) {
             Delivered::Parts(_, second) => second,
             Delivered::Whole(_) | Delivered::TooLong(_) => String::new(),
         }
@@ -581,20 +582,60 @@ fn task_dir(store: &Store, env: &HookEnv<'_>, task: &Task) -> Result<Option<Path
         .map(|worktree| PathBuf::from(worktree.path)))
 }
 
-/// The rules as they are sent: the hook strings, and for one too long the pointer to the file written for it.
+/// The key `headwork hook` adds to a `session-start` input that came without `--split`: the session loaded a `hooks.json`
+/// that runs no other start hook, so this one carries everything.
+pub const SINGLE_START: &str = "headwork_single_start";
+
+/// What ends the first of two parts: where to read the rules if the second hook failed.
+fn lost_part_note(call: &Call<'_>) -> String {
+    let path = rules::rendered_path(call.env.home, &rules_name(call));
+    format!(
+        "\n\n(If part 2 is not in your context, read all the rules in {}.)",
+        slashed(&path)
+    )
+}
+
+/// The rules as they are sent: the hook strings, and for one too long the pointer to the file written for it. A file that
+/// cannot be written leaves the text to be sent as it is.
 fn sent_rules(
     store: &Store,
     call: &Call<'_>,
     files: &rules::RuleFiles,
 ) -> Result<(RulesSent, Vec<String>)> {
-    Ok(match rules::delivery(render_rules(store, call, files)?) {
+    let text = render_rules(store, call, files)?;
+    Ok(match rules::delivery(text.clone(), &lost_part_note(call)) {
         Delivered::Whole(text) => (RulesSent::Whole, vec![text]),
-        Delivered::Parts(first, second) => (RulesSent::Parts, vec![first, second]),
-        Delivered::TooLong(text) => (
-            RulesSent::File,
-            vec![files.pointer(call.env.home, &rules_name(call), &text)?],
-        ),
+        Delivered::Parts(first, second) => {
+            drop(files.pointer(call.env.home, &rules_name(call), &text));
+            (RulesSent::Parts, vec![first, second])
+        }
+        Delivered::TooLong(text) => files
+            .pointer(call.env.home, &rules_name(call), &text)
+            .map_or_else(
+                |_| (RulesSent::Whole, vec![text]),
+                |pointer| (RulesSent::File, vec![pointer]),
+            ),
     })
+}
+
+/// Everything a start gives, for a session whose `hooks.json` runs this hook alone: the rules or their pointer, and the
+/// item line with the tool hint.
+fn single_start(
+    store: &Store,
+    call: &Call<'_>,
+    files: &rules::RuleFiles,
+) -> Result<(RulesSent, String, String)> {
+    let rules = render_rules(store, call, files)?;
+    let rest = format!("{}{}", item_line(store, call), mcp_section(store, call));
+    if rules::chars(&rules) + rules::chars(&rest) <= rules::CONTEXT_LIMIT {
+        return Ok((RulesSent::Whole, rules, rest));
+    }
+    Ok(
+        match files.pointer(call.env.home, &rules_name(call), &rules) {
+            Ok(pointer) => (RulesSent::File, pointer, rest),
+            Err(_) => (RulesSent::Whole, rules, rest),
+        },
+    )
 }
 
 /// The name the rendered rules file of this session is written under: its task's, else its role's.
@@ -658,7 +699,13 @@ fn session_start(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     }
     let files = rules::current(call.env.home, call.env.config)?;
     let version = store.observe_rules(files.hash(), Actor::Hook)?;
-    let (how, strings) = sent_rules(store, call, &files)?;
+    let (how, strings, rest) = if call.input.get(SINGLE_START).is_some() {
+        let (how, rules, rest) = single_start(store, call, &files)?;
+        (how, vec![rules], rest)
+    } else {
+        let (how, strings) = sent_rules(store, call, &files)?;
+        (how, strings, String::new())
+    };
     let lengths: Vec<usize> = strings.iter().map(|text| rules::chars(text)).collect();
     store.set_rules_seen(
         &call.session.id,
@@ -671,7 +718,10 @@ fn session_start(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         },
     )?;
     let first = strings.into_iter().next().unwrap_or_default();
-    Ok(HookReply::context(HookEvent::SessionStart, &first))
+    Ok(HookReply::context(
+        HookEvent::SessionStart,
+        &format!("{first}{rest}"),
+    ))
 }
 
 /// The line of a task session's start context naming the backlog item its task works on and, when it has one, the epic,
@@ -930,8 +980,9 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let mut how = RulesSent::Whole;
     let mut length = rules::chars(&rules);
     let mut text = format!("{header}{rules}{waiting}");
-    if rules::chars(&text) > rules::CONTEXT_LIMIT {
-        let pointer = files.pointer(call.env.home, &rules_name(call), &rules)?;
+    if rules::chars(&text) > rules::CONTEXT_LIMIT
+        && let Ok(pointer) = files.pointer(call.env.home, &rules_name(call), &rules)
+    {
         how = RulesSent::File;
         length = rules::chars(&pointer);
         text = format!("{header}{pointer}{waiting}");

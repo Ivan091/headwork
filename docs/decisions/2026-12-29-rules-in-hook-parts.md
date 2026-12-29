@@ -19,6 +19,10 @@ the preview and every explorer a pointer to the raw templates; 34 of 96 explorer
 - **Parallel start.** The readers accept a conversation id the session does not own while a switch is pending, and else
   read the session once more; they never adopt. Files in the rules folder are renamed into place, so a reader never sees
   a half-written one.
+- **Old sessions.** A session keeps the `hooks.json` it loaded. `session-start` without `--split` therefore gives
+  everything in its one string: the rules or the file's pointer, then the item line and the tool hint.
+- **A lost part.** Part 1 ends by naming a rendered copy of the rules to read if part 2 is not in the context, since the
+  second hook can fail on its own. A rendered file that cannot be written never fails a hook.
 - **Measured.** `rules-injected` records `how` (`whole`, `parts`, `file`), the length of each string and whether it was a
   start; `doctor` warns about a `file` start of the last 7 days; the size test measures every string of the real start
   hooks for every role and kind and fails over 9,700 characters or on a file.
