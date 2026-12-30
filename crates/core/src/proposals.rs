@@ -833,7 +833,8 @@ fn render_round(
 ///
 /// The round's problem in full, on a first line that says it is a proposals round; the read-as line when there is a previous
 /// reading; then the round's number, its open count, the reply hint and the name of the file that holds the round. A round
-/// stored without a problem has only the last two.
+/// stored without a problem has only the last two. With a file name of up to 60 characters the question is at most 950 UTF-16
+/// units, a bound a test holds.
 #[must_use]
 pub fn render_question(round: &Round, previous: Option<&Reading>, file: &str) -> String {
     let number = round.number();
@@ -1571,16 +1572,12 @@ mod tests {
         let longest = "\u{1f600}".repeat(MAX_ROUND_PROBLEM / 2);
         let carried = long_round().proposals().to_vec();
         let round = Round::next(200, &longest, carried, 10, vec![]).expect("round");
-        let question = render_question(
-            &round,
-            Some(&previous),
-            "headwork-i1137-proposals-show-problem-before-r200.md",
-        );
+        let file = format!("{}-r200.md", "t".repeat(52));
+        assert_eq!(file.len(), 60, "the longest file name the bound assumes");
+        let question = render_question(&round, Some(&previous), &file);
         assert!(question.contains(&longest), "{question}");
-        assert!(
-            ask_length(&question) <= MAX_ROUND_PROBLEM + READ_LINE_LIMIT + 200,
-            "{question}"
-        );
+        let length = ask_length(&question);
+        assert!(length <= 950, "{length}: {question}");
         assert_eq!(
             Round::next(2, &format!("{longest}x"), vec![], 0, vec![draft("a")]),
             Err(ProposalError::RoundProblemTooLong(MAX_ROUND_PROBLEM + 1))
