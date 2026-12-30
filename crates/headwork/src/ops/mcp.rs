@@ -210,7 +210,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
         name: "item_output_add",
         description: concat!(
             "Store an output on a backlog item. It goes on your task's item (no `id`); a reviewer's on the item of the task it ",
-            "reviews; a task linked to an epic may name the epic or a child in `id`; a child's task may store a `note` on its epic. ",
+            "reviews; an epic's task may name it or a child in `id`, a child's task its epic for a `note`. ",
             "Give `body`, or `path` alone to store that file's text. A preview or render needs an existing `path`: it is ",
             "referenced, not copied. A body with a `path` under the writable notes folders is exported to that file. The same ",
             "kind and path (or title) replaces the older output, which stays in the history."
