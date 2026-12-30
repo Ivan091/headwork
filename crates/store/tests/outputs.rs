@@ -13,7 +13,7 @@ use headwork_core::backlog::{
 use headwork_core::lifecycle::{CleanupFacts, Trigger, WorktreeEnd};
 use headwork_core::{Actor, Config, PermissionMode, ProjectName, Slug, TaskRequest};
 use headwork_store::{
-    BacklogMove, ItemShape, NewOutput, NewTask, Store, StoreError, Task, TaskItems,
+    BacklogMove, ItemShape, NewOutput, NewTask, Replaces, Store, StoreError, Task, TaskItems,
 };
 
 fn store() -> (Store, Config) {
@@ -495,4 +495,26 @@ fn a_task_path_output_counts_as_a_shown_file_for_a_while() {
         !store.path_output_within(other.id, 600).unwrap(),
         "another task's does not"
     );
+}
+
+#[test]
+fn own_replaces_only_what_the_writing_task_wrote() {
+    let (mut store, config) = store();
+    let id = plain(&mut store, "Item");
+    let task = task(&mut store, &config, "child").id;
+    add(&mut store, &output(id, OutputKind::Note, "T", "other"));
+    for body in ["first", "second"] {
+        let new = NewOutput {
+            task_id: Some(task.0),
+            ..output(id, OutputKind::Note, "T", body)
+        };
+        store
+            .add_output_replacing(&new, Replaces::Own, Actor::Worker)
+            .unwrap();
+    }
+    let outputs = store.item_outputs(id).unwrap();
+    let mut bodies: Vec<&str> = outputs.current.iter().map(|o| o.body.as_str()).collect();
+    bodies.sort_unstable();
+    assert_eq!(bodies, ["other", "second"]);
+    assert_eq!(outputs.history.len(), 1, "only its own first one");
 }

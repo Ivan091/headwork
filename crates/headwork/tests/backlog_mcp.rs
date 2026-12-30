@@ -18,13 +18,13 @@ use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::TaskState;
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemStatus, MoveVia,
-    Target,
+    BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind, ItemStatus,
+    MoveVia, OutputKind, Target,
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::{Actor, Config, Role};
 use headwork_store::NewSession;
-use headwork_store::{BacklogFilter, BacklogMove, ItemShape, Store};
+use headwork_store::{BacklogFilter, BacklogMove, ItemShape, NewOutput, Store};
 use serde_json::{Value, json};
 
 struct World {
@@ -333,6 +333,19 @@ impl World {
                 BacklogActor::User,
                 None,
                 &ItemShape::default(),
+            )
+            .unwrap()
+            .id
+    }
+
+    fn add_shaped(&mut self, text: &str, shape: &ItemShape) -> i64 {
+        self.store
+            .add_backlog_item_shaped(
+                &draft("demo", text),
+                Actor::User,
+                BacklogActor::User,
+                None,
+                shape,
             )
             .unwrap()
             .id
@@ -835,4 +848,118 @@ fn item_tool_calls_are_counted_for_headwork_numbers() {
         .tool_counts("2000-01-01T00:00:00Z", None, 20_000)
         .unwrap();
     assert_eq!((counts.calls, counts.failed, counts.shows), (2, 1, 1));
+}
+
+/// An epic, and `demo-child` working on a child of it, with a sibling child and an unrelated item: `(epic, child,
+/// sibling, unrelated)`.
+fn child_world(w: &mut World) -> (i64, i64, i64, i64) {
+    let epic = w.add_shaped(
+        "Epic",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let under = ItemShape {
+        parent: Some(epic),
+        ..ItemShape::default()
+    };
+    let child = w.add_shaped("Child", &under);
+    let sibling = w.add_shaped("Sibling", &under);
+    let unrelated = w.add_item("demo", "Unrelated");
+    lead_task(w, "child", headwork_core::TaskShape::Plain);
+    w.start_on(child, "demo-child");
+    (epic, child, sibling, unrelated)
+}
+
+#[test]
+fn a_childs_task_stores_only_a_note_with_a_body_on_its_epic() {
+    let mut w = world();
+    let (epic, child, sibling, unrelated) = child_world(&mut w);
+    let stored = ok(
+        &mut w,
+        "demo-child",
+        "item_output_add",
+        &json!({ "id": epic, "kind": "note", "title": "Answer", "body": "yes" }),
+    );
+    assert_eq!(stored["output"]["created_by"], "demo-child", "{stored}");
+    let outputs = w.store.item_outputs(epic).unwrap();
+    assert_eq!(outputs.current.len(), 1, "stored on the epic");
+    assert_eq!(outputs.current[0].task.as_deref(), Some("demo-child"));
+    for arguments in [
+        json!({ "id": epic, "kind": "report", "title": "R", "body": "x" }),
+        json!({ "id": epic, "kind": "plan", "title": "P", "body": "x" }),
+        json!({ "id": epic, "kind": "decision", "title": "D", "body": "x" }),
+        json!({ "id": epic, "kind": "note", "title": "N", "body": "x", "path": "n.md" }),
+        json!({ "id": epic, "kind": "note", "title": "N", "path": "n.md" }),
+    ] {
+        let (is_error, text) = w.worker_tool("demo-child", "item_output_add", &arguments);
+        assert!(
+            is_error && text.contains("only a `note` with a `body` and no `path`"),
+            "{arguments}: {text}"
+        );
+        assert!(text.contains(&format!("#{child}")), "{text}");
+    }
+    for other in [sibling, unrelated] {
+        let (is_error, text) = w.worker_tool(
+            "demo-child",
+            "item_output_add",
+            &json!({ "id": other, "kind": "note", "title": "N", "body": "x" }),
+        );
+        assert!(
+            is_error
+                && text.contains("your task does not work on item")
+                && text.contains(&format!("a `note` with a `body` on epic #{epic}")),
+            "{text}"
+        );
+        assert_eq!(w.store.item_outputs(other).unwrap().current.len(), 0);
+    }
+    assert_eq!(w.store.item_outputs(epic).unwrap().current.len(), 1);
+    ok(
+        &mut w,
+        "demo-child",
+        "item_output_add",
+        &json!({ "kind": "note", "title": "Bare", "body": "x" }),
+    );
+    let own = w.store.item_outputs(child).unwrap().current;
+    assert!(
+        own.iter().any(|output| output.title == "Bare"),
+        "without `id` it stays on the task's own item: {own:?}"
+    );
+}
+
+#[test]
+fn a_childs_note_on_its_epic_replaces_only_its_own() {
+    let mut w = world();
+    let (epic, ..) = child_world(&mut w);
+    w.store
+        .add_output(
+            &NewOutput {
+                item_id: epic,
+                task_id: None,
+                kind: OutputKind::Note,
+                title: "Rules",
+                body: "desk",
+                url: None,
+                path: None,
+                meta: None,
+                created_by: "desk",
+            },
+            Actor::User,
+        )
+        .unwrap();
+    let note = |body: &str| json!({ "id": epic, "kind": "note", "title": "Rules", "body": body });
+    for body in ["first", "second"] {
+        ok(&mut w, "demo-child", "item_output_add", &note(body));
+    }
+    let mut bodies: Vec<String> = w
+        .store
+        .item_outputs(epic)
+        .unwrap()
+        .current
+        .into_iter()
+        .map(|output| output.body)
+        .collect();
+    bodies.sort();
+    assert_eq!(bodies, ["desk", "second"]);
 }

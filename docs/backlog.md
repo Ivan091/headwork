@@ -1308,8 +1308,8 @@ What agents produce for an item is stored on it in `item_outputs` (added to migr
 `core::backlog::OutputKind`: `report`, `plan`, `decision`, `preview`, `render`, `note`, `pr_summary`, `review_summary` or
 `link`; a new kind is a new word in code, never a migration. `meta` is a JSON object of free facts. Rows are immutable: a new
 output of the same item and kind with the same `path` (or, without a path, the same title) replaces the current one, which
-gets `superseded_by` and stays in the history; the writer's own output comes first, and a review task replaces none but its
-own. Each store logs `item-output-added`.
+gets `superseded_by` and stays in the history; the writer's own output comes first, and a review task, or a note a
+child's task stores on its epic, replaces none but its own. Each store logs `item-output-added`.
 
 The store row is authoritative and a file is its export, as `backlog.md` is the export of the backlog. `output_exports`
 keeps, per path, the hash headwork last wrote. Writing a body to its file does nothing when the file already holds it,
@@ -1340,7 +1340,9 @@ Who stores what:
 - `item_output_add {kind, title, body | path, url, meta}` stores any output. A worker stores on the item its own task works on
   (the single item linked to it now, else the single one `item_tasks` linked it to; with several it names one of them
   as `id`). A reviewer part's default is the item of the task it reviews. A task linked to or exploring an epic may name
-  that epic or any of its children in `id`. Any other item is refused, naming the allowed ids. The console and desk have
+  that epic or any of its children in `id`. A task whose item is an epic's child may also name that epic, for a `note`
+  with a `body` and no `path` only; reviewer parts and `headwork backlog output add` may not. Any other item is refused,
+  naming the allowed ids and the epic that takes a note. The console and desk have
   the tool too, with `id` required; the user names any `id` in the CLI. An export that fails after the row
   is stored comes back as `export_error`. A path alone (no `body`) on a text kind is read when the file lies under a
   `[hooks] brief_writable` root or in `<home>/epics`, `<home>/ideas` or `<home>/reports`; only the roots are ever exported. A text

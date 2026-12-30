@@ -13015,3 +13015,57 @@ fn an_ask_retried_after_its_hook_ran_out_of_time_leaves_one_open_ask() {
         "the first one is superseded"
     );
 }
+
+/// An epic and a child of it that `task` works on: `(epic, child)`.
+fn epic_with_child_of(w: &mut World, task: TaskId) -> (i64, i64) {
+    let epic = epic_item(
+        w,
+        "Epic",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let child = epic_item(
+        w,
+        "Child",
+        &ItemShape {
+            parent: Some(epic),
+            ..ItemShape::default()
+        },
+    );
+    let start = BacklogMove {
+        link: Some(task),
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(child, &start).unwrap();
+    (epic, child)
+}
+
+#[test]
+fn a_reviewer_part_of_a_childs_task_may_not_write_on_the_epic() {
+    let mut w = world(REVIEWS, false);
+    let part = started_review(&mut w, 1);
+    let lead = w.task.id;
+    let (epic, _) = epic_with_child_of(&mut w, lead);
+    let identity = reviewer(&w, &part);
+    let (is_error, text) = w.tool(
+        identity,
+        "item_output_add",
+        &json!({ "id": epic, "kind": "note", "title": "N", "body": "x" }),
+    );
+    assert!(
+        is_error && text.contains("your task does not work on item") && !text.contains("on epic"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_cli_may_not_add_an_output_to_the_epic_of_a_workers_item() {
+    let mut w = world("", false);
+    w.start();
+    let task = w.task.id;
+    let (epic, child) = epic_with_child_of(&mut w, task);
+    assert_output_add_guarded(&mut w, child, epic);
+}
