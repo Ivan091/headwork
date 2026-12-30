@@ -16,7 +16,7 @@ pub const MAX_PROPOSALS: usize = 10;
 pub const MAX_ALTERNATIVES: usize = 4;
 /// The fewest alternatives a new proposal offers when it offers any, and the fewest one proposal of a first round offers.
 pub const MIN_VARIANTS: usize = 3;
-/// The most characters a round's problem holds: the question shows it in full.
+/// The most characters a round's problem holds, counted in UTF-16 units as the question is: the question shows it in full.
 pub const MAX_ROUND_PROBLEM: usize = 500;
 
 const READ_LINE_LIMIT: usize = 250;
@@ -325,7 +325,7 @@ impl Round {
             return Err(ProposalError::RoundProblem);
         }
         let problem = one_line(problem);
-        let length = problem.chars().count();
+        let length = ask_length(&problem);
         if length > MAX_ROUND_PROBLEM {
             return Err(ProposalError::RoundProblemTooLong(length));
         }
@@ -1564,17 +1564,27 @@ mod tests {
 
     #[test]
     fn the_longest_question_stays_short() {
-        let previous = read(&ten(), &format!("up to 4 {}", "really ".repeat(100)));
-        let longest = "x".repeat(MAX_ROUND_PROBLEM);
-        let round =
-            Round::next(2, &longest, long_round().proposals().to_vec(), 10, vec![]).expect("round");
+        let answered = |padding: usize| read(&ten(), &format!("up to 4 {}", "r".repeat(padding)));
+        let spare = READ_LINE_LIMIT - ask_length(&answered(1).summary_line());
+        let previous = answered(1 + spare);
+        assert_eq!(ask_length(&ask_read_line(&previous)), READ_LINE_LIMIT);
+        let longest = "\u{1f600}".repeat(MAX_ROUND_PROBLEM / 2);
+        let carried = long_round().proposals().to_vec();
+        let round = Round::next(200, &longest, carried, 10, vec![]).expect("round");
         let question = render_question(
             &round,
             Some(&previous),
             "headwork-i1137-proposals-show-problem-before-r200.md",
         );
         assert!(question.contains(&longest), "{question}");
-        assert!(ask_length(&question) < 1000, "{question}");
+        assert!(
+            ask_length(&question) <= MAX_ROUND_PROBLEM + READ_LINE_LIMIT + 200,
+            "{question}"
+        );
+        assert_eq!(
+            Round::next(2, &format!("{longest}x"), vec![], 0, vec![draft("a")]),
+            Err(ProposalError::RoundProblemTooLong(MAX_ROUND_PROBLEM + 1))
+        );
     }
 
     #[test]
