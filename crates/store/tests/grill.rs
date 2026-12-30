@@ -604,13 +604,16 @@ fn a_refused_drop_of_an_epic_cancels_none_of_its_children() {
 }
 
 mod proposals_events {
-    use headwork_core::proposals::{Alternative, Decision, Proposal, Reply, Round, read_reply};
+    use headwork_core::proposals::{
+        Alternative, Decision, Draft, Proposal, Reply, Round, read_reply,
+    };
     use headwork_store::{ProposalsOwner, Store};
 
     fn round(number: u32) -> Round {
         let proposals = (1..=3u8)
             .map(|n| Proposal {
                 number: n,
+                problem: None,
                 statement: format!("Statement {n}"),
                 background: format!("Because {n}."),
                 alternatives: vec![Alternative {
@@ -620,6 +623,29 @@ mod proposals_events {
             })
             .collect();
         Round::new(number, proposals).unwrap()
+    }
+
+    #[test]
+    fn both_problem_texts_survive_the_events() {
+        let mut store = Store::open_in_memory().unwrap();
+        let owner = ProposalsOwner::Session("desk-1");
+        let made = Draft {
+            problem: "The part.".to_owned(),
+            statement: "Statement".to_owned(),
+            background: "Because.".to_owned(),
+            alternatives: ["a", "b", "c"].map(str::to_owned).to_vec(),
+        };
+        let asked = Round::next(1, "The whole.", vec![], 0, vec![made]).unwrap();
+        store
+            .record_proposals_round(owner, "desk-1", (&asked, "Q?"))
+            .unwrap();
+        let rounds = store.proposals_rounds(owner).unwrap();
+        assert_eq!(rounds[0].round, asked);
+        assert_eq!(rounds[0].round.problem(), Some("The whole."));
+        assert_eq!(
+            rounds[0].round.proposals()[0].problem.as_deref(),
+            Some("The part.")
+        );
     }
 
     #[test]

@@ -646,26 +646,29 @@ pub(super) const TOOLS: &[ToolDef] = &[
             "1-10 numbered proposals for the user. Print `report` as is, SendUserFile `path`, push, ask ",
             "`ask_question` headed `Proposals` with `ask_options`. ",
             "Each: 3+ alternatives A, B, C with trade-offs (`B: x - cost`); yes/no: none; round 1: approach variants. ",
-            "Open carry over. Refused while unanswered.",
+            "`problem`: what happens today, who or what it affects, why decide, for a newcomer; ",
+            "`background`: only why the recommended. Open carry over. Refused while unanswered.",
         ),
         schema: || {
             object(
                 json!({
+                    "problem": { "type": "string", "maxLength": 500 },
                     "proposals": {
                         "type": "array",
                         "items": {
                             "type": "object",
                             "properties": {
+                                "problem": { "type": "string" },
                                 "statement": { "type": "string" },
                                 "background": { "type": "string" },
                                 "alternatives": { "type": "array", "items": { "type": "string" }, "maxItems": 4 },
                             },
-                            "required": ["statement", "background"],
+                            "required": ["problem", "statement", "background"],
                         },
                     },
                     "keep_open": { "type": "boolean", "description": "Carry the open ones over; default true." },
                 }),
-                &["proposals"],
+                &["problem", "proposals"],
             )
         },
     },
@@ -1402,7 +1405,7 @@ impl<'a> Server<'a> {
         )
         .map_err(|error| {
             anyhow!(
-                "`proposals` must be a list of {{statement, background, alternatives}}: {error}"
+                "`proposals` must be a list of {{problem, statement, background, alternatives}}: {error}"
             )
         })?;
         let keep_open = args
@@ -1413,7 +1416,12 @@ impl<'a> Server<'a> {
             self.store,
             &self.env,
             (task.as_ref(), session),
-            &new,
+            (
+                args.get("problem")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                &new,
+            ),
             keep_open,
         )?)
     }

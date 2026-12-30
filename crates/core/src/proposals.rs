@@ -16,6 +16,8 @@ pub const MAX_PROPOSALS: usize = 10;
 pub const MAX_ALTERNATIVES: usize = 4;
 /// The fewest alternatives a new proposal offers when it offers any, and the fewest one proposal of a first round offers.
 pub const MIN_VARIANTS: usize = 3;
+/// The most characters a round's problem holds, counted in UTF-16 units as the question is: the question shows it in full.
+pub const MAX_ROUND_PROBLEM: usize = 500;
 
 const READ_LINE_LIMIT: usize = 250;
 
@@ -88,6 +90,28 @@ pub enum ProposalError {
         /// The number that does not come after it.
         current: u8,
     },
+    /// A new round has no problem of its own, or one with a `## ` line.
+    #[error(
+        "the round needs a top-level `problem`, its introduction (at most {MAX_ROUND_PROBLEM} characters, no line starting with `## `): \
+         what happens today, who or what it affects, and why a decision is needed, for someone who has not followed the task; each new \
+         proposal needs its own `problem` too, the part of it that this choice settles"
+    )]
+    RoundProblem,
+    /// The round's problem is too long for the question.
+    #[error(
+        "the round's `problem` is {0} characters, at most {MAX_ROUND_PROBLEM}; say shorter what happens today, who or what it affects \
+         and why a decision is needed"
+    )]
+    RoundProblemTooLong(usize),
+    /// A new proposal has no problem, or one with a `## ` line.
+    #[error(
+        "proposal {number}: give its `problem` (no line starting with `## `): in one or two sentences what happens today, who or what \
+         it affects and why this choice is needed"
+    )]
+    Problem {
+        /// The proposal.
+        number: u8,
+    },
     /// A statement is empty or has a `## ` line.
     #[error(
         "proposal {number}: the statement must not be empty or contain a line starting with `## `"
@@ -158,6 +182,8 @@ pub struct Alternative {
 pub struct Proposal {
     /// The 1-based number, kept across rounds.
     pub number: u8,
+    /// The part of the round's problem that this choice settles; `None` for one stored before it was asked for.
+    pub problem: Option<String>,
     /// What is proposed.
     pub statement: String,
     /// The reasoning, shown folded.
@@ -216,6 +242,10 @@ fn strip_letter_prefix(text: &str, letter: char) -> String {
     }
 }
 
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn clean_text(text: &str) -> bool {
     !text.trim().is_empty() && !text.lines().any(|line| line.starts_with("## "))
 }
@@ -223,6 +253,8 @@ fn clean_text(text: &str) -> bool {
 /// A proposal not yet numbered: the agent's new proposal for the next round.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
+    /// The part of the round's problem that this choice settles; blank is refused.
+    pub problem: String,
     /// What is proposed.
     pub statement: String,
     /// The reasoning.
@@ -235,6 +267,7 @@ pub struct Draft {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Round {
     number: u32,
+    problem: Option<String>,
     proposals: Vec<Proposal>,
 }
 
@@ -262,21 +295,40 @@ impl Round {
             }
             previous = Some(proposal.number);
         }
-        Ok(Self { number, proposals })
+        Ok(Self {
+            number,
+            problem: None,
+            proposals,
+        })
     }
 
-    /// The next round: the carried open proposals keep their numbers and the drafts are numbered after the highest number
-    /// ever used, which is `highest_used` or the highest carried one, whichever is larger.
+    /// The round with the problem it was stored with.
+    #[must_use]
+    pub fn with_problem(self, problem: Option<String>) -> Self {
+        Self { problem, ..self }
+    }
+
+    /// The next round, introduced by `problem`: the carried open proposals keep their numbers and the drafts are numbered after
+    /// the highest number ever used, which is `highest_used` or the highest carried one, whichever is larger.
     ///
     /// # Errors
     ///
     /// A [`ProposalError`] when the numbers run out or the resulting round breaks a rule.
     pub fn next(
         number: u32,
+        problem: &str,
         carried: Vec<Proposal>,
         highest_used: u8,
         drafts: Vec<Draft>,
     ) -> Result<Self, ProposalError> {
+        if !clean_text(problem) {
+            return Err(ProposalError::RoundProblem);
+        }
+        let problem = one_line(problem);
+        let length = ask_length(&problem);
+        if length > MAX_ROUND_PROBLEM {
+            return Err(ProposalError::RoundProblemTooLong(length));
+        }
         let mut highest = carried
             .iter()
             .map(|proposal| proposal.number)
@@ -294,6 +346,9 @@ impl Round {
                     count,
                 });
             }
+            if !clean_text(&draft.problem) {
+                return Err(ProposalError::Problem { number: highest });
+            }
             has_variants |= count >= MIN_VARIANTS;
             let alternatives = draft
                 .alternatives
@@ -306,12 +361,13 @@ impl Round {
                 .collect();
             proposals.push(Proposal {
                 number: highest,
+                problem: Some(one_line(&draft.problem)),
                 statement: draft.statement,
                 background: draft.background,
                 alternatives,
             });
         }
-        let round = Self::new(number, proposals)?;
+        let round = Self::new(number, proposals)?.with_problem(Some(problem));
         if number == 1 && !has_variants {
             return Err(ProposalError::FirstRoundWithoutVariants);
         }
@@ -322,6 +378,12 @@ impl Round {
     #[must_use]
     pub const fn number(&self) -> u32 {
         self.number
+    }
+
+    /// What the round is about; `None` for one stored before it was asked for.
+    #[must_use]
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 
     /// The proposals, ascending by number.
@@ -341,6 +403,7 @@ impl Round {
     pub fn piece(&self, numbers: &[u8]) -> Self {
         Self {
             number: self.number,
+            problem: self.problem.clone(),
             proposals: self
                 .proposals
                 .iter()
@@ -715,8 +778,9 @@ fn parse_single_number(text: &str) -> Option<u32> {
 
 /// The Markdown of a round.
 ///
-/// The read-as line when there is a previous reading, the open count, then each proposal as a bold statement with its
-/// alternatives on tab-indented lines and its background folded under a `<details>` block.
+/// The read-as line when there is a previous reading, the round's problem, the open count, then each proposal: its problem, its
+/// statement in bold, its alternatives on tab-indented lines and its background folded under a `<details>` block. A round or
+/// proposal stored without a problem leaves that line out.
 #[must_use]
 pub fn render_markdown(round: &Round, previous: Option<&Reading>) -> String {
     render_round(round, previous, |background| {
@@ -742,13 +806,21 @@ fn render_round(
     if let Some(reading) = previous {
         blocks.push(reading.summary_line());
     }
+    if let Some(problem) = round.problem() {
+        blocks.push(format!("The problem: {problem}"));
+    }
     blocks.push(format!("{} open", round.proposals().len()));
     for proposal in round.proposals() {
-        blocks.push(format!(
-            "{}. **{}**",
-            proposal.number,
-            proposal.statement.trim()
-        ));
+        let number = proposal.number;
+        let statement = proposal.statement.trim();
+        match &proposal.problem {
+            Some(problem) => {
+                let indent = " ".repeat(number.to_string().len() + 2);
+                blocks.push(format!("{number}. Problem: {problem}"));
+                blocks.push(format!("{indent}**Proposal: {statement}**"));
+            }
+            None => blocks.push(format!("{number}. **{statement}**")),
+        }
         if !proposal.alternatives.is_empty() {
             blocks.push(tab_lines(&proposal.alternatives, None, MARKDOWN_BREAK));
         }
@@ -757,19 +829,28 @@ fn render_round(
     blocks.join("\n\n") + "\n"
 }
 
-/// The one short question of a round's ask: the read-as line when there is a previous reading, then the round's number, its
-/// open count, the reply hint and the name of the file that holds the round.
+/// The one short question of a round's ask.
+///
+/// The round's problem in full, on a first line that says it is a proposals round; the read-as line when there is a previous
+/// reading; then the round's number, its open count, the reply hint and the name of the file that holds the round. A round
+/// stored without a problem has only the last two. With a file name of up to 60 characters the question is at most 950 UTF-16
+/// units, a bound a test holds.
 #[must_use]
 pub fn render_question(round: &Round, previous: Option<&Reading>, file: &str) -> String {
+    let number = round.number();
+    let problem = round
+        .problem()
+        .map(|problem| format!("Proposals round {number}. The problem: {problem}"));
     let line = format!(
-        "Round {}: {} open. {ASK_HINT} The report is above and in {file}.",
-        round.number(),
+        "Round {number}: {} open. {ASK_HINT} The report is above and in {file}.",
         round.proposals().len()
     );
-    match previous {
-        Some(reading) => format!("{}\n{line}", ask_read_line(reading)),
-        None => line,
-    }
+    problem
+        .into_iter()
+        .chain(previous.map(ask_read_line))
+        .chain(std::iter::once(line))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Whether two question texts say the same, spacing ignored.
@@ -963,6 +1044,7 @@ mod tests {
     fn proposal(number: u8, alternatives: usize) -> Proposal {
         Proposal {
             number,
+            problem: None,
             statement: format!("statement {number}"),
             background: format!("because {number}"),
             alternatives: LETTERS
@@ -1371,8 +1453,11 @@ mod tests {
         );
     }
 
+    const INTRO: &str = "Today the runs go on after a stop.";
+
     fn draft(tag: &str) -> Draft {
         Draft {
+            problem: format!("broken {tag}"),
             statement: format!("new {tag}"),
             background: String::from("why"),
             alternatives: vec![String::from("x"), String::from("y"), String::from("z")],
@@ -1382,7 +1467,8 @@ mod tests {
     #[test]
     fn carried_keep_numbers_and_new_follow_the_highest_used() {
         let carried = vec![proposal(2, 0), proposal(5, 1)];
-        let round = Round::next(2, carried, 7, vec![draft("a"), draft("b")]).expect("next round");
+        let round =
+            Round::next(2, INTRO, carried, 7, vec![draft("a"), draft("b")]).expect("next round");
         let numbers: Vec<u8> = round.proposals().iter().map(|p| p.number).collect();
         assert_eq!(numbers, [2, 5, 8, 9]);
         assert_eq!(round.number(), 2);
@@ -1397,16 +1483,170 @@ mod tests {
 
     #[test]
     fn highest_carried_counts_when_higher_than_the_given_highest() {
-        let round = Round::next(2, vec![proposal(6, 0)], 3, vec![draft("a")]).expect("next round");
+        let round =
+            Round::next(2, INTRO, vec![proposal(6, 0)], 3, vec![draft("a")]).expect("next round");
         assert_eq!(round.highest_number(), 7);
     }
 
     #[test]
     fn numbering_runs_out_at_255() {
         assert_eq!(
-            Round::next(2, vec![proposal(1, 0)], 255, vec![draft("a")]),
+            Round::next(2, INTRO, vec![proposal(1, 0)], 255, vec![draft("a")]),
             Err(ProposalError::NumbersExhausted)
         );
+    }
+
+    fn opening() -> Round {
+        Round::next(1, INTRO, vec![], 0, vec![draft("a"), draft("b")]).expect("first round")
+    }
+
+    #[test]
+    fn the_problem_comes_before_the_statement_and_the_alternatives() {
+        let round = opening();
+        let previous = read(&ten(), "3b");
+        for text in [
+            render_markdown(&round, Some(&previous)),
+            render_report(&round, Some(&previous)),
+        ] {
+            let order = [
+                "Read \"3b\":",
+                "\n\nThe problem: Today the runs go on after a stop.\n\n2 open\n\n",
+                "1. Problem: broken a\n\n   **Proposal: new a**\n\n\tA: x",
+                "Why this",
+                "2. Problem: broken b\n\n   **Proposal: new b**",
+            ];
+            let at: Vec<usize> = order
+                .iter()
+                .map(|part| text.find(part).expect("part in the text"))
+                .collect();
+            assert!(at.is_sorted(), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_question_carries_the_problem_and_names_the_round_on_its_first_line() {
+        let round = opening();
+        assert_eq!(
+            ask(&round, None),
+            format!(
+                "Proposals round 1. The problem: {INTRO}\nRound 1: 2 open. {ASK_HINT} The report is above and in task-r1.md."
+            )
+        );
+        let question = ask(&round, Some(&read(&ten(), "3b")));
+        let lines: Vec<&str> = question.lines().collect();
+        assert!(lines[0].starts_with("Proposals round 1."), "{question}");
+        assert!(lines[1].starts_with("Read \"3b\":"), "{question}");
+        assert!(lines[2].starts_with("Round 1: 2 open."), "{question}");
+    }
+
+    #[test]
+    fn a_problem_of_several_lines_becomes_one_line() {
+        let mut made = draft("a");
+        made.problem = String::from("part:\n- one\n- two");
+        made.alternatives = draft("b").alternatives;
+        let round = Round::next(
+            1,
+            "Today:\n\n- runs go on\r\n- and cost",
+            vec![],
+            0,
+            vec![made],
+        )
+        .expect("first round");
+        assert_eq!(round.problem(), Some("Today: - runs go on - and cost"));
+        assert_eq!(
+            round.proposals()[0].problem.as_deref(),
+            Some("part: - one - two")
+        );
+        assert_eq!(
+            ask(&round, None).lines().next(),
+            Some("Proposals round 1. The problem: Today: - runs go on - and cost")
+        );
+    }
+
+    #[test]
+    fn the_longest_question_stays_short() {
+        let answered = |padding: usize| read(&ten(), &format!("up to 4 {}", "r".repeat(padding)));
+        let spare = READ_LINE_LIMIT - ask_length(&answered(1).summary_line());
+        let previous = answered(1 + spare);
+        assert_eq!(ask_length(&ask_read_line(&previous)), READ_LINE_LIMIT);
+        let longest = "\u{1f600}".repeat(MAX_ROUND_PROBLEM / 2);
+        let carried = long_round().proposals().to_vec();
+        let round = Round::next(200, &longest, carried, 10, vec![]).expect("round");
+        let file = format!("{}-r200.md", "t".repeat(52));
+        assert_eq!(file.len(), 60, "the longest file name the bound assumes");
+        let question = render_question(&round, Some(&previous), &file);
+        assert!(question.contains(&longest), "{question}");
+        let length = ask_length(&question);
+        assert!(length <= 950, "{length}: {question}");
+        assert_eq!(
+            Round::next(2, &format!("{longest}x"), vec![], 0, vec![draft("a")]),
+            Err(ProposalError::RoundProblemTooLong(MAX_ROUND_PROBLEM + 1))
+        );
+    }
+
+    #[test]
+    fn a_missing_or_overlong_problem_is_refused_with_what_to_write() {
+        let next = |problem: &str, made: Draft| Round::next(2, problem, vec![], 0, vec![made]);
+        for problem in ["", "  \n ", "fine\n## Heading"] {
+            assert_eq!(next(problem, draft("a")), Err(ProposalError::RoundProblem));
+        }
+        let long = "x".repeat(MAX_ROUND_PROBLEM + 1);
+        assert_eq!(
+            next(&long, draft("a")),
+            Err(ProposalError::RoundProblemTooLong(MAX_ROUND_PROBLEM + 1))
+        );
+        assert!(next(&"\u{e9}".repeat(MAX_ROUND_PROBLEM), draft("a")).is_ok());
+        for problem in ["", "  ", "fine\n## Heading"] {
+            let mut made = draft("a");
+            made.problem = problem.to_owned();
+            assert_eq!(next(INTRO, made), Err(ProposalError::Problem { number: 1 }));
+        }
+        for refusal in [
+            ProposalError::RoundProblem,
+            ProposalError::RoundProblemTooLong(501),
+            ProposalError::Problem { number: 1 },
+        ] {
+            let message = refusal.to_string();
+            for part in [
+                "`problem`",
+                "what happens today",
+                "who or what it affects",
+                "is needed",
+            ] {
+                assert!(message.contains(part), "{part}: {message}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_carried_proposal_keeps_its_problem_or_goes_without() {
+        let mut kept = proposal(2, 0);
+        kept.problem = Some(String::from("still broken"));
+        let round = Round::next(2, INTRO, vec![proposal(1, 0), kept], 2, vec![draft("a")])
+            .expect("next round");
+        let problems: Vec<Option<&str>> = round
+            .proposals()
+            .iter()
+            .map(|proposal| proposal.problem.as_deref())
+            .collect();
+        assert_eq!(problems, [None, Some("still broken"), Some("broken a")]);
+        assert_eq!(round.piece(&[2]).problem(), Some(INTRO));
+        let text = render_report(&round, None);
+        assert!(text.contains("\n\n1. **statement 1**\n\n"), "{text}");
+        assert!(text.contains("2. Problem: still broken"), "{text}");
+    }
+
+    #[test]
+    fn a_round_stored_without_problems_renders_and_reads() {
+        let round = round_of(&[1, 2], 1);
+        let report = render_report(&round, None);
+        assert!(
+            report.starts_with("2 open\n\n1. **statement 1**"),
+            "{report}"
+        );
+        assert!(!report.contains("roblem"), "{report}");
+        assert!(ask(&round, None).starts_with("Round 1: 2 open."));
+        assert_eq!(read(&round, "accept").open_count(), 0);
     }
 
     fn with_alternatives(count: usize) -> Draft {
@@ -1419,13 +1659,26 @@ mod tests {
     fn a_new_proposal_with_one_or_two_alternatives_is_refused() {
         for count in [1, 2] {
             assert_eq!(
-                Round::next(2, vec![proposal(1, 0)], 1, vec![with_alternatives(count)]),
+                Round::next(
+                    2,
+                    INTRO,
+                    vec![proposal(1, 0)],
+                    1,
+                    vec![with_alternatives(count)]
+                ),
                 Err(ProposalError::TooFewAlternatives { number: 2, count })
             );
         }
         for count in [0, 3, 4] {
             assert!(
-                Round::next(2, vec![proposal(1, 0)], 1, vec![with_alternatives(count)]).is_ok(),
+                Round::next(
+                    2,
+                    INTRO,
+                    vec![proposal(1, 0)],
+                    1,
+                    vec![with_alternatives(count)]
+                )
+                .is_ok(),
                 "{count}"
             );
         }
@@ -1436,6 +1689,7 @@ mod tests {
         assert_eq!(
             Round::next(
                 1,
+                INTRO,
                 vec![],
                 0,
                 vec![with_alternatives(0), with_alternatives(0)]
@@ -1445,6 +1699,7 @@ mod tests {
         assert!(
             Round::next(
                 1,
+                INTRO,
                 vec![],
                 0,
                 vec![with_alternatives(0), with_alternatives(3)]
@@ -1454,6 +1709,7 @@ mod tests {
         assert!(
             Round::next(
                 2,
+                INTRO,
                 vec![],
                 0,
                 vec![with_alternatives(0), with_alternatives(0)]
@@ -1466,7 +1722,7 @@ mod tests {
     fn a_matching_letter_prefix_is_stripped() {
         let mut made = with_alternatives(3);
         made.alternatives = ["A: one", "b. two", "C: three"].map(String::from).to_vec();
-        let round = Round::next(2, vec![proposal(1, 0)], 1, vec![made]).expect("round");
+        let round = Round::next(2, INTRO, vec![proposal(1, 0)], 1, vec![made]).expect("round");
         let texts: Vec<&str> = round.proposals()[1]
             .alternatives
             .iter()
@@ -1508,7 +1764,7 @@ mod tests {
         assert_eq!(strip_letter_prefix("a: x", 'A'), "x");
         let mut made = with_alternatives(3);
         made.alternatives[0] = String::from("A: ");
-        assert!(Round::next(2, vec![proposal(1, 0)], 1, vec![made]).is_err());
+        assert!(Round::next(2, INTRO, vec![proposal(1, 0)], 1, vec![made]).is_err());
     }
 
     #[test]
@@ -1516,6 +1772,7 @@ mod tests {
         assert!(
             Round::next(
                 1,
+                INTRO,
                 vec![],
                 0,
                 vec![with_alternatives(0), with_alternatives(4)]
@@ -1525,6 +1782,7 @@ mod tests {
         assert_eq!(
             Round::next(
                 1,
+                INTRO,
                 vec![],
                 0,
                 vec![with_alternatives(1), with_alternatives(0)]
@@ -1546,7 +1804,7 @@ mod tests {
     fn too_many_alternatives_in_a_draft_are_refused() {
         let mut big = draft("a");
         big.alternatives = (0..5).map(|n| n.to_string()).collect();
-        assert!(Round::next(2, vec![proposal(1, 0)], 1, vec![big]).is_err());
+        assert!(Round::next(2, INTRO, vec![proposal(1, 0)], 1, vec![big]).is_err());
     }
 
     #[test]

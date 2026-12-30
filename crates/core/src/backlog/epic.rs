@@ -274,7 +274,10 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
          ## The grill\n\n\
          Research until you have an opinion and answer your own questions. Then put every open choice to the user as \
          proposals rounds, until none is open: call `proposals` (4 to 10 statements, 1 is the floor for a late round, ordered by how much \
-         of the plan a pushback would change, each with a background: the reasoning, then 3+ alternatives A, B, C with trade-offs; yes/no \
+         of the plan a pushback would change; give the round a `problem` (at most 500 characters: what happens today, \
+         who or what it affects, \
+         why a decision is needed) and each proposal its own `problem`, a `background` with only why the recommended, and 3+ alternatives \
+         A, B, C with trade-offs; yes/no \
          needs none; round 1: the variants of the whole approach), print the `report` it returns as it is, send its file with \
          `SendUserFile`, send a `PushNotification`, then ask its `ask_question`, unchanged, in `AskUserQuestion` headed `Proposals` \
          with its options (`Accept all and implement (Recommended)`, `Park`, `Drop`). \

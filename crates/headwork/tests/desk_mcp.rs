@@ -316,22 +316,22 @@ fn config_edit_logs_as_the_desk() {
 #[test]
 fn the_desk_puts_a_round_of_proposals_without_a_task() {
     let mut w = world();
-    let two = json!({ "proposals": [
-        { "statement": "One", "background": "Because." },
-        { "statement": "Two", "background": "Because.", "alternatives": ["Else", "Other", "Third"] },
+    let two = json!({ "problem": "Runs go on.", "proposals": [
+        { "problem": "Broken.", "statement": "One", "background": "Because." },
+        { "problem": "Broken.", "statement": "Two", "background": "Because.", "alternatives": ["Else", "Other", "Third"] },
     ] });
-    let thin = json!({ "proposals": [
-        { "statement": "One", "background": "Because." },
-        { "statement": "Two", "background": "Because.", "alternatives": ["Else", "Other"] },
+    let thin = json!({ "problem": "Runs go on.", "proposals": [
+        { "problem": "Broken.", "statement": "One", "background": "Because." },
+        { "problem": "Broken.", "statement": "Two", "background": "Because.", "alternatives": ["Else", "Other"] },
     ] });
     let (is_error, text) = w.desk("proposals", &thin);
     assert!(
         is_error && text.contains("at least 3 alternatives"),
         "{text}"
     );
-    let plain = json!({ "proposals": [
-        { "statement": "One", "background": "Because." },
-        { "statement": "Two", "background": "Because." },
+    let plain = json!({ "problem": "Runs go on.", "proposals": [
+        { "problem": "Broken.", "statement": "One", "background": "Because." },
+        { "problem": "Broken.", "statement": "Two", "background": "Because." },
     ] });
     let (is_error, text) = w.desk("proposals", &plain);
     assert!(

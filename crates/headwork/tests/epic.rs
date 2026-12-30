@@ -3851,12 +3851,13 @@ const PROPOSAL_LABELS: [&str; 3] = ["Accept all and implement (Recommended)", "P
 fn five_proposals() -> Value {
     let one = |n: u32| {
         json!({
+            "problem": format!("Problem {n}."),
             "statement": format!("Statement {n}"),
             "background": format!("Because {n}."),
             "alternatives": [format!("Instead {n}a"), format!("Instead {n}b"), format!("Instead {n}c")],
         })
     };
-    json!({ "proposals": [one(1), one(2), one(3), one(4), one(5)] })
+    json!({ "problem": "Runs go on.", "proposals": [one(1), one(2), one(3), one(4), one(5)] })
 }
 
 impl World {
@@ -4008,7 +4009,7 @@ fn the_proposals_tool_stores_a_round_and_refuses_a_second_before_the_reply() {
     let (is_error, text) = w.worker(
         &analyzer,
         "proposals",
-        &json!({ "proposals": [{ "statement": "Only one", "background": "Why." }] }),
+        &json!({ "problem": "Runs go on.", "proposals": [{ "problem": "Broken.", "statement": "Only one", "background": "Why." }] }),
     );
     assert!(
         is_error && text.contains("variants of the whole approach"),
@@ -4017,9 +4018,9 @@ fn the_proposals_tool_stores_a_round_and_refuses_a_second_before_the_reply() {
     let (is_error, text) = w.worker(
         &analyzer,
         "proposals",
-        &json!({ "proposals": [
-            { "statement": "A", "background": "Why." },
-            { "statement": "B", "background": " " },
+        &json!({ "problem": "Runs go on.", "proposals": [
+            { "problem": "Broken.", "statement": "A", "background": "Why." },
+            { "problem": "Broken.", "statement": "B", "background": " " },
         ] }),
     );
     assert!(is_error && text.contains("background"), "{text}");
@@ -4065,7 +4066,7 @@ fn the_proposals_tool_stores_a_round_and_refuses_a_second_before_the_reply() {
         headwork::ops::digest::digest(&w.store, &w.config).unwrap()
     );
     assert!(
-        digest.contains("5 open. Pick an option"),
+        digest.contains("Proposals round 1. The problem: Runs go on."),
         "the open ask shows its first line: {digest}"
     );
     let (is_error, text) = w.worker(&analyzer, "proposals", &five_proposals());
@@ -4087,6 +4088,27 @@ fn the_proposals_tool_stores_a_round_and_refuses_a_second_before_the_reply() {
     );
 }
 
+#[test]
+fn a_call_from_an_older_tool_description_is_told_what_to_add() {
+    let mut w = world();
+    let (_, analyzer) = w.analyze_plain("Old description");
+    let one =
+        json!({ "statement": "Only one", "background": "Why.", "alternatives": ["a", "b", "c"] });
+    for (args, expected) in [
+        (json!({ "proposals": [one] }), "a top-level `problem`"),
+        (
+            json!({ "problem": "Runs go on.", "proposals": [one] }),
+            "proposal 1: give its `problem`",
+        ),
+    ] {
+        let (is_error, text) = w.worker(&analyzer, "proposals", &args);
+        assert!(
+            is_error && text.contains(expected) && text.contains("what happens today"),
+            "{text}"
+        );
+    }
+}
+
 fn long_proposals() -> Value {
     let proposals: Vec<Value> = (1..=10)
         .map(|n| {
@@ -4095,13 +4117,14 @@ fn long_proposals() -> Value {
                 .map(|way| format!("{way} {n}: {}", "trade-off ".repeat(40)))
                 .collect();
             json!({
+                "problem": format!("Problem {n}."),
                 "statement": format!("Statement {n}: {}", "detail ".repeat(100)),
                 "background": format!("Why {n}: {}", "reason ".repeat(100)),
                 "alternatives": alternatives,
             })
         })
         .collect();
-    json!({ "proposals": proposals })
+    json!({ "problem": "Runs go on.", "proposals": proposals })
 }
 
 #[test]
@@ -4147,7 +4170,11 @@ fn a_long_round_is_one_report_and_one_short_question() {
         state.status,
         headwork_adapters::host::SidebarStatus::Pending
     );
-    assert!(state.message.contains("10 open"), "{}", state.message);
+    assert!(
+        state.message.contains("Proposals round 1."),
+        "{}",
+        state.message
+    );
     w.proposals_hook(
         &analyzer,
         headwork::ops::hook::HookEvent::PostToolUse,
@@ -4169,8 +4196,8 @@ fn a_long_round_is_one_report_and_one_short_question() {
 fn a_round_of_one_proposal_is_parked_and_takes_no_more_asks() {
     let mut w = world();
     let (id, analyzer) = w.analyze_plain("Park it");
-    let one = json!({ "proposals": [
-        { "statement": "Only one", "background": "Why.", "alternatives": ["a", "b", "c"] },
+    let one = json!({ "problem": "Runs go on.", "proposals": [
+        { "problem": "Broken.", "statement": "Only one", "background": "Why.", "alternatives": ["a", "b", "c"] },
     ] });
     let round = w.put_round(&analyzer, &one);
     assert_eq!(round["open"], json!(1));
@@ -4206,15 +4233,16 @@ fn replies_are_read_by_the_hook_and_the_next_round_carries_the_open_ones() {
     );
     let next = w.put_round(
         &analyzer,
-        &json!({ "proposals": [{ "statement": "Statement 6", "background": "New." }] }),
+        &json!({ "problem": "Runs go on.", "proposals": [{ "problem": "Broken.", "statement": "Statement 6", "background": "New." }] }),
     );
     assert_eq!(next["round"], json!(2));
     assert_eq!(next["open"], json!(3), "4, 5 and the new one");
     let report = next["report"].as_str().unwrap();
     for numbered in [
-        "4. **Statement 4**",
-        "5. **Statement 5**",
-        "6. **Statement 6**",
+        "4. Problem: Problem 4.",
+        "5. Problem: Problem 5.",
+        "6. Problem: Broken.",
+        "**Proposal: Statement 6**",
     ] {
         assert!(
             report.contains(numbered),
@@ -4223,17 +4251,17 @@ fn replies_are_read_by_the_hook_and_the_next_round_carries_the_open_ones() {
     }
     let question = next["ask_question"].as_str().unwrap();
     assert!(
-        question.starts_with("Read \"3b\""),
-        "the read-as line opens the round: {question}"
+        question.starts_with("Proposals round 2.") && question.contains("\nRead \"3b\""),
+        "the problem, then the read-as line: {question}"
     );
     w.reply(&analyzer, &next, "accept up to 6");
     let body = w.proposals_output(id);
     assert!(body.contains("5. Statement 5 \u{2014} accepted"), "{body}");
     let third = w.put_round(
         &analyzer,
-        &json!({ "proposals": [
-        { "statement": "Statement 7", "background": "New." },
-        { "statement": "Statement 8", "background": "New." },
+        &json!({ "problem": "Runs go on.", "proposals": [
+        { "problem": "Broken.", "statement": "Statement 7", "background": "New." },
+        { "problem": "Broken.", "statement": "Statement 8", "background": "New." },
     ], "keep_open": false }),
     );
     assert_eq!(
@@ -4248,7 +4276,11 @@ fn replies_are_read_by_the_hook_and_the_next_round_carries_the_open_ones() {
     );
     let body = w.proposals_output(id);
     assert!(body.contains("Not read"), "{body}");
-    let fourth = w.worker_ok(&analyzer, "proposals", &json!({ "proposals": [] }));
+    let fourth = w.worker_ok(
+        &analyzer,
+        "proposals",
+        &json!({ "problem": "Runs go on.", "proposals": [] }),
+    );
     assert_eq!(
         fourth["open"],
         json!(2),
@@ -4278,7 +4310,10 @@ fn analysis_finish_waits_for_open_proposals_until_implement_or_a_park() {
         is_error && text.contains("proposals 4, 5 are still open"),
         "{text}"
     );
-    let next = w.put_round(&analyzer, &json!({ "proposals": [] }));
+    let next = w.put_round(
+        &analyzer,
+        &json!({ "problem": "Runs go on.", "proposals": [] }),
+    );
     w.reply(&analyzer, &next, "Accept all and implement (Recommended)");
     let finished = w.worker_ok(&analyzer, "analysis_finish", &finish);
     assert_eq!(finished["pick"], json!("go"));

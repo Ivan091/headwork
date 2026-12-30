@@ -31,9 +31,12 @@ pub const PROPOSALS_DIR: &str = "proposals";
 /// One new proposal as the `proposals` tool takes it.
 #[derive(Debug, Clone, Deserialize)]
 pub struct NewProposal {
+    /// The part of the round's problem that this choice settles; a missing one is refused with what to write.
+    #[serde(default)]
+    pub problem: String,
     /// What is proposed.
     pub statement: String,
-    /// The reasoning, shown folded.
+    /// The reasons for the recommendation, shown folded.
     pub background: String,
     /// The alternatives' texts, lettered A to D by position.
     #[serde(default)]
@@ -222,7 +225,7 @@ fn file_path(env: &Env<'_>, task: Option<&Task>, session: &str, round: u32) -> S
         .replace('\\', "/")
 }
 
-/// Stores a new round for the calling session and writes its Markdown file.
+/// Stores a new round, introduced by `problem`, for the calling session and writes its Markdown file.
 ///
 /// Refused while the newest round is unanswered. The new proposals are numbered after the
 /// highest used, the open ones are carried when `keep_open`, and the item's output is rebuilt.
@@ -234,7 +237,7 @@ pub fn submit(
     store: &mut Store,
     env: &Env<'_>,
     (task, session): (Option<&Task>, &str),
-    new: &[NewProposal],
+    (problem, new): (&str, &[NewProposal]),
     keep_open: bool,
 ) -> Result<Submitted> {
     let owner = owner(store, task, session)?;
@@ -260,13 +263,14 @@ pub fn submit(
     let drafts = new
         .iter()
         .map(|proposal| Draft {
+            problem: proposal.problem.clone(),
             statement: proposal.statement.clone(),
             background: proposal.background.clone(),
             alternatives: proposal.alternatives.clone(),
         })
         .collect();
     let number = flow.newest().map_or(1, |newest| newest.round.number() + 1);
-    let round = Round::next(number, carried, flow.highest_used(), drafts)?;
+    let round = Round::next(number, problem, carried, flow.highest_used(), drafts)?;
     let dir = env.home.root().join(PROPOSALS_DIR);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = file_path(env, task, session, number);
