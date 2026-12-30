@@ -11,7 +11,7 @@ option. A user who had not followed the task could not decide from that.
   today, who or what it affects, why a decision is needed. The same refusal reaches a session that loaded the old tool
   description. Code checks that the text exists, its length and that no line starts with `## `, not its quality.
 - **Order.** Read-as line, the round's problem, the open count, then per proposal: problem, statement, alternatives, "Why this".
-- **The question** holds the round's problem in full. Its first line is `Proposals round N. The problem: ...`, because the
+- **The question** holds the round's problem in full. Both texts are kept as one line (whitespace collapsed). Its first line is `Proposals round N. The problem: ...`, because the
   sidebar, `ask-push`, `digest` and `inbox` show only that line; the read-as line comes second.
 - **Stored rounds** have neither text, still read and print as before. No store migration: rounds are JSON events.
 

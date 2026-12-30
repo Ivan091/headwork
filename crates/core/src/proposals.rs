@@ -242,6 +242,10 @@ fn strip_letter_prefix(text: &str, letter: char) -> String {
     }
 }
 
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn clean_text(text: &str) -> bool {
     !text.trim().is_empty() && !text.lines().any(|line| line.starts_with("## "))
 }
@@ -317,10 +321,10 @@ impl Round {
         highest_used: u8,
         drafts: Vec<Draft>,
     ) -> Result<Self, ProposalError> {
-        let problem = problem.trim();
         if !clean_text(problem) {
             return Err(ProposalError::RoundProblem);
         }
+        let problem = one_line(problem);
         let length = problem.chars().count();
         if length > MAX_ROUND_PROBLEM {
             return Err(ProposalError::RoundProblemTooLong(length));
@@ -357,13 +361,13 @@ impl Round {
                 .collect();
             proposals.push(Proposal {
                 number: highest,
-                problem: Some(draft.problem.trim().to_owned()),
+                problem: Some(one_line(&draft.problem)),
                 statement: draft.statement,
                 background: draft.background,
                 alternatives,
             });
         }
-        let round = Self::new(number, proposals)?.with_problem(Some(problem.to_owned()));
+        let round = Self::new(number, proposals)?.with_problem(Some(problem));
         if number == 1 && !has_variants {
             return Err(ProposalError::FirstRoundWithoutVariants);
         }
@@ -811,7 +815,6 @@ fn render_round(
         let statement = proposal.statement.trim();
         match &proposal.problem {
             Some(problem) => {
-                let problem = problem.split_whitespace().collect::<Vec<_>>().join(" ");
                 let indent = " ".repeat(number.to_string().len() + 2);
                 blocks.push(format!("{number}. Problem: {problem}"));
                 blocks.push(format!("{indent}**Proposal: {statement}**"));
@@ -1533,6 +1536,45 @@ mod tests {
         assert!(lines[0].starts_with("Proposals round 1."), "{question}");
         assert!(lines[1].starts_with("Read \"3b\":"), "{question}");
         assert!(lines[2].starts_with("Round 1: 2 open."), "{question}");
+    }
+
+    #[test]
+    fn a_problem_of_several_lines_becomes_one_line() {
+        let mut made = draft("a");
+        made.problem = String::from("part:\n- one\n- two");
+        made.alternatives = draft("b").alternatives;
+        let round = Round::next(
+            1,
+            "Today:\n\n- runs go on\r\n- and cost",
+            vec![],
+            0,
+            vec![made],
+        )
+        .expect("first round");
+        assert_eq!(round.problem(), Some("Today: - runs go on - and cost"));
+        assert_eq!(
+            round.proposals()[0].problem.as_deref(),
+            Some("part: - one - two")
+        );
+        assert_eq!(
+            ask(&round, None).lines().next(),
+            Some("Proposals round 1. The problem: Today: - runs go on - and cost")
+        );
+    }
+
+    #[test]
+    fn the_longest_question_stays_short() {
+        let previous = read(&ten(), &format!("up to 4 {}", "really ".repeat(100)));
+        let longest = "x".repeat(MAX_ROUND_PROBLEM);
+        let round =
+            Round::next(2, &longest, long_round().proposals().to_vec(), 10, vec![]).expect("round");
+        let question = render_question(
+            &round,
+            Some(&previous),
+            "headwork-i1137-proposals-show-problem-before-r200.md",
+        );
+        assert!(question.contains(&longest), "{question}");
+        assert!(ask_length(&question) < 1000, "{question}");
     }
 
     #[test]
