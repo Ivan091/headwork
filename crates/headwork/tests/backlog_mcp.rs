@@ -929,6 +929,41 @@ fn a_childs_task_stores_only_a_note_with_a_body_on_its_epic() {
 }
 
 #[test]
+fn a_past_link_to_a_child_does_not_open_its_epic() {
+    let mut w = world();
+    let epic = w.add_shaped(
+        "Epic",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let child = w.add_shaped(
+        "Child",
+        &ItemShape {
+            parent: Some(epic),
+            ..ItemShape::default()
+        },
+    );
+    w.plain_worker("moved", "Current work");
+    let task = w.store.find_task("demo-moved").unwrap().unwrap();
+    w.store
+        .count_respawn(child, None, task.id, Actor::User)
+        .unwrap();
+    assert_eq!(w.store.task_items(task.id.0).unwrap().past, vec![child]);
+    let (is_error, text) = w.worker_tool(
+        "demo-moved",
+        "item_output_add",
+        &json!({ "id": epic, "kind": "note", "title": "N", "body": "x" }),
+    );
+    assert!(
+        is_error && text.contains("your task does not work on item") && !text.contains("on epic"),
+        "{text}"
+    );
+    assert_eq!(w.store.item_outputs(epic).unwrap().current.len(), 0);
+}
+
+#[test]
 fn a_childs_note_on_its_epic_replaces_only_its_own() {
     let mut w = world();
     let (epic, ..) = child_world(&mut w);
