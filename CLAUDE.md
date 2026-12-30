@@ -109,9 +109,15 @@ so every worktree of a clone uses it). `scripts/check.sh` fails when a commit si
 
 Never commit to `master`. Each change goes on a kebab-case branch, with single-line Conventional Commits and no AI
 attribution, through a pull request, then is merged. Before pushing, run
-`headwork gate run cpu -- bash scripts/check.sh --quick` and `headwork gate run cpu -- cargo test -p <crate>` for the
-crates you changed; the guard rule `heavy-ungated` refuses the bare forms in worker sessions, though `check.sh` run bare
-also gates itself. It runs the `scripts/test-*.sh` tests only when `scripts/`, `.github/` or `.githooks/` differ from `master`, or in CI
+`headwork gate run cpu -- bash scripts/check.sh --quick` and, also through `headwork gate run cpu --`, only the tests of
+what the change touched: the tests you added or changed, a test file, or a module or name filter, for example
+`headwork gate run cpu -- cargo test -p headwork --test cli` or
+`headwork gate run cpu -- cargo test -p headwork-core --lib gate::`. Do not run a whole crate, several crates or the
+workspace here; GitHub's gate runs them on the pull request
+(`docs/decisions/2026-12-30-touched-tests-before-a-push.md`). A wider run here is right in two cases: a failure GitHub
+reported, to reproduce it (that test only), and Windows-only code (`#[cfg(windows)]`), whose touched tests run here
+because the Linux gate only lints them. The guard rule `heavy-ungated` refuses the bare forms in worker sessions, though
+`check.sh` run bare also gates itself. `check.sh` runs the `scripts/test-*.sh` tests only when `scripts/`, `.github/` or `.githooks/` differ from `master`, or in CI
 (`docs/decisions/2026-12-26-script-tests-when-scripts-change.md`). The required gate is GitHub Actions: `.github/workflows/gate.yml` runs every test that builds on Linux (`#[cfg(windows)]` tests are only linted), on pull requests and master pushes: `checks-linux` (`scripts/check.sh --quick`, doctests), `clippy-windows-on-linux`, and `build-linux` with `test-linux`, a nextest archive in two hash partitions (profile `ci`, junit per partition), closed by a summary job `gate` (`scripts/gate-results.sh`); a ruleset on `master` refuses a merge
 until the `gate` check passes. All the tests on Windows and macOS run in `.github/workflows/full.yml`: nightly, inside a release, and by hand (`gh workflow run full.yml --ref <branch>`; do that before merging a change to behaviour that differs by system). A break the nightly finds blocks merges (`docs/operations.md`, "Master red"). A pull request whose base is not `master` fails it, so none lands on a side branch. Wait for the checks and merge with one command, `headwork wait --checks <url> --merge`, run with
 `run_in_background`; on a failed check (exit 4) read `gh run view <id> --log-failed`, fix, push and run it again. A push to `master` publishes nothing; a release is made only on the user's word (`headwork release`, or the `release` tool: the desk and the console when the user asks, a worker after an `Allow` ask naming `headwork release`; never raw `gh workflow run release.yml`), which waits for the gate, runs the full Windows and macOS tests unless `full.yml` is green on that exact commit, builds and publishes
