@@ -2081,7 +2081,7 @@ impl<'b> Run<'_, 'b> {
             .find(|pr| pr.state == merged)
             .ok_or_else(|| anyhow::anyhow!("no merged pull request is recorded for the task"))?;
         let text = self.t.git.pr_text_by_url(&pr.url)?;
-        let item = super::outputs::item_of(self.store, task, None)?;
+        let item = super::outputs::item_of(self.store, task, None, false)?.id;
         let title = format!("Merged pull request #{} (written by the tick)", pr.number);
         let body = format!("{}\n\n{text}", pr.url);
         let created_by = self.actor().to_string();

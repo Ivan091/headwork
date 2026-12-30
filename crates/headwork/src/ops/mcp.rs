@@ -210,7 +210,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
         name: "item_output_add",
         description: concat!(
             "Store an output on a backlog item. It goes on your task's item (no `id`); a reviewer's on the item of the task it ",
-            "reviews; a task linked to an epic may name the epic or a child in `id`. ",
+            "reviews; an epic's task may name it or a child in `id`, a child's task its epic for a `note`. ",
             "Give `body`, or `path` alone to store that file's text. A preview or render needs an existing `path`: it is ",
             "referenced, not copied. A body with a `path` under the writable notes folders is exported to that file. The same ",
             "kind and path (or title) replaces the older output, which stays in the history."
@@ -2142,10 +2142,18 @@ impl<'a> Server<'a> {
     fn item_output_add(&mut self, session: &str, args: &Value) -> Result<String> {
         let task = self.own_task(session)?;
         let named = args.get("id").and_then(Value::as_i64);
-        let item = super::outputs::item_of(self.store, &task, named)
+        let bare_note = args.get("kind").and_then(Value::as_str) == Some(OutputKind::Note.as_str())
+            && args.get("body").and_then(Value::as_str).is_some()
+            && args.get("path").and_then(Value::as_str).is_none();
+        let item = super::outputs::item_of(self.store, &task, named, bare_note)
             .map_err(|error| anyhow!("item_output_add: {error:#}"))?;
+        let replaces = if item.parent_epic {
+            headwork_store::Replaces::Own
+        } else {
+            headwork_store::Replaces::ByKind
+        };
         let by = task.name.to_string();
-        self.add_output(item, Some(&task), &by, args)
+        self.add_output(item.id, Some(&task), &by, args, replaces)
     }
 
     /// Stores the output of an `item_output_add` call on `item`: by `task`'s session, or by the console or a desk.
@@ -2155,6 +2163,7 @@ impl<'a> Server<'a> {
         task: Option<&Task>,
         created_by: &str,
         args: &Value,
+        rule: headwork_store::Replaces,
     ) -> Result<String> {
         let kind: OutputKind = text(args, "kind")?.parse()?;
         let title = text(args, "title")?;
@@ -2189,7 +2198,7 @@ impl<'a> Server<'a> {
                 url: optional("url"),
                 meta: args.get("meta").filter(|meta| !meta.is_null()),
                 created_by,
-                replaces: headwork_store::Replaces::ByKind,
+                replaces: rule,
             },
         )?;
         let replaced = self

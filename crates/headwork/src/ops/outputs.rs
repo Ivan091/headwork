@@ -96,12 +96,17 @@ pub struct OutputTargets {
     pub default: Option<i64>,
     /// Every item the task may name, ascending.
     pub allowed: Vec<i64>,
+    /// The epics of the task's own live items that are not in `allowed`, ascending: a `note` with a `body` may go
+    /// there through the MCP tool and nothing else may. Empty for a reviewer part.
+    pub parents: Vec<i64>,
     /// The items linked to the task itself, now or before.
     pub own: TaskItems,
 }
 
-/// The items `task` may store outputs on: its own, for a reviewer part those of the task it reviews (its default), and
-/// for a task linked to or exploring an epic that epic and its children.
+/// The items `task` may store outputs on.
+///
+/// Its own, for a reviewer part those of the task it reviews (its default), and for a task linked to or exploring an
+/// epic that epic and its children. The epics of its live items come apart, in [`OutputTargets::parents`].
 ///
 /// # Errors
 ///
@@ -132,9 +137,17 @@ pub fn output_targets(store: &Store, task: &Task) -> Result<OutputTargets> {
         default = items.single().or(default);
         allowed.extend(items.live.iter().chain(&items.past));
     }
+    let mut parents = BTreeSet::new();
+    if task.kind != REVIEW_KIND {
+        for id in &own.live {
+            parents.extend(store.backlog_item(*id)?.parent);
+        }
+    }
+    parents.retain(|epic| !allowed.contains(epic));
     Ok(OutputTargets {
         default,
         allowed: allowed.into_iter().collect(),
+        parents: parents.into_iter().collect(),
         own,
     })
 }
@@ -147,22 +160,56 @@ fn numbered(ids: &[i64]) -> String {
         .join(", ")
 }
 
-/// The item a task's output goes to: `named` when [`output_targets`] allows it, else their default.
+/// The item [`item_of`] picked for an output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputItem {
+    /// The item.
+    pub id: i64,
+    /// Whether it is allowed only as the epic of the task's item, for a note.
+    pub parent_epic: bool,
+}
+
+/// The item a task's output goes to: `named` when [`output_targets`] allows it, else their default. `bare_note` says the
+/// output is a `note` with a `body` and no `path`, the one thing a parent epic takes.
 ///
 /// # Errors
 ///
-/// Fails, naming the allowed items, when `named` is not one of them, or none is named and there is no default.
-pub fn item_of(store: &Store, task: &Task, named: Option<i64>) -> Result<i64> {
+/// Fails, naming what is allowed, when `named` may not take the output, or none is named and there is no default.
+pub fn item_of(
+    store: &Store,
+    task: &Task,
+    named: Option<i64>,
+    bare_note: bool,
+) -> Result<OutputItem> {
     let targets = output_targets(store, task)?;
     if targets.allowed.is_empty() {
         bail!("your task is linked to no backlog item; ask the user");
     }
     let allowed = numbered(&targets.allowed);
+    let own_item = |id| OutputItem {
+        id,
+        parent_epic: false,
+    };
     match named {
-        Some(id) if targets.allowed.contains(&id) => Ok(id),
-        Some(id) => bail!("your task does not work on item #{id}; you may add to {allowed}"),
+        Some(id) if targets.allowed.contains(&id) => Ok(own_item(id)),
+        Some(id) if targets.parents.contains(&id) && bare_note => Ok(OutputItem {
+            id,
+            parent_epic: true,
+        }),
+        Some(id) if targets.parents.contains(&id) => bail!(
+            "item #{id} is the epic of your item: only a `note` with a `body` and no `path` may go there; \
+             you may add anything to {allowed}"
+        ),
+        Some(id) if targets.parents.is_empty() => {
+            bail!("your task does not work on item #{id}; you may add to {allowed}")
+        }
+        Some(id) => bail!(
+            "your task does not work on item #{id}; you may add to {allowed}, and a `note` with a `body` on epic {}",
+            numbered(&targets.parents)
+        ),
         None => targets
             .default
+            .map(own_item)
             .ok_or_else(|| anyhow!(no_default(&targets.own, &allowed))),
     }
 }

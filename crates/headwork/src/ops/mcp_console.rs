@@ -938,7 +938,13 @@ impl Server<'_> {
                 let Some(item) = args.get("id").and_then(Value::as_i64) else {
                     bail!("item_output_add: `id` is required: the backlog item to store on");
                 };
-                self.add_output(item, None, role.as_str(), args)
+                self.add_output(
+                    item,
+                    None,
+                    role.as_str(),
+                    args,
+                    headwork_store::Replaces::ByKind,
+                )
             }
             "backlog_list" => self.backlog_list(args),
             "migrate_list" => self.migrate_list(args),

@@ -404,13 +404,17 @@ pub enum Replaces {
     /// The current one of the same kind and title, whatever the kind: a rendering its caller rebuilds, such as an
     /// analyzer's grill answers.
     SameTitle,
+    /// As [`Replaces::ByKind`], but only the writing task's own: a note a child's task leaves on its epic.
+    Own,
 }
 
 /// Whether an output of `kind` without a path replaces an earlier one of the same title under `replaces`.
 const fn supersedes_by_title(kind: OutputKind, replaces: Replaces) -> bool {
     match replaces {
         Replaces::SameTitle => true,
-        Replaces::ByKind => !matches!(kind, OutputKind::Decision | OutputKind::ReviewSummary),
+        Replaces::ByKind | Replaces::Own => {
+            !matches!(kind, OutputKind::Decision | OutputKind::ReviewSummary)
+        }
     }
 }
 
@@ -452,7 +456,7 @@ pub(crate) fn add_output_with(
     let url = new.url.map(str::trim).filter(|url| !url.is_empty());
     let title = new.title.trim();
     require_item(tx, new.item_id)?;
-    let own_only = is_review_task(tx, new.task_id)?;
+    let own_only = rule == Replaces::Own || is_review_task(tx, new.task_id)?;
     let replaced: Option<i64> = match path {
         None if !supersedes_by_title(new.kind, rule) => None,
         _ => tx
