@@ -21,8 +21,8 @@ is `{dir}`.
 - On a backlog item, start with `item_show` (it, epic; `include`); read an output in full with `item_output_show`. Attach yours with `item_output_add`.
 - Name a file to open as `<file:///...>` or `[name](file:///...)`, never bare text (not clickable).
 - Proceed without asking where the brief or defaults decide; record open choices in the decisions.
-- Two or more open choices: a proposals round (`proposals`, print its `report` as is, `SendUserFile`, `PushNotification`, `ask_question` in
-  `AskUserQuestion` headed `Proposals`; 3+ variants A, B, C with trade-offs). `Park`: stop, `item_block` `decision`
+- 2+ open choices: a proposals round (`proposals`, print `report` as is, `SendUserFile`, `PushNotification`, `ask_question` in
+  `AskUserQuestion` headed `Proposals`; `problem`, then 3+ A, B, C and costs). `Park`: stop, `item_block` `decision`
   (`parked at proposals round N`), `done` `partial`. `Drop`: report `dropped by the user`, stop, `done` `partial`.
 - One choice: ask with `AskUserQuestion`: concrete options (2+), never "needs changes" or
   "other", recommendation first, marked `(Recommended)`; send a `PushNotification` just before. headwork shows the

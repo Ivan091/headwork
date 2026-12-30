@@ -18,8 +18,10 @@ use crate::grill::analysis_start;
 use crate::queries::insert_event;
 use crate::{Store, StoreError, TaskId};
 
-/// The event of a round put to the user: `{"task", "item"?, "round", "proposals": [{"number", "statement", "background",
-/// "alternatives": [text]}], "question"}`.
+/// The event of a round put to the user.
+///
+/// `{"task", "item"?, "round", "problem"?, "proposals": [{"number", "problem"?, "statement", "background",
+/// "alternatives": [text]}], "question"}`. A round stored before the problem texts has neither.
 pub const EVENT_PROPOSALS_ROUND: &str = "proposals-round";
 
 /// The event of the user's reply to a round, as the hook read it: `{"task", "item"?, "round", "reply": {"kind", "text"},
@@ -61,6 +63,7 @@ fn round_json(round: &Round) -> Value {
         .map(|proposal| {
             json!({
                 "number": proposal.number,
+                "problem": proposal.problem,
                 "statement": proposal.statement,
                 "background": proposal.background,
                 "alternatives": proposal.alternatives.iter().map(|alt| alt.text.clone()).collect::<Vec<_>>(),
@@ -70,8 +73,12 @@ fn round_json(round: &Round) -> Value {
     json!(proposals)
 }
 
-fn round_from(number: u32, proposals: &Value) -> Option<Round> {
-    let list = proposals.as_array()?;
+fn text_at(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn round_from(number: u32, data: &Value) -> Option<Round> {
+    let list = data.get("proposals")?.as_array()?;
     let mut parsed = Vec::with_capacity(list.len());
     for entry in list {
         let alternatives = entry
@@ -88,12 +95,14 @@ fn round_from(number: u32, proposals: &Value) -> Option<Round> {
             .collect::<Option<Vec<_>>>()?;
         parsed.push(Proposal {
             number: u8::try_from(entry.get("number")?.as_u64()?).ok()?,
+            problem: text_at(entry, "problem"),
             statement: entry.get("statement")?.as_str()?.to_owned(),
             background: entry.get("background")?.as_str()?.to_owned(),
             alternatives,
         });
     }
-    Round::new(number, parsed).ok()
+    let round = Round::new(number, parsed).ok()?;
+    Some(round.with_problem(text_at(data, "problem")))
 }
 
 fn reply_json(reply: &Reply) -> Value {
@@ -191,6 +200,7 @@ impl Store {
                 "task": task.map(|task| task.0),
                 "item": item,
                 "round": round.number(),
+                "problem": round.problem(),
                 "proposals": round_json(round),
                 "question": question,
             }),
@@ -250,7 +260,7 @@ impl Store {
             .into_iter()
             .filter_map(|data| {
                 let number = u32::try_from(data.get("round")?.as_u64()?).ok()?;
-                let round = round_from(number, data.get("proposals")?)?;
+                let round = round_from(number, &data)?;
                 let replies = decided
                     .iter()
                     .filter(|reading| {
@@ -258,10 +268,7 @@ impl Store {
                     })
                     .filter_map(piece_from)
                     .collect();
-                let question = data
-                    .get("question")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
+                let question = text_at(&data, "question");
                 Some(StoredRound {
                     round,
                     question,
@@ -276,5 +283,30 @@ const fn split(owner: ProposalsOwner<'_>) -> (Option<TaskId>, Option<i64>) {
     match owner {
         ProposalsOwner::Task(task, item) => (Some(task), item),
         ProposalsOwner::Session(_) => (None, None),
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_round_stored_without_the_problem_keys_reads_and_is_answered() {
+        let stored = json!({ "round": 1, "proposals": [
+            { "number": 1, "statement": "S", "background": "B", "alternatives": ["a"] },
+        ] });
+        let round = round_from(1, &stored).unwrap();
+        assert_eq!(round.problem(), None);
+        assert_eq!(round.proposals()[0].problem, None);
+        let answered = PieceReply {
+            numbers: vec![1],
+            reply: Reply::Text("1a".to_owned()),
+        };
+        let reading = read_pieces(&round, &[answered]).unwrap();
+        assert_eq!(reading.decisions(), [(1, Decision::Alternative('A'))]);
     }
 }
