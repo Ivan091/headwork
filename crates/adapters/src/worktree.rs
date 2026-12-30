@@ -2,6 +2,7 @@
 
 pub mod kept;
 
+use crate::branches::{again_while_ref_lost, lost_ref_race};
 use crate::spawn::Logged;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -271,7 +272,8 @@ impl Worktrees {
 
     /// Fetches the remote the main checkout's branch tracks, so a pull request merged since the last fetch counts as
     /// landed. Returns `false`, fetching nothing, when that branch tracks no remote. The fetch never prompts: ssh runs
-    /// in batch mode with the user's own ssh program ([`crate::ssh::batch_command_in`]).
+    /// in batch mode with the user's own ssh program ([`crate::ssh::batch_command_in`]). A fetch that lost a ref to
+    /// another fetch of the repository ([`lost_ref_race`]) is run again.
     ///
     /// # Errors
     ///
@@ -301,12 +303,17 @@ impl Worktrees {
             return Ok(false);
         }
         let shown = format!("git fetch --quiet {remote}");
-        self.output(
-            Command::new("git")
-                .args(["fetch", "--quiet", remote])
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_SSH_COMMAND", self.ssh_command()),
-            &shown,
+        again_while_ref_lost(
+            || {
+                self.output(
+                    Command::new("git")
+                        .args(["fetch", "--quiet", remote])
+                        .env("GIT_TERMINAL_PROMPT", "0")
+                        .env("GIT_SSH_COMMAND", self.ssh_command()),
+                    &shown,
+                )
+            },
+            |ran| matches!(ran, Err(WorktreeError::Failed { output, .. }) if lost_ref_race(output)),
         )?;
         Ok(true)
     }
