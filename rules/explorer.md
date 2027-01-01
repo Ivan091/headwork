@@ -37,7 +37,8 @@
   a `PushNotification`, `ask_question` in `AskUserQuestion` headed `Proposals` with the options `Accept all and implement (Recommended)`, `Park` and `Drop`; each `problem`, then at least three alternatives A, B, C, each with its trade-off (`B: refuse thin drafts — 250 lines, enforced`), a plain yes/no needs none, round 1 offers the variants of the whole approach), until none is open, instead of leaving open questions in the plan file;
   a re-plan explorer does the same. Commit and push it there as that grant allows (not when it lies in headwork's home), then store it with `item_output_add` (kind `plan`, that path).
 - Create the children with `plan_add`. Each brief stands alone as a worker brief: a `Goal:` line, what to change, how to
-  tell it is done. Give each its `kind` (default `code`), `model`, `review` level (0 to 3), `migration`, `scene` and `after` for its order; a
+  tell it is done. Give each its `kind` (default `code`), `model`, `review` level (0 to 3; where the project's `CLAUDE.md` names review levels, follow it),
+  `migration`, `scene` and `after` for its order; a
   dependency may be any item, inside the epic or not. A child is of the epic's project unless `project` names another project headwork runs (it then runs on that
   repository's default branch), and its `kind` is one of
   `[epics] kinds` (`code` and `explore` by default).
@@ -66,7 +67,8 @@
   each task that does; headwork holds a second such task of the project until the first closes.
 - A `headwork` feature in a frozen area (`docs/charter.md`): a proposal names the area; the brief carries
   `Freeze: go by the user, <date> (#<item>)`.
-- Plan `review` for each task. Name `model` only when it differs from the flag table's (the default model; Opus for
+- Plan `review` for each task; where the project's `CLAUDE.md` names review levels, follow it.
+  Name `model` only when it differs from the flag table's (the default model; Opus for
   `explore` and review 3). Leave `close`, `merge` and `effort` out unless the item or the user says otherwise: the table fills them.
 - Send the draft plan file with `SendUserFile`, then research until you have an opinion and answer your own questions, then put every open choice
   to the user as proposals rounds until none is open: `proposals` (4 to 10 statements, 1 is the floor for a late round, ordered by how

@@ -99,6 +99,19 @@ The user's global rules in `~/.claude/AGENTS.md` apply. The points that matter m
 - Tests: table tests for every transition and guard, `proptest` for random event sequences, store tests on in-memory
   databases, CLI tests on a temporary `HEADWORK_HOME`.
 
+## Review level of a headwork task
+
+For whoever plans a task of this repository (analyzer, epic explorer, lead). It wins over the level table in the lead
+rules here, applies to this repository only, and gives way to the user's own words.
+
+- Level 1 is the default.
+- Level 2 only when the change alters how one of these areas behaves: the store (a migration, or how stored data is
+  written); what a guard or a hook allows or refuses; concurrency (locks, queues, the tick loop, session recovery);
+  release and update. Only passing through their files (`hook.rs`, `tick.rs`, a store query) is level 1.
+- An MCP tool change is level 1 unless it also changes one of those areas. Concurrency is level 2, not 3. Level 3 is for
+  security, or when the user asks for it.
+- In doubt, level 1. A plan that picks level 2 names the area and the behaviour it changes in one sentence.
+
 ## Delivery
 
 Commits and pull request bodies carry no AI attribution (`Co-Authored-By: Claude`, `Claude-Session:` trailers,

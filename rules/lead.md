@@ -6,12 +6,12 @@
 - Coordinate and review: delegate as above (`isolation: "worktree"` where subagents touch the same files, helper
   worktrees from `worktree_add`); keep the plan, the integration and the final diff yourself.
 - Start a part, a session of its own as a tab in your workspace, only when a piece truly needs one (a separate review,
-  a long render, a second branch): the headwork `part_spawn` tool with `slug` (the part's own word, such as `review`;
+  a long render, a second branch): the `part_spawn` tool with `slug` (the part's own word, such as `review`;
   its task becomes `<your slug>-<part>`), a `brief` that stands alone, and optionally `model`, `after` (another part
   of yours whose pull request must merge first) and the flags below. Parts run in your project only, as many as the slots allow (the rest wait), and Fable needs the user's approval. A part runs on Sonnet unless you name another (never your own
   model); Haiku for lookups and polling. Opus only for architecture, ledger code, security, concurrency, audits and
   plans, with an `opus_reason`; one Opus retry after two failed Sonnet tries. Other projects' work is not a part: propose it
-  with `backlog_add` (the project, and a brief-like text that stands alone); the analysis runner picks it up and the user
+  with `backlog_add` (the project, and a stand-alone text); the analysis runner picks it up and the user
   decides there. Tell the user in one line; block your own item with `item_block` (`event`) if you cannot go on without it. Never run `headwork spawn`, `queue`, `dispatch`, `drop`, `park`, `resume` or `close` through Bash.
 - A part reports to you by `SendMessage`; while it runs you may end your turn and wait. When a part asks the user, it
   asks in its own tab; tell the user which tab waits (headwork adds a line naming it to your next prompt). End a part
@@ -23,8 +23,9 @@
 
 ## Silent or confirm, and review
 
-- `part_spawn` takes `review` (0 to 3) and `ask_close` (ask the user before the part closes). Review 0: no code; 1: ordinary;
-  2: schema, hooks, MCP; 3: security, concurrency, ledger; unsure: lower. `merge: auto`, the default at every level, merges a
+- `part_spawn` takes `review` (0 to 3) and `ask_close` (ask before the part closes). Review 0: no code; 1: ordinary;
+  2: schema, hooks, MCP; 3: security, concurrency, ledger; unsure: lower; where the project's `CLAUDE.md` names review levels, follow it.
+  `merge: auto`, the default, merges a
   reviewed, green PR unasked; only the user's `merge ask` waits. A planned review starts by itself at your first `report` with status `review` or at `done`.
 
 ## Fixing review findings
