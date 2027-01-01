@@ -187,6 +187,21 @@ pub struct Doctor<'a> {
     pub smoke: bool,
 }
 
+/// [`doctor`] of this machine, as `headwork doctor` and the `doctor` tool run it.
+#[must_use]
+pub fn on_this_machine(home: &Home, exe: &Path, claude_dir: &Path) -> DoctorReport {
+    doctor(&Doctor {
+        home,
+        exe,
+        claude_dir,
+        probe: &SystemProbe,
+        disks: &headwork_adapters::disk::SystemDisks,
+        host: super::configured_host,
+        platform: Platform::current(),
+        smoke: std::env::var_os(SMOKE_VAR).is_some_and(|value| value == "1"),
+    })
+}
+
 /// Runs every check.
 #[must_use]
 pub fn doctor(d: &Doctor<'_>) -> DoctorReport {

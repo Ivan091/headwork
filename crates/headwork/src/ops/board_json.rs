@@ -54,6 +54,10 @@ pub fn board_value(
     let mut value = serde_json::to_value(&board)?;
     if let Some(object) = value.as_object_mut() {
         object.insert("standing".to_owned(), Value::Array(standing));
+        object.insert(
+            "dispatch_waiting".to_owned(),
+            serde_json::to_value(store.dispatch_waiting()?)?,
+        );
         if let Some(line) = super::gate::board_line(home, &config.gates) {
             object.insert(
                 "gates".to_owned(),

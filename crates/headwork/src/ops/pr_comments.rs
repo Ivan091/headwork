@@ -27,6 +27,53 @@ use super::epic::spawn_with_brief;
 use super::resume::TaskOutcome;
 use super::{Env, park};
 
+/// The comments `headwork comment list` and the `comment_list` tool show: of the task `name`, or of every task; `all`
+/// adds the ones that do not count.
+///
+/// # Errors
+///
+/// Fails when no task has that name, or on the store's failure.
+pub fn listed(store: &Store, name: Option<&str>, all: bool) -> Result<Vec<PrCommentRow>> {
+    let task = name
+        .map(|name| {
+            store
+                .find_task(name)?
+                .map(|task| task.id)
+                .with_context(|| format!("no task named `{name}`"))
+        })
+        .transpose()?;
+    Ok(store.listed_pr_comments(task, all)?)
+}
+
+/// Where a comment stands, in one word or a few.
+#[must_use]
+pub fn state_word(row: &PrCommentRow) -> String {
+    row.dismissed.map_or_else(
+        || {
+            if row.counts() {
+                row.state().to_string()
+            } else {
+                format!("not counting ({})", row.skipped.as_deref().unwrap_or("?"))
+            }
+        },
+        |reason| format!("dismissed ({reason})"),
+    )
+}
+
+/// The comments as JSON.
+#[must_use]
+pub fn json_rows(rows: &[PrCommentRow]) -> Vec<serde_json::Value> {
+    rows.iter()
+        .map(|row| {
+            serde_json::json!({
+                "id": row.id, "task": row.task.0, "pr": row.pr_url, "number": row.pr_number,
+                "kind": row.kind.as_str(), "author": row.author, "state": state_word(row),
+                "body": row.body,
+            })
+        })
+        .collect()
+}
+
 /// What the stage could not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {

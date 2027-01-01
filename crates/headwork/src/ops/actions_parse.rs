@@ -4,8 +4,8 @@
 //! here reads a store, a file or a socket.
 
 use headwork_core::backlog::{
-    BacklogDate, BacklogOwner, BlockReason, ItemKind, LimitedField, LoopChange, check_length,
-    check_scene, parse_scene,
+    BacklogDate, BacklogOwner, BlockReason, DepNeeds, ItemKind, LimitedField, LoopChange,
+    check_length, check_scene, parse_scene,
 };
 use headwork_core::{CloseMode, Effort, MergeMode, Model};
 use headwork_store::{BacklogEdit, ItemPlan, ItemShape};
@@ -178,6 +178,8 @@ struct EditBody {
 #[serde(deny_unknown_fields)]
 struct DependBody {
     on: Vec<i64>,
+    #[serde(default)]
+    installed: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -282,6 +284,11 @@ impl WriteAction {
                 Ok(Self::Depend {
                     id,
                     on: ids(depend.on)?,
+                    needs: if depend.installed {
+                        DepNeeds::Installed
+                    } else {
+                        DepNeeds::Merged
+                    },
                 })
             }
             WritePath::Undepend { id } => {
@@ -296,8 +303,14 @@ impl WriteAction {
             }
             WritePath::Block { id } => {
                 let block: BlockBody = serde_json::from_slice(body).map_err(bad)?;
-                if !matches!(block.reason, BlockReason::Decision | BlockReason::Event) {
-                    return Err(Refused::new(400, "a block is for a decision or an event"));
+                if !matches!(
+                    block.reason,
+                    BlockReason::Decision | BlockReason::Event | BlockReason::Paused
+                ) {
+                    return Err(Refused::new(
+                        400,
+                        "a block is `decision`, `event` or `paused`",
+                    ));
                 }
                 let note = words(Some(block.note), LimitedField::Note)?
                     .ok_or_else(|| Refused::new(400, "a block needs a note"))?;

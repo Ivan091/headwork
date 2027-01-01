@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use headwork_core::backlog::{
     self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
     BacklogStatus, BlockReason, DepNeeds, ItemBrief, ItemKind, ItemStatus, LimitedField,
@@ -519,6 +519,19 @@ pub fn relate(
     }
     let items = store.relate_backlog_items(id, other, relation, env.actor)?;
     Ok(changed(&<[BacklogItem; 2]>::from(items)))
+}
+
+/// The other item and the relation of `--see-also` or `--duplicate-of`, exactly one of which is given.
+///
+/// # Errors
+///
+/// Fails when both or neither are given.
+pub fn relation_of(see_also: Option<i64>, duplicate_of: Option<i64>) -> Result<(i64, Relation)> {
+    match (see_also, duplicate_of) {
+        (Some(other), None) => Ok((other, Relation::SeeAlso)),
+        (None, Some(other)) => Ok((other, Relation::DuplicateOf)),
+        _ => bail!("give one of `see_also` (`--see-also`) and `duplicate_of` (`--duplicate-of`)"),
+    }
 }
 
 /// Who moves an item for the guard, from who acts.

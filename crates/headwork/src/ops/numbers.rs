@@ -20,6 +20,9 @@ use headwork_store::{
     ByModel, LongWait, Loss, RoleDelegation, Store, TaskId, ToolCounts, UsageQuery,
 };
 use serde::Serialize;
+use std::path::Path;
+
+use super::Env;
 
 /// Where the baseline starts: the first day the numbers are read from when `--since` is not given.
 pub const BASELINE_SINCE: &str = "2026-11-14";
@@ -537,6 +540,63 @@ fn loop_table(text: &mut String, projects: &[ProjectWeek]) {
         );
     }
     text.push('\n');
+}
+
+/// [`report`], reading the transcripts under `claude_dir` changed since the last read first when `read`.
+///
+/// # Errors
+///
+/// As [`usage::ingest`](super::usage::ingest) and [`report`].
+pub fn read_and_report(
+    store: &mut Store,
+    claude_dir: &Path,
+    prices: &UsageConfig,
+    since: Option<&str>,
+    read: bool,
+) -> Result<NumbersReport> {
+    if read {
+        super::usage::ingest(store, &super::usage::transcripts(claude_dir), false)?;
+    }
+    report(store, prices, since)
+}
+
+/// Stores the last finished week of `report` as a note output on the backlog item `item`, titled with this machine's
+/// name, and says so.
+///
+/// # Errors
+///
+/// Fails when no week finished, or when the output is refused.
+pub fn record(
+    store: &mut Store,
+    env: &Env<'_>,
+    report: &NumbersReport,
+    item: i64,
+) -> Result<String> {
+    let week = last_finished(report)?;
+    let machine = env.config.machine.name.as_deref().unwrap_or("this machine");
+    let title = format!("Weekly numbers {} on {machine}", week.week);
+    let body = week_markdown(week);
+    let meta = serde_json::json!({ "machine": machine, "week": week });
+    let added = super::outputs::add(
+        store,
+        env,
+        &super::outputs::OutputRequest {
+            item_id: item,
+            task_id: None,
+            kind: headwork_core::backlog::OutputKind::Note,
+            title: &title,
+            body: Some(&body),
+            path: None,
+            url: None,
+            meta: Some(&meta),
+            created_by: env.actor.as_str(),
+            replaces: headwork_store::Replaces::SameTitle,
+        },
+    )?;
+    Ok(format!(
+        "stored output {} `{title}` on #{item}",
+        added.output.id
+    ))
 }
 
 /// One week as a Markdown section, for the terminal and for the ticket output.

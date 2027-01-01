@@ -293,6 +293,8 @@ pub enum WriteAction {
         id: i64,
         /// The dependencies.
         on: Vec<i64>,
+        /// Whether each is waited for until merged, or until installed.
+        needs: headwork_core::backlog::DepNeeds,
     },
     /// Remove one dependency of an item.
     Undepend {
@@ -785,7 +787,9 @@ fn act(
             cancelled(&outcomes)
         }
         WriteAction::Edit { id, edit } => changed(&backlog::edit(store, env, *id, edit)?),
-        WriteAction::Depend { id, on } => changed(&backlog::depend(store, env, *id, on)?),
+        WriteAction::Depend { id, on, needs } => {
+            changed(&backlog::depend_needing(store, env, *id, on, *needs)?)
+        }
         WriteAction::Undepend { id, on } => changed(&backlog::undepend(store, env, *id, *on)?),
         WriteAction::Block { id, reason, note } => {
             changed(&backlog::block(store, env, None, *id, *reason, Some(note))?)

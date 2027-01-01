@@ -34,7 +34,18 @@ enum Tier {
 const TOOLS: &[(&str, Tier, &str)] = &[
     ("jobs", Tier::Desk, "job_status"),
     ("job start", Tier::Worker, "job_start"),
-    ("job forget", Tier::Worker, "job_forget"),
+    ("dispatch", Tier::Desk, "board"),
+    ("dispatch status", Tier::Desk, "board"),
+    ("gate status", Tier::Desk, "board"),
+    ("review yield", Tier::Desk, "review_show"),
+    ("migrate show", Tier::Desk, "migrate_list"),
+    ("config check", Tier::Desk, "config_show"),
+    ("project list", Tier::Desk, "config_show"),
+    ("control list", Tier::Desk, "status"),
+    ("limit show", Tier::Desk, "limit"),
+    ("limit set", Tier::Desk, "limit"),
+    ("limit clear", Tier::Desk, "limit"),
+    ("shadow-report", Tier::Desk, "log"),
     ("backlog", Tier::Desk, "backlog_list"),
     ("backlog show", Tier::Desk, "item_show"),
     ("backlog output add", Tier::Desk, "item_output_add"),
@@ -56,6 +67,13 @@ const RENAMED: &[(&str, &str, Tier, &str, &str)] = &[
     ("recap", "write", Tier::Worker, "recap", "text"),
     ("report", "link", Tier::Worker, "report", "links"),
     ("release", "no-update", Tier::Desk, "release", "update"),
+    (
+        "migrate list",
+        "no-fetch",
+        Tier::Desk,
+        "migrate_list",
+        "fetch",
+    ),
     (
         "backlog output add",
         "body-file",
@@ -85,6 +103,11 @@ const RENAMED: &[(&str, &str, Tier, &str, &str)] = &[
 const EXCEPTIONS: &[(&str, Option<&str>, &str)] = &[
     ("*", Some("json"), "a tool answers in its own form"),
     ("*", Some("home"), "a session's home is its environment's"),
+    (
+        "doctor",
+        Some("claude-dir"),
+        "the machine's own Claude folder",
+    ),
     (
         "*",
         Some("despite-pause"),
@@ -283,52 +306,7 @@ const EXCEPTIONS: &[(&str, Option<&str>, &str)] = &[
 ];
 
 /// Gaps found and not closed yet: command, option (`None`: the whole command), what is missing.
-const KNOWN_GAPS: &[(&str, Option<&str>, &str)] = &[
-    ("board", Some("items"), "the board's columns"),
-    ("dispatch", None, "the pause's state"),
-    ("dispatch status", None, "the pause's state"),
-    ("comment list", None, "the user's pull request comments"),
-    ("review yield", None, "what the reviews found"),
-    (
-        "migrate list",
-        Some("no-fetch"),
-        "`fetch` is off by default, the command fetches",
-    ),
-    ("migrate show", None, "one note in full"),
-    ("backlog", Some("unread"), "the unread filter"),
-    ("backlog list", Some("unread"), "the unread filter"),
-    (
-        "backlog depend",
-        Some("installed"),
-        "waiting for the install",
-    ),
-    ("backlog relate", None, "see-also and duplicate notes"),
-    ("backlog done", None, "mark an item done"),
-    ("config check", None, "its own tool or `config_show`"),
-    ("config show", Some("origin"), "where each key comes from"),
-    (
-        "config show",
-        Some("defaults"),
-        "every key with its default",
-    ),
-    ("project list", None, "the projects"),
-    ("gate status", None, "the gate slots"),
-    ("console", Some("model"), "the model of a new console"),
-    ("console", Some("effort"), "the effort of a new console"),
-    ("control list", None, "the live desks and consoles"),
-    ("desk", Some("model"), "the model of a new desk"),
-    ("desk", Some("effort"), "the effort of a new desk"),
-    ("doctor", None, "the install check"),
-    ("limit show", None, "the column limits"),
-    ("limit set", None, "the column limits"),
-    ("limit clear", None, "the column limits"),
-    ("shadow-report", None, "the would-deny events"),
-    ("usage", Some("backfill"), "reading every transcript again"),
-    ("usage", Some("no-read"), "the stored totals only"),
-    ("usage", Some("gaps"), "what transcripts cannot show"),
-    ("usage", Some("stalls"), "the quiet gaps"),
-    ("numbers", None, "headwork's leverage per week"),
-];
+const KNOWN_GAPS: &[(&str, Option<&str>, &str)] = &[];
 
 /// Values the command line takes and the tool's enum leaves out: command, option, value, reason.
 const REFUSED_VALUES: &[(&str, &str, &str, &str)] = &[];

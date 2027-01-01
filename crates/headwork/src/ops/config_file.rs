@@ -6,6 +6,7 @@ use std::fmt;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
+use std::fmt::Write as _;
 use toml::{Table, Value};
 
 use crate::home::Home;
@@ -226,4 +227,13 @@ pub fn show_defaults(home: &Home) -> Result<Vec<ShownKey>> {
         );
     }
     Ok(shown.into_values().collect())
+}
+
+/// The keys as `headwork config show` prints them: key, layer and value, one line each.
+#[must_use]
+pub fn keys_text(keys: &[ShownKey]) -> String {
+    keys.iter().fold(String::new(), |mut text, key| {
+        let _ = writeln!(text, "{}\t{}\t{}", key.key, key.layer, key.value);
+        text
+    })
 }
