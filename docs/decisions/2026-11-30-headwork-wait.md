@@ -29,4 +29,5 @@
 - A lead's live part is not a wait target: the part's message wakes the lead.
 - `--checks` exits 0 when the checks settled, passed or failed, and says which on stdout; the lead reads the line. No
   check reported yet keeps waiting, and a pull request merged or closed first ends it (merged 0, closed 2).
+  Failed checks exit 4 since 2027-01-01 (`2027-01-01-wait-checks-exit-4.md`).
 - Reviewer leads (kind `review`) are left out; their own `review-unfinished` rule governs them.

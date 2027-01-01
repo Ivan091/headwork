@@ -148,6 +148,8 @@ impl PrRef {
 pub enum Outcome {
     /// The event happened; the line says what.
     Holds(String),
+    /// The event happened with a failed result; the line says what.
+    Failed(String),
     /// Not yet: look again later.
     Pending,
     /// The event can no longer be told, or never could; the reason says why.
@@ -283,11 +285,21 @@ pub fn pr_merged(number: i64, state: PullState) -> Outcome {
     }
 }
 
+/// The line that reports failed checks of the pull request at `url`, with how to read why.
+#[must_use]
+pub fn checks_failed<S: std::borrow::Borrow<str>>(names: &[S], url: &str) -> String {
+    format!(
+        "checks failed: {}; `gh pr checks {url}` links each run, `gh run view <id> --log-failed` reads its log; rebase only if its base \
+         already has the fix",
+        names.join(", ")
+    )
+}
+
 /// The checks of a pull request settled, as `--checks N` reads it.
 ///
 /// No check reported yet keeps waiting. A pull request that merged or closed before its checks settled ends the wait.
 #[must_use]
-pub fn checks_settled(number: i64, state: PullState, checks: &[CheckFact]) -> Outcome {
+pub fn checks_settled(number: i64, url: &str, state: PullState, checks: &[CheckFact]) -> Outcome {
     let settled = !checks.is_empty()
         && checks
             .iter()
@@ -298,11 +310,11 @@ pub fn checks_settled(number: i64, state: PullState, checks: &[CheckFact]) -> Ou
             .filter(|check| check.bucket == CheckBucket::Fail)
             .map(|check| check.name.as_str())
             .collect();
-        return Outcome::Holds(if failed.is_empty() {
-            "checks passed".to_owned()
+        return if failed.is_empty() {
+            Outcome::Holds("checks passed".to_owned())
         } else {
-            format!("checks failed: {}", failed.join(", "))
-        });
+            Outcome::Failed(checks_failed(&failed, url))
+        };
     }
     pr_merged(number, state)
 }
@@ -602,6 +614,7 @@ mod tests {
     #[test]
     fn checks_settle_with_pass_or_fail_and_no_checks_keep_waiting() {
         use CheckBucket::{Fail, Pass, Pending, Skipped};
+        const URL: &str = "https://example.test/pull/7";
         let cases = [
             (PullState::Open, vec![], Outcome::Pending),
             (
@@ -617,7 +630,7 @@ mod tests {
             (
                 PullState::Open,
                 vec![check("a", Pass), check("b", Fail), check("c", Fail)],
-                holds("checks failed: b, c"),
+                Outcome::Failed(checks_failed(&["b", "c"], URL)),
             ),
             (
                 PullState::Merged,
@@ -632,12 +645,12 @@ mod tests {
             (
                 PullState::Merged,
                 vec![check("a", Fail)],
-                holds("checks failed: a"),
+                Outcome::Failed(checks_failed(&["a"], URL)),
             ),
         ];
         for (state, checks, expected) in cases {
             assert_eq!(
-                checks_settled(7, state, &checks),
+                checks_settled(7, URL, state, &checks),
                 expected,
                 "{state} {checks:?}"
             );
