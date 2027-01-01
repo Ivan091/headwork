@@ -614,6 +614,7 @@ A failure worth telling (deterministic at once, transient from its third attempt
 
 `gate.yml` tests on Linux only, on pull requests and pushes to master: every test that builds there, plus clippy for the
 Windows target, which checks `#[cfg(windows)]` code and tests but runs none of them. Those tests run only in `full.yml`.
+A pull request that changes only docs builds and tests nothing (`docs/decisions/2027-01-01-shorter-gate-runs.md`).
 `full.yml` runs every test on Windows (three partitions) and macOS: every night (06:00 UTC, on master), by hand, and
 inside a release (`docs/decisions/2026-12-23-linux-gate-full-runs.md`).
 

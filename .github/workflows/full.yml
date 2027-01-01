@@ -47,9 +47,6 @@ jobs:
             target/debug/headwork.exe
           retention-days: 1
           if-no-files-found: error
-      - name: doctests and rules text sizes
-        shell: bash
-        run: bash scripts/check.sh --doc-tests
       - name: drop the test home from the cache
         if: always()
         shell: bash
@@ -76,7 +73,7 @@ jobs:
         run: bash scripts/system-temp.sh snapshot
       - name: tests, partition ${{ matrix.partition }} of 3
         shell: bash
-        run: bash scripts/check.sh --archive nextest.tar.zst --partition hash:${{ matrix.partition }}/3 --no-doc-tests
+        run: bash scripts/check.sh --archive nextest.tar.zst --partition hash:${{ matrix.partition }}/3
       - name: tests left the real home alone
         if: always()
         shell: bash

@@ -54,4 +54,22 @@ judge() {
 judge gate gate 'base-is-master checks-linux clippy-windows-on-linux build-linux test-linux'
 judge full full 'build-windows test-windows macos'
 
+docs() {
+  local build=$1 tests=$2 output=$3
+  printf '{"checks-linux":{"result":"success","outputs":{}},"build-linux":{"result":"%s","outputs":{%s}},' "$build" "$output"
+  printf '"test-linux":{"result":"%s","outputs":{}}}' "$tests"
+}
+
+yes='"docs_only":"true"'
+expect 0 "$(docs success skipped "$yes")" 'tests skipped for a docs only change'
+expect 1 "$(docs success skipped '')" 'tests skipped without the output'
+expect 1 "$(docs success skipped '"docs_only":"false"')" 'tests skipped for a change that is not docs only'
+expect 1 "$(docs failure skipped "$yes")" 'tests skipped after a failed build'
+expect 1 "$(docs success failure "$yes")" 'tests failed while the output says docs only'
+expect 1 "$(docs success cancelled "$yes")" 'tests cancelled while the output says docs only'
+expect 1 "$(docs skipped skipped "$yes")" 'build skipped'
+other='"checks-linux":{"result":"skipped","outputs":{}}'
+build='"build-linux":{"result":"success","outputs":{"docs_only":"true"}}'
+expect 1 "{$other,$build}" 'another job skipped on a docs only change'
+
 echo "gate results tests passed"

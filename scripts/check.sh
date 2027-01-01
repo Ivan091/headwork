@@ -8,13 +8,9 @@ quick=false
 partition=
 archive=
 bad=false
-doc_tests=true
-only_doc_tests=false
 while (( $# )); do
   case "$1" in
     --quick) quick=true ;;
-    --doc-tests) only_doc_tests=true ;;
-    --no-doc-tests) doc_tests=false ;;
     --tier)
       [[ -n "${2:-}" ]] || bad=true
       shift || true
@@ -37,7 +33,7 @@ while (( $# )); do
   shift || true
 done
 if [[ "$bad" == true ]]; then
-  printf "usage: scripts/check.sh [--quick] [--partition hash:N/M] [--archive FILE] [--doc-tests] [--no-doc-tests]
+  printf "usage: scripts/check.sh [--quick] [--partition hash:N/M|slice:N/M] [--archive FILE]
 "
   exit 2
 fi
@@ -137,13 +133,6 @@ run_script_tests() {
   printf '%s script tests passed\n' "${#tests[@]}"
 }
 
-run_doc_tests() {
-  step "cargo test --doc"
-  cargo test --workspace --locked --doc
-  step "rules text sizes"
-  cargo test -p headwork --locked --test hooks every_role_text_stays -- --nocapture 2>&1 | grep -E '^rules size:'
-}
-
 report_space() {
   printf '\nspace %s:\n' "$1"
   df -h target/tmp target || true
@@ -197,17 +186,7 @@ run_tests() {
   end_temp_check
   step "tests ended no process and closed no host session of the machine"
   end_refused_check
-  if [[ "$doc_tests" == true && ( -z "$partition" || "${partition##*:}" == 1/* ) ]]; then
-    run_doc_tests
-  fi
 }
-
-if [[ "$only_doc_tests" == true ]]; then
-  test_env
-  run_doc_tests
-  printf '\ndoc tests passed\n'
-  exit 0
-fi
 
 if [[ -n "$archive" ]]; then
   run_tests
@@ -289,6 +268,9 @@ if ! cargo run -q --locked -p headwork -- config reference | diff -u docs/refere
   printf 'docs/reference.md is stale: regenerate it with `headwork config reference > docs/reference.md`\n'
   exit 1
 fi
+
+step "no doctests"
+git ls-files -z -- '*.rs' | xargs -0 bash scripts/no-doctests.sh
 
 step "test temporary folders"
 bare=$(git ls-files -- 'crates/*.rs' | grep -vE '/test_tmp\.rs$|/tests/common/mod\.rs$' | xargs awk '
