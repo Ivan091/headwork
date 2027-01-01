@@ -84,6 +84,38 @@ fn the_printed_path_is_a_link_only_when_asked_for_or_on_a_terminal() {
 }
 
 #[test]
+fn a_relative_path_is_shown_as_given_and_linked_to_its_absolute_target() {
+    let home = home_with_fixture();
+    let output = Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .args(["snapshot", "--out", "a b.md"])
+        .current_dir(home.path())
+        .env("HEADWORK_HOME", home.path())
+        .env("HEADWORK_CLAUDE_JSON", home.path().join(".claude.json"))
+        .env("HEADWORK_CLAUDE_DIR", home.path().join(".claude"))
+        .env("FORCE_HYPERLINK", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    let folder = home.path().file_name().unwrap().to_str().unwrap();
+    assert!(said.starts_with("\x1b]8;;file:///"), "{said:?}");
+    assert!(
+        said.contains(&format!("/{folder}/a%20b.md\x1b\\a b.md\x1b]8;;\x1b\\ (")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn json_carries_no_escape_codes_when_links_are_forced() {
+    let home = home_with_fixture();
+    let output = headwork_linking(home.path(), &["snapshot", "--json"], Some("1"));
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        !said.contains('\x1b') && !said.contains("\\u001b"),
+        "{said:?}"
+    );
+}
+
+#[test]
 fn out_takes_a_file_or_a_folder() {
     let home = home_with_fixture();
     let out = common::tempdir();

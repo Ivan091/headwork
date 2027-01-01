@@ -91,7 +91,7 @@ environment already sets the variable (`headwork_adapters::runtime::force_hyperl
 files in the two linking forms. A running session gets links after its next park and resume or restart.
 
 headwork's own commands write the OSC 8 link themselves (`headwork::link`) on these lines: the file `headwork snapshot` wrote,
-the results folder and the stored baseline of `headwork eval`, and the log of a `headwork restart` that goes on detached. They
+the results folder and the stored baseline of `headwork eval`, and the log of a `headwork restart` or `headwork control --restart`, `--close` or `restart` that goes on detached. They
 do it on a terminal, and when `FORCE_HYPERLINK` is set to anything but `0` or `false` (the case of a `!` command in Claude
 Code, whose output is captured; Claude Code 2.1.358 passes the link through). Otherwise, and with `0`, they print the plain
 path. `--json` output never carries escape codes, and the MCP `snapshot` tool names the file as `<file:///...>`. Whether a click

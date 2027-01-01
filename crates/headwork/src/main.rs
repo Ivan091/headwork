@@ -5064,8 +5064,9 @@ fn control_session_command(
         })?;
         writeln!(
             out,
-            "{verb} of {} started (process {pid}); its output is in control.log",
-            row.rc_name
+            "{verb} of {} started (process {pid}); its output is in {}",
+            row.rc_name,
+            headwork::link::for_stdout(&home.root().join("control.log"))
         )?;
         return Ok(Some(ExitCode::SUCCESS));
     }
@@ -5117,7 +5118,8 @@ fn control_restart_command(
         })?;
         writeln!(
             out,
-            "control restart started (process {pid}); its output is in control.log"
+            "control restart started (process {pid}); its output is in {}",
+            headwork::link::for_stdout(&home.root().join("control.log"))
         )?;
         return Ok(ExitCode::SUCCESS);
     }

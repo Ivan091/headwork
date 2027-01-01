@@ -80,7 +80,11 @@ pub fn for_stdout(path: &Path) -> String {
             .as_deref(),
         std::io::stdout().is_terminal(),
     );
-    printed(&path.to_string_lossy(), &absolute(path), linked)
+    let mut given = path.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        given = given.replace('\\', "/");
+    }
+    printed(&given, &absolute(path), linked)
 }
 
 /// `path` as a `<file:///...>` autolink, for text a model reads and passes on.
