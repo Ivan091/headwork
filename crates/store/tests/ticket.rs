@@ -671,3 +671,29 @@ fn the_ticket_lists_the_counting_comments_of_its_pull_requests_with_their_state(
         (7, "new", Some("src/a.rs"), Some(4), "me-sim-work")
     );
 }
+
+#[test]
+fn the_pull_request_links_of_an_item_leave_out_the_closed_ones() {
+    let (mut store, config) = store();
+    let id = plain(&mut store, "with pull requests");
+    let worker = task(&mut store, &config, "work");
+    store
+        .move_backlog_item(id, &start(MoveVia::Spawn, Some(worker.id)))
+        .unwrap();
+    let url = |number: i64| format!("https://github.com/o/r/pull/{number}");
+    for (number, state) in [(1, "open"), (2, "closed"), (3, "merged")] {
+        store
+            .record_pr(
+                worker.id,
+                &PrSeen {
+                    repo: "o/r",
+                    number,
+                    url: &url(number),
+                    state,
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+    }
+    assert_eq!(store.item_pr_urls(id).unwrap(), [url(1), url(3)]);
+}

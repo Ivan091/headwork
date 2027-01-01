@@ -739,3 +739,24 @@ fn a_kept_loop_and_its_parts_merge_their_own_pull_requests_so_none_waits() {
         .collect();
     assert_eq!(listed, ["me-sim-released", "me-sim-plain"]);
 }
+
+#[test]
+fn a_stalled_epic_child_finding_carries_its_item_and_reason() {
+    let (mut store, _) = store();
+    store
+        .raise_finding(
+            "epic-child-stalled:9:379",
+            FindingId::EpicChildStalled,
+            None,
+            &serde_json::json!({ "item": 379, "epic": 9, "reason": "kind" }),
+            Actor::Tick,
+        )
+        .unwrap();
+    let findings = store.digest_findings().unwrap();
+    let finding = findings.first().unwrap();
+    assert_eq!(
+        (finding.item, finding.reason.as_deref()),
+        (Some(379), Some("kind")),
+        "item and reason from the detail"
+    );
+}

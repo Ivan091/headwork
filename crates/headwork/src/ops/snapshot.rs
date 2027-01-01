@@ -5,20 +5,24 @@
 //! Nothing here writes to the store, adds an event or runs as a tick stage; only [`write()`] writes a file, and only the
 //! one the user asked for or the stamped file in `<home>/snapshots`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use headwork_core::backlog::{BacklogItem, ItemStatus, goal_line};
+use headwork_core::backlog::{BacklogDate, BacklogItem, ItemKind, ItemStatus};
+use headwork_core::digest::{CommentFact, FindingFact, LostFact, NoteFact};
 use headwork_core::names::is_unsafe_char;
 use headwork_core::snapshot::{
-    AskLine, ItemLine, PlanLine, RECENT_DAYS, SnapshotInput, TaskLine, WaitingPr, render,
+    AskLine, FinishedLine, ItemLine, PrLink, RECENT_DAYS, SnapshotInput, TaskLine, is_recent,
+    render,
 };
 use headwork_core::{Config, TaskShape};
 use headwork_store::{
-    AskRow, BacklogFilter, Board, HISTORY_LIMIT_MAX, HistoryFilter, Store, local_time_now,
+    AskRow, BacklogFilter, Board, HISTORY_LIMIT_MAX, HistoryCursor, HistoryFilter, Store,
+    local_time_now,
 };
 
+use super::digest::{DELAY_MINUTES, LOST_HOURS};
 use crate::home::Home;
 
 /// The folder under the home that holds the snapshots written without `--out`.
@@ -91,68 +95,74 @@ pub fn write(path: &Path, text: &str) -> Result<usize> {
 fn gather(store: &Store, home: &Home, config: &Config, all: bool) -> Result<SnapshotInput> {
     let board = store.board(all)?;
     let items = store.backlog_items(&BacklogFilter::default())?;
-    let ages = store.task_ages()?;
-    let digest = super::digest::digest(store, config)?;
-    let item_of_task: BTreeMap<i64, i64> = items
-        .iter()
-        .filter_map(|item| item.task.as_ref().map(|task| (task.id, item.id)))
-        .collect();
-    let epic_counts = epic_counts(&items);
-    let mut open = Vec::new();
-    for item in items.iter().filter(|item| item.draft.status.is_open()) {
-        let plan = store.backlog_plan(item.id)?;
-        open.push(item_line(item, Some(plan_line(&plan))));
-    }
-    let history = store.backlog_history(&HistoryFilter {
-        within_days: Some(RECENT_DAYS),
-        limit: HISTORY_LIMIT_MAX,
-        ..HistoryFilter::default()
-    })?;
-    let recent = history
-        .items
-        .iter()
-        .map(|row| {
-            let mut line = item_line(&row.item, None);
-            line.finished = Some(row.finished.clone());
-            line
-        })
-        .collect();
+    let today = store.backlog_today()?;
     Ok(SnapshotInput {
         generated_at: local_time_now().unwrap_or_default(),
         version: crate::version::number().to_owned(),
         machine: board.machine.to_string(),
-        dispatch: board.dispatch.line(),
-        live_workers: board.live_workers,
-        waiting_workers: board.waiting_workers,
-        gates: super::gate::board_line(home, &config.gates)
-            .map(|line| line.trim().trim_start_matches("Gates: ").to_owned()),
-        open_findings: board.findings.len(),
-        digest: digest.render(),
+        dispatch: board.dispatch.line().map(|line| clean(&line)),
+        gates: super::gate::counts_line(home, &config.gates),
         asks: asks(&board),
-        waiting_prs: store
-            .digest_prs()?
+        waiting_prs: store.digest_prs()?,
+        lost: store
+            .digest_lost(LOST_HOURS)?
             .into_iter()
-            .map(|fact| WaitingPr {
-                task: fact.task,
-                urls: fact.urls,
+            .map(|lost| LostFact {
+                question: clean(&lost.question),
+                ..lost
             })
             .collect(),
-        all,
-        tasks: tasks(home, config, &board, &ages, &item_of_task),
-        items: open,
-        epic_counts,
-        recent,
+        comments: store
+            .digest_pr_comments(DELAY_MINUTES)?
+            .into_iter()
+            .map(|fact| CommentFact {
+                reason: fact.reason.as_deref().map(clean),
+                ..fact
+            })
+            .collect(),
+        notes: store
+            .digest_notes()?
+            .into_iter()
+            .map(|note| NoteFact {
+                address: clean(&note.address),
+                title: clean(&note.title),
+            })
+            .collect(),
+        findings: store
+            .digest_findings()?
+            .into_iter()
+            .map(|fact| FindingFact {
+                kind: clean(&fact.kind),
+                why: fact.why.as_deref().map(clean),
+                reason: fact.reason.as_deref().map(clean),
+                ..fact
+            })
+            .collect(),
+        unread: store.digest_unread()?.len(),
+        tasks: tasks(&board, &items),
+        items: open_items(&items),
+        epic_counts: epic_counts(&items),
+        finished: finished(store, &today)?,
+        today,
     })
 }
 
+/// One line of agent-written text, `<` escaped, cut at a word with an ellipsis past [`TEXT_LIMIT`].
 fn clean(text: &str) -> String {
     let single: String = text
         .chars()
         .filter(|character| !is_unsafe_char(*character) || *character == '\n')
         .map(|character| if character == '\n' { ' ' } else { character })
-        .take(TEXT_LIMIT)
         .collect();
-    single.replace('<', "&lt;").trim().to_owned()
+    let single = single.trim();
+    let mut kept: String = single.chars().take(TEXT_LIMIT).collect();
+    if kept.len() < single.len() {
+        if let Some((words, _)) = kept.rsplit_once(' ') {
+            kept.truncate(words.trim_end().len());
+        }
+        kept.push('…');
+    }
+    kept.replace('<', "&lt;")
 }
 
 fn asks(board: &Board) -> Vec<AskLine> {
@@ -173,13 +183,15 @@ fn asks(board: &Board) -> Vec<AskLine> {
         .collect()
 }
 
-fn tasks(
-    home: &Home,
-    config: &Config,
-    board: &Board,
-    ages: &BTreeMap<i64, u64>,
-    item_of_task: &BTreeMap<i64, i64>,
-) -> Vec<TaskLine> {
+fn tasks(board: &Board, items: &[BacklogItem]) -> Vec<TaskLine> {
+    let item_of_task: BTreeMap<i64, &BacklogItem> = items
+        .iter()
+        .filter_map(|item| item.task.as_ref().map(|task| (task.id, item)))
+        .collect();
+    let titles: BTreeMap<i64, &str> = items
+        .iter()
+        .map(|item| (item.id, item.title.as_str()))
+        .collect();
     board
         .tasks
         .iter()
@@ -193,34 +205,95 @@ fn tasks(
                     .map(|other| other.task.name.to_string()),
                 TaskShape::Lead | TaskShape::Plain => None,
             };
-            let mut prs = Vec::new();
-            if let Some(pr) = &entry.pr {
-                prs.push(pr.checks.map_or_else(
-                    || pr.url.clone(),
-                    |checks| format!("{} (checks {checks})", pr.url),
-                ));
-            }
+            let item = item_of_task.get(&task.id.0);
             TaskLine {
                 name: task.name.to_string(),
                 project: task.project().to_string(),
                 lead,
-                item: item_of_task.get(&task.id.0).copied(),
-                kind: task.kind.clone(),
+                item: item.map(|item| item.id),
+                title: item.map(|item| clean(&item.title)),
+                epic: item
+                    .and_then(|item| item.parent)
+                    .and_then(|epic| titles.get(&epic).map(|title| (epic, clean(title)))),
                 state: task.state.to_string(),
-                model: task.model.to_string(),
-                effort: super::effort::of_task(home, config, task).to_string(),
-                session: entry.session.as_ref().map(|session| {
-                    session.host_pane.as_ref().map_or_else(
-                        || session.state.to_string(),
-                        |pane| format!("pane {pane}, {}", session.state),
-                    )
+                pr: entry.pr.as_ref().map(|pr| PrLink {
+                    url: pr.url.clone(),
+                    checks: pr.checks.map(|checks| checks.to_string()),
                 }),
-                prs,
-                review: entry.review.as_ref().map(ToString::to_string),
-                age_s: ages.get(&task.id.0).copied().unwrap_or(0),
             }
         })
         .collect()
+}
+
+fn open_items(items: &[BacklogItem]) -> Vec<ItemLine> {
+    let open: BTreeSet<i64> = items
+        .iter()
+        .filter(|item| item.draft.status.is_open())
+        .map(|item| item.id)
+        .collect();
+    items
+        .iter()
+        .filter(|item| item.draft.status.is_open())
+        .map(|item| {
+            let draft = &item.draft;
+            ItemLine {
+                id: item.id,
+                epic: item.kind == ItemKind::Epic,
+                parent: item.parent,
+                title: clean(&item.title),
+                project: draft.project.clone(),
+                owner: draft.owner,
+                not_before: draft.not_before.clone(),
+                due: draft.due.clone(),
+                waits: item
+                    .deps
+                    .iter()
+                    .copied()
+                    .filter(|dep| open.contains(dep) || item.uninstalled_deps.contains(dep))
+                    .collect(),
+                blocked: draft
+                    .status
+                    .block()
+                    .map(|block| (block.reason, block.note.as_deref().map(clean))),
+            }
+        })
+        .collect()
+}
+
+/// Every item finished in the last [`RECENT_DAYS`] days, read page by page, with the pull requests of today's and
+/// yesterday's.
+fn finished(store: &Store, today: &BacklogDate) -> Result<Vec<FinishedLine>> {
+    let mut lines = Vec::new();
+    let mut after = None;
+    loop {
+        let page = store.backlog_history(&HistoryFilter {
+            within_days: Some(RECENT_DAYS),
+            flat: true,
+            after,
+            limit: HISTORY_LIMIT_MAX,
+            ..HistoryFilter::default()
+        })?;
+        for row in page.items {
+            let day = BacklogDate::parse(&row.finished)?;
+            let prs = if is_recent(&day, today) {
+                store.item_pr_urls(row.item.id)?
+            } else {
+                Vec::new()
+            };
+            lines.push(FinishedLine {
+                id: row.item.id,
+                title: clean(&row.item.title),
+                project: row.item.draft.project.clone(),
+                finished: day,
+                cancelled: row.item.draft.status.kind() == ItemStatus::Cancelled,
+                prs,
+            });
+        }
+        after = page.next.as_deref().and_then(HistoryCursor::parse);
+        if after.is_none() {
+            return Ok(lines);
+        }
+    }
 }
 
 fn epic_counts(items: &[BacklogItem]) -> BTreeMap<i64, (usize, usize)> {
@@ -237,61 +310,16 @@ fn epic_counts(items: &[BacklogItem]) -> BTreeMap<i64, (usize, usize)> {
     counts
 }
 
-fn plan_line(plan: &headwork_store::ItemPlan) -> PlanLine {
-    PlanLine {
-        kind: plan.task_kind.clone(),
-        model: plan.model.clone(),
-        review: plan.review.map(|level| level.to_string()),
-        merge: plan.merge.map(|mode| mode.to_string()),
-        close: plan.close.map(|mode| mode.to_string()),
-        effort: plan.effort.map(|effort| effort.to_string()),
-        migration: plan.migration,
-        scene: plan.scene.as_deref().map(clean),
-        keep: plan.keep.unwrap_or(false),
-        goal: plan
-            .brief
-            .as_deref()
-            .and_then(goal_line)
-            .map(|goal| clean(&goal)),
-    }
-}
-
-fn item_line(item: &BacklogItem, plan: Option<PlanLine>) -> ItemLine {
-    let draft = &item.draft;
-    ItemLine {
-        id: item.id,
-        epic: item.kind == headwork_core::backlog::ItemKind::Epic,
-        parent: item.parent,
-        title: clean(&item.title),
-        project: draft.project.clone(),
-        section: draft.section.as_deref().map(clean),
-        status: draft.status.kind().as_str().to_owned(),
-        owner: draft.owner.to_string(),
-        not_before: draft.not_before.as_ref().map(ToString::to_string),
-        due: draft.due.as_ref().map(ToString::to_string),
-        deps: item.deps.clone(),
-        blocked: draft.status.block().map(|block| {
-            block.note.as_ref().map_or_else(
-                || block.reason.to_string(),
-                |note| format!("{}: {}", block.reason, clean(note)),
-            )
-        }),
-        go: item.go_at.is_some(),
-        task: item
-            .task
-            .as_ref()
-            .map(|task| format!("{}, {}", task.name, task.state)),
-        finished: draft.done_on.as_ref().map(ToString::to_string),
-        finished_note: draft.done_note.as_deref().map(clean),
-        plan: plan.filter(|plan| *plan != PlanLine::default()),
-    }
-}
-
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code")]
 mod tests {
-    use headwork_core::Actor;
-    use headwork_core::backlog::{BacklogDraft, BacklogOwner, BacklogStatus};
+    use headwork_core::backlog::{
+        BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, DepNeeds, MoveVia, Target,
+    };
+    use headwork_core::{
+        Actor, CloseMode, MergeMode, PermissionMode, ProjectName, Slug, TaskRequest,
+    };
+    use headwork_store::{BacklogMove, ItemShape, NewTask, PrSeen};
 
     use super::*;
 
@@ -309,6 +337,24 @@ mod tests {
             done_on: None,
             done_note: None,
         }
+    }
+
+    fn fixture_config() -> Config {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+        Config::parse(&std::fs::read_to_string(fixture).unwrap(), "config.toml").unwrap()
+    }
+
+    fn add(store: &mut Store, text: &str, shape: &ItemShape) -> i64 {
+        store
+            .add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
+            .unwrap()
+            .id
+    }
+
+    fn finish(store: &mut Store, id: i64) {
+        let done = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+        store.move_backlog_item(id, &done).unwrap();
     }
 
     #[test]
@@ -341,6 +387,26 @@ mod tests {
     }
 
     #[test]
+    fn every_finished_item_is_collected_past_the_history_page() {
+        let dir = crate::test_tmp::tempdir();
+        let home = Home::at(Some(dir.path().to_path_buf())).unwrap();
+        let mut store = Store::open(&home.store_path()).unwrap();
+        let today = store.backlog_today().unwrap();
+        for at in 0..HISTORY_LIMIT_MAX + 5 {
+            let id = store
+                .add_backlog_item(&draft(&format!("done {at}")), Actor::User)
+                .unwrap()
+                .id;
+            let done = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+            store.move_backlog_item(id, &done).unwrap();
+        }
+        assert_eq!(
+            finished(&store, &today).unwrap().len(),
+            HISTORY_LIMIT_MAX + 5
+        );
+    }
+
+    #[test]
     fn a_folder_target_gets_the_stamped_name_and_a_file_target_is_kept() {
         let dir = crate::test_tmp::tempdir();
         let home = Home::at(Some(dir.path().to_path_buf())).unwrap();
@@ -356,5 +422,145 @@ mod tests {
     #[test]
     fn agent_text_cannot_open_a_tag_or_run_over_a_line() {
         assert_eq!(clean("a <b>\nc"), "a &lt;b> c");
+    }
+
+    #[test]
+    fn long_text_is_cut_at_a_word_with_an_ellipsis() {
+        let cut = clean(&"word ".repeat(100));
+        assert!(cut.ends_with("word…"), "{cut}");
+        assert!(cut.chars().count() <= TEXT_LIMIT + 1, "{cut}");
+    }
+
+    #[test]
+    fn an_item_waits_for_open_and_uninstalled_dependencies_only() {
+        let mut store = Store::open_in_memory().unwrap();
+        let shape = ItemShape::default();
+        let open = add(&mut store, "open", &shape);
+        let uninstalled = add(&mut store, "uninstalled", &shape);
+        let finished = add(&mut store, "finished", &shape);
+        let waiting = add(&mut store, "waiting", &shape);
+        store
+            .add_backlog_dependencies_needing(
+                waiting,
+                &[open, finished],
+                DepNeeds::Merged,
+                Actor::User,
+                None,
+            )
+            .unwrap();
+        store
+            .add_backlog_dependencies_needing(
+                waiting,
+                &[uninstalled],
+                DepNeeds::Installed,
+                Actor::User,
+                None,
+            )
+            .unwrap();
+        finish(&mut store, uninstalled);
+        finish(&mut store, finished);
+        let items = store.backlog_items(&BacklogFilter::default()).unwrap();
+        let line = open_items(&items)
+            .into_iter()
+            .find(|line| line.id == waiting)
+            .unwrap();
+        assert_eq!(line.waits, [open, uninstalled]);
+    }
+
+    #[test]
+    fn a_finished_child_of_a_finished_epic_is_collected() {
+        let mut store = Store::open_in_memory().unwrap();
+        let today = store.backlog_today().unwrap();
+        let epic = add(
+            &mut store,
+            "big thing",
+            &ItemShape {
+                kind: Some(ItemKind::Epic),
+                ..ItemShape::default()
+            },
+        );
+        let child = add(
+            &mut store,
+            "first step",
+            &ItemShape {
+                parent: Some(epic),
+                ..ItemShape::default()
+            },
+        );
+        finish(&mut store, child);
+        finish(&mut store, epic);
+        let ids: Vec<i64> = finished(&store, &today)
+            .unwrap()
+            .iter()
+            .map(|line| line.id)
+            .collect();
+        assert_eq!(ids, [child, epic]);
+    }
+
+    #[test]
+    fn the_pull_requests_of_an_item_finished_today_are_in_the_closed_table() {
+        let dir = crate::test_tmp::tempdir();
+        let home = Home::at(Some(dir.path().to_path_buf())).unwrap();
+        let config = fixture_config();
+        let mut store = Store::open(&home.store_path()).unwrap();
+        store.sync_projects(&config).unwrap();
+        let mut wanted = draft("with a pull request");
+        wanted.project = "me-sim".to_owned();
+        let item = store.add_backlog_item(&wanted, Actor::User).unwrap().id;
+        let task = store
+            .create_task(
+                &config,
+                &NewTask {
+                    loop_spec: None,
+                    request: TaskRequest {
+                        project: ProjectName::new("me-sim").unwrap(),
+                        slug: Slug::new("work").unwrap(),
+                        kind: "explore".to_owned(),
+                        model: None,
+                        effort: None,
+                        in_main: false,
+                        keep: false,
+                        close: CloseMode::Silent,
+                        review: None,
+                        decision: None,
+                        merge: MergeMode::Ask,
+                    },
+                    brief_path: "briefs/me-sim-work.md".to_owned(),
+                    depends_on: None,
+                    permission_mode: PermissionMode::Auto,
+                    shape: TaskShape::Plain,
+                    holds: headwork_core::backlog::TaskHolds::default(),
+                },
+                Actor::User,
+            )
+            .unwrap();
+        let started = BacklogMove {
+            link: Some(task.id),
+            ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                .with_via(MoveVia::Spawn)
+        };
+        store.move_backlog_item(item, &started).unwrap();
+        store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "o/r",
+                    number: 7,
+                    url: "https://github.com/o/r/pull/7",
+                    state: "merged",
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+        let done = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
+        store.move_backlog_item(item, &done).unwrap();
+        let input = collect(&store, &home, &config, false).unwrap();
+        assert_eq!(input.finished[0].prs, ["https://github.com/o/r/pull/7"]);
+        let text = render(&input);
+        let closed = text.split("## ✅ Closed since yesterday").nth(1).unwrap();
+        assert!(
+            closed.contains("| me-sim | [PR 7](https://github.com/o/r/pull/7) |"),
+            "{text}"
+        );
     }
 }

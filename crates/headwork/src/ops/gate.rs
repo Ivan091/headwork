@@ -73,8 +73,37 @@ fn existing_dir(home: &Home, gates: &GatesConfig) -> Option<PathBuf> {
 /// The `Gates: ...` line of `board`, or `None` when the slot folder does not exist.
 #[must_use]
 pub fn board_line(home: &Home, gates: &GatesConfig) -> Option<String> {
+    Some(format!(
+        "Gates: {}\n",
+        gates_line(&class_lines(home, gates)?)
+    ))
+}
+
+/// The slot counts of each gate class without their holders, such as `cpu 2/3, 1 waiting`; none without the slot folder.
+#[must_use]
+pub fn counts_line(home: &Home, gates: &GatesConfig) -> Option<String> {
+    let parts: Vec<String> = class_lines(home, gates)?
+        .iter()
+        .map(|line| {
+            let waiting = if line.waiting > 0 {
+                format!(", {} waiting", line.waiting)
+            } else {
+                String::new()
+            };
+            format!(
+                "{} {}/{}{waiting}",
+                line.class,
+                line.holders.len(),
+                line.count
+            )
+        })
+        .collect();
+    Some(parts.join(" · "))
+}
+
+fn class_lines(home: &Home, gates: &GatesConfig) -> Option<Vec<ClassLine>> {
     let dir = existing_dir(home, gates)?;
-    let classes: Vec<ClassLine> = Slots::new(dir)
+    let classes = Slots::new(dir)
         .read_all(gates)
         .iter()
         .map(|view| ClassLine {
@@ -84,7 +113,7 @@ pub fn board_line(home: &Home, gates: &GatesConfig) -> Option<String> {
             waiting: u32::try_from(view.live_waiters().count()).unwrap_or(u32::MAX),
         })
         .collect();
-    Some(format!("Gates: {}\n", gates_line(&classes)))
+    Some(classes)
 }
 
 /// The tasks with a live waiter, as `(task id, class)`; empty when the slot folder does not exist.

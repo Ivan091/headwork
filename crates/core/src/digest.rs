@@ -138,6 +138,10 @@ pub struct FindingFact {
     pub open_s: u64,
     /// The cause and the next action of a `stuck` finding, one line.
     pub why: Option<String>,
+    /// The backlog item a finding that names no task is about.
+    pub item: Option<i64>,
+    /// Why the runner passed that item over.
+    pub reason: Option<String>,
 }
 
 /// Whether the digest lists a finding of a standing session, a task with `keep`, which is quiet by design.
@@ -1182,12 +1186,16 @@ mod tests {
                 task: Some("demo-fix".into()),
                 open_s: 5 * 3600,
                 why: None,
+                item: None,
+                reason: None,
             },
             FindingFact {
                 kind: "disk-warn".into(),
                 task: None,
                 open_s: 3600,
                 why: None,
+                item: None,
+                reason: None,
             },
         ];
         let digest = build(&facts);
@@ -1240,6 +1248,8 @@ mod tests {
                 task: Some("demo-fix".to_owned()),
                 open_s: 120,
                 why: None,
+                item: None,
+                reason: None,
             })
             .collect();
         assert_eq!(
@@ -1260,6 +1270,8 @@ mod tests {
             task: Some("demo-fix".into()),
             open_s: 5 * 3600,
             why: Some("PR #7 merged; next: report and close".into()),
+            item: None,
+            reason: None,
         }];
         assert_eq!(
             build(&facts).lines,
@@ -1363,6 +1375,8 @@ second line",
             task: Some("demo-fix".into()),
             open_s: 60,
             why: None,
+            item: None,
+            reason: None,
         }];
         facts.merged = vec![
             merged(

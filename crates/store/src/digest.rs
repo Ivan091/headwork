@@ -189,7 +189,11 @@ impl Store {
             let detail: String = row.get(3)?;
             let standing = row.get::<_, Option<bool>>(4)? == Some(true);
             let verdict = serde_json::from_str::<StuckVerdict>(&detail).ok();
+            let named = serde_json::from_str::<serde_json::Value>(&detail).ok();
+            let named = named.as_ref();
             let fact = FindingFact {
+                item: named.and_then(|facts| facts.get("item")?.as_i64()),
+                reason: named.and_then(|facts| facts.get("reason")?.as_str().map(str::to_owned)),
                 why: why_of(&kind, &detail),
                 kind,
                 task: row.get(1)?,

@@ -519,3 +519,34 @@ fn an_epic_finished_with_an_open_child_counts_only_the_finished_child() {
         "only the finished child is counted"
     );
 }
+
+#[test]
+fn a_flat_history_lists_the_children_of_a_finished_epic() {
+    let mut store = Store::open_in_memory().unwrap();
+    let epic = add(
+        &mut store,
+        "alpha",
+        "big thing",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let child = add(
+        &mut store,
+        "alpha",
+        "first step",
+        &ItemShape {
+            parent: Some(epic),
+            ..ItemShape::default()
+        },
+    );
+    finish(&mut store, child, Target::Done, "merged");
+    finish(&mut store, epic, Target::Done, "all done");
+    assert_eq!(ids(&store, &HistoryFilter::default()), vec![epic]);
+    let flat = HistoryFilter {
+        flat: true,
+        ..HistoryFilter::default()
+    };
+    assert_eq!(ids(&store, &flat), vec![child, epic]);
+}

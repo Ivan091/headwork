@@ -393,6 +393,21 @@ fn tasks_of(
     Ok(tasks)
 }
 
+impl Store {
+    /// The pull requests of the tasks linked to the item, open or merged, in the order they were recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn item_pr_urls(&self, id: i64) -> Result<Vec<String>, StoreError> {
+        Ok(prs_of(&self.conn, id)?
+            .into_iter()
+            .filter(|pr| pr.state != "closed")
+            .map(|pr| pr.url)
+            .collect())
+    }
+}
+
 fn prs_of(conn: &Connection, id: i64) -> Result<Vec<ItemPr>, StoreError> {
     let mut statement = conn.prepare(&format!(
         "SELECT t.project, t.slug, p.repo, p.number, p.url, p.state, p.checked_at,

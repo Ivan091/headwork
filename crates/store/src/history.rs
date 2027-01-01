@@ -78,6 +78,8 @@ pub struct HistoryFilter {
     pub text: Option<String>,
     /// The page after this row.
     pub after: Option<HistoryCursor>,
+    /// Keeps the children of a finished epic in the list, which otherwise stand under their epic's row.
+    pub flat: bool,
     /// At most this many rows, between 1 and [`HISTORY_LIMIT_MAX`].
     pub limit: usize,
 }
@@ -93,6 +95,7 @@ impl Default for HistoryFilter {
             within_days: None,
             text: None,
             after: None,
+            flat: false,
             limit: 50,
         }
     }
@@ -136,7 +139,7 @@ impl Store {
             .as_deref()
             .map(|text| text.trim().trim_start_matches('#').to_lowercase())
             .filter(|text| !text.is_empty());
-        let top = i64::from(filter.epic.is_none() && text.is_none());
+        let top = i64::from(!filter.flat && filter.epic.is_none() && text.is_none());
         let outcome = filter.outcome.map(|outcome| outcome.to_string());
         let within = filter
             .within_days

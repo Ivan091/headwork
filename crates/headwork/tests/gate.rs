@@ -439,3 +439,37 @@ fn run_needs_a_known_class_and_a_command() {
         "no command"
     );
 }
+
+#[test]
+fn the_snapshot_counts_held_slots_without_naming_their_holders() {
+    let gate = Gate::new(None);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+    std::fs::copy(fixture, gate.home.path().join("config.toml")).unwrap();
+    let output = gate
+        .command(&[
+            "gate",
+            "run",
+            "cpu",
+            "--",
+            "bash",
+            "-c",
+            "\"$BIN\" snapshot --stdout # holder-marker",
+        ])
+        .env("BIN", env!("CARGO_BIN_EXE_headwork"))
+        .env("HEADWORK_TASK", "4242")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let out = text(&output.stdout);
+    let facts = out
+        .lines()
+        .find(|line| line.starts_with("headwork "))
+        .unwrap();
+    assert!(
+        facts.ends_with(" · gates cpu 1/3 · gpu 0/2"),
+        "counts and nothing else: {facts}"
+    );
+    for name in ["holder-marker", "4242"] {
+        assert!(!out.contains(name), "{name} in {out}");
+    }
+}
