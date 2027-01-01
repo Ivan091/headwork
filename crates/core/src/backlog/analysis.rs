@@ -201,8 +201,9 @@ impl GoQuestion<'_> {
 
 /// What an answer to a question the analyzer worded itself picks about the item `item`.
 ///
-/// `None` when the question is not about what becomes of the item: single-select, naming `#<item>` and no other number
-/// written as `#N`, with options that include `Park` and `Drop`. `Some(None)` for such a question answered otherwise: only an answer that is exactly one of
+/// `None` when the question is not about what becomes of the item: single-select, naming `#<item>` and no other
+/// number written as `#N`, with options that include `Park` and `Drop`.
+/// `Some(None)` for such a question answered otherwise: only an answer that is exactly one of
 /// those two options picks, never typed text that holds the word.
 #[must_use]
 pub fn disposition_pick(
