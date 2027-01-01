@@ -202,7 +202,7 @@ impl GoQuestion<'_> {
 /// What an answer to a question the analyzer worded itself picks about the item `item`.
 ///
 /// `None` when the question is not about what becomes of the item: single-select, naming `#<item>` and no other
-/// number written as `#N`, with options that include `Park` and `Drop`.
+/// number written as `#N`, none of them a pull request's, with options that include `Park` and `Drop`.
 /// `Some(None)` for such a question answered otherwise: only an answer that is exactly one of
 /// those two options picks, never typed text that holds the word.
 #[must_use]
@@ -229,7 +229,12 @@ pub fn disposition_pick(
             .iter()
             .any(|label| GrillPick::from_label(label) == Some(pick))
     };
-    if asked.multi_select || !names_item || !offers(GrillPick::Park) || !offers(GrillPick::Drop) {
+    if asked.multi_select
+        || !names_item
+        || names_pull_request(question)
+        || !offers(GrillPick::Park)
+        || !offers(GrillPick::Drop)
+    {
         return None;
     }
     let picked = asked
@@ -239,6 +244,24 @@ pub fn disposition_pick(
         .and_then(|label| GrillPick::from_label(label))
         .filter(|pick| matches!(pick, GrillPick::Park | GrillPick::Drop));
     Some(picked)
+}
+
+/// Whether a `#N` of `question` is written as a pull request's, after `PR` or `pull request`.
+fn names_pull_request(question: &str) -> bool {
+    let lower = question.to_lowercase();
+    let mut before: Vec<&str> = lower.split('#').collect();
+    before.pop();
+    before.iter().any(|text| {
+        let mut words = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .rev();
+        match words.next() {
+            Some("pr") => true,
+            Some("request") => words.next() == Some("pull"),
+            _ => false,
+        }
+    })
 }
 
 /// Why a `reject` leaves nothing for the user to decide, so headwork closes the item.
