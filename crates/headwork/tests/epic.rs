@@ -4995,3 +4995,279 @@ fn an_explorer_and_an_analyzer_cannot_set_or_end_a_loop() {
         assert!(w.store.backlog_plan(id).unwrap().loop_spec.is_none());
     }
 }
+
+fn needs_you(w: &World) -> usize {
+    headwork::ops::kanban::wip(&w.store)
+        .unwrap()
+        .count(headwork_core::wip::ColumnKey::NeedsYou)
+}
+
+fn digest_text(w: &World) -> String {
+    headwork::ops::digest::digest(&w.store, &w.config)
+        .unwrap()
+        .render()
+}
+
+fn reject_with(field: &str, value: Value) -> Value {
+    let mut report = small_reject();
+    report[field] = value;
+    report
+}
+
+fn user_moves(w: &mut World, id: i64, target: headwork_core::backlog::Target) {
+    let request = headwork_store::BacklogMove::new(
+        target,
+        headwork_core::backlog::BacklogActor::User,
+        Actor::User,
+        true,
+    )
+    .with_reason(Some("no"));
+    w.store.move_backlog_item(id, &request).unwrap();
+}
+
+fn add_item(w: &mut World, text: &str) -> i64 {
+    w.ok("backlog_add", &json!({ "project": "demo", "text": text }));
+    w.last_item()
+}
+
+#[test]
+fn a_reject_as_already_done_closes_the_item_done_and_the_digest_says_so() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Shipped before");
+    let finished = w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &reject_with("done_by", json!("fixed by #7")),
+    );
+    assert_eq!(finished["status"], json!("done"), "{finished}");
+    assert!(
+        finished["next"].as_str().unwrap().contains("is closed"),
+        "{finished}"
+    );
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(
+        item.draft.done_note.as_deref(),
+        Some("already done: fixed by #7")
+    );
+    assert_eq!(needs_you(&w), 0);
+    let line = format!("#{id} closed by its analysis, already done: fixed by #7");
+    assert!(digest_text(&w).contains(&line), "{}", digest_text(&w));
+    user_moves(&mut w, id, headwork_core::backlog::Target::Backlog);
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+    assert!(!digest_text(&w).contains(&line), "{}", digest_text(&w));
+}
+
+#[test]
+fn a_reject_with_no_reason_waits_for_the_user() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Bad idea");
+    w.worker_ok(&analyzer, "analysis_finish", &small_reject());
+    assert_eq!(
+        w.status(id).block().map(|block| block.reason),
+        Some(BlockReason::Decision)
+    );
+    assert_eq!(needs_you(&w), 1);
+}
+
+#[test]
+fn a_duplicate_is_cancelled_linked_noted_and_its_dependants_wait_on_the_other() {
+    let mut w = world();
+    let other = add_item(&mut w, "The first report");
+    let waits = add_item(&mut w, "Waits for the second");
+    let (id, analyzer) = w.analyze_plain("The second report");
+    w.store
+        .add_backlog_dependency(waits, id, Actor::User, None)
+        .unwrap();
+    w.store
+        .add_backlog_dependency(other, id, Actor::User, None)
+        .unwrap();
+    let finished = w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &reject_with("duplicate_of", json!(other)),
+    );
+    assert_eq!(finished["status"], json!("cancelled"), "{finished}");
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(
+        item.draft.done_note.as_deref(),
+        Some(format!("duplicate of #{other}").as_str())
+    );
+    assert!(
+        item.draft
+            .notes
+            .iter()
+            .any(|note| note.contains(&format!("#{other}"))),
+        "{:?}",
+        item.draft.notes
+    );
+    let waits = w.store.backlog_item(waits).unwrap();
+    assert_eq!(waits.deps, vec![other]);
+    assert_eq!(
+        waits.draft.status.block().map(|block| block.reason),
+        Some(BlockReason::Depends)
+    );
+    let first = w.store.backlog_item(other).unwrap();
+    assert!(first.deps.is_empty(), "{:?}", first.deps);
+    assert_eq!(first.draft.status, BacklogStatus::Backlog);
+    let outputs = w.store.item_outputs(other).unwrap();
+    assert!(
+        outputs
+            .current
+            .iter()
+            .any(|output| output.title == format!("Duplicate #{id}")
+                && output.body.contains("The second report")),
+        "{outputs:?}"
+    );
+    assert_eq!(needs_you(&w), 0);
+}
+
+#[test]
+fn a_closing_reason_that_does_not_fit_is_refused_and_a_park_wins_over_one() {
+    let mut w = world();
+    let cancelled = add_item(&mut w, "Gone");
+    user_moves(&mut w, cancelled, headwork_core::backlog::Target::Cancelled);
+    let (id, analyzer) = w.analyze_plain("Picky");
+    let refused = [
+        reject_with("duplicate_of", json!(9999)),
+        reject_with("duplicate_of", json!(cancelled)),
+        reject_with("duplicate_of", json!(id)),
+        reject_with("done_by", json!("somewhere")),
+        json!({ "summary": "S", "verdict": "single", "estimate": "S", "done_by": "#1" }),
+    ];
+    for report in refused {
+        let (is_error, text) = w.worker(&analyzer, "analysis_finish", &report);
+        assert!(is_error, "{report}: {text}");
+        assert_eq!(w.status(id), BacklogStatus::InProgress, "{report}");
+    }
+    w.grill(&analyzer, "Park");
+    let finished = w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &reject_with("done_by", json!("#1")),
+    );
+    assert_eq!(finished["status"], json!("backlog"), "{finished}");
+}
+
+#[test]
+fn an_exact_drop_to_the_analyzers_own_question_about_the_item_cancels_it() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Rare bug");
+    let question = format!("#{id}: it is rare. What should happen with #{id}?");
+    let options: &[&str] = &["Small fix (Recommended)", "Full fix now", "Park", "Drop"];
+    let task = w.store.find_task(&analyzer).unwrap().unwrap();
+    for (answer, want) in [
+        ("do not drop it", None),
+        ("Drop", Some(headwork_core::backlog::GrillPick::Drop)),
+    ] {
+        let mut answers = serde_json::Map::new();
+        answers.insert(question.clone(), json!(answer));
+        w.answered(
+            &analyzer,
+            &[("Approach", question.as_str(), options)],
+            &Value::Object(answers),
+        );
+        assert_eq!(w.store.grill_pick(task.id, id).unwrap(), want, "{answer:?}");
+    }
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &small_reject());
+    assert_eq!(finished["status"], json!("cancelled"), "{finished}");
+}
+
+#[test]
+fn an_epic_closed_for_a_reason_cancels_its_open_children() {
+    let mut w = world();
+    let (epic, analyzer) = w.spin_up("Shipped as a whole");
+    w.worker_ok(
+        &analyzer,
+        "plan_add",
+        &json!({ "text": "Piece", "brief": "Goal: piece\n" }),
+    );
+    let child = w.last_item();
+    w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &reject_with("done_by", json!("#1")),
+    );
+    assert_eq!(w.status(epic), BacklogStatus::Done);
+    assert_eq!(w.status(child), BacklogStatus::Cancelled);
+}
+
+#[test]
+fn a_park_wins_over_a_duplicate_and_leaves_both_items_alone() {
+    let mut w = world();
+    let other = add_item(&mut w, "The first report");
+    let waits = add_item(&mut w, "Waits for the second");
+    let (asked, first) = w.analyze_plain("Parked by the answer");
+    let (later, second) = w.analyze_plain("Parked by the request");
+    w.store
+        .add_backlog_dependency(waits, asked, Actor::User, None)
+        .unwrap();
+    w.grill(&first, "Park");
+    w.ok("backlog_later", &json!({ "id": later }));
+    for (id, analyzer) in [(asked, first), (later, second)] {
+        let finished = w.worker_ok(
+            &analyzer,
+            "analysis_finish",
+            &reject_with("duplicate_of", json!(other)),
+        );
+        assert_eq!(finished["status"], json!("backlog"), "#{id}: {finished}");
+        let item = w.store.backlog_item(id).unwrap();
+        assert!(item.draft.notes.is_empty(), "{:?}", item.draft.notes);
+    }
+    assert_eq!(w.store.backlog_item(waits).unwrap().deps, vec![asked]);
+    assert_eq!(w.store.item_outputs(other).unwrap().current.len(), 0);
+    assert_eq!(w.store.backlog_item(other).unwrap().draft.notes.len(), 0);
+}
+
+#[test]
+fn a_duplicates_dependants_keep_the_stronger_need() {
+    use headwork_core::backlog::DepNeeds;
+    let mut w = world();
+    let other = add_item(&mut w, "The first report");
+    let moved = add_item(&mut w, "Needs the duplicate installed");
+    let both = add_item(&mut w, "Needs the first installed");
+    let (id, analyzer) = w.analyze_plain("The second report");
+    for (item, dep, needs) in [
+        (moved, id, DepNeeds::Installed),
+        (both, other, DepNeeds::Installed),
+        (both, id, DepNeeds::Merged),
+    ] {
+        w.store
+            .add_backlog_dependencies_needing(item, &[dep], needs, Actor::User, None)
+            .unwrap();
+    }
+    w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &reject_with("duplicate_of", json!(other)),
+    );
+    let conn = rusqlite::Connection::open(w.home.root().join("state.db")).unwrap();
+    for item in [moved, both] {
+        let needs: Vec<(i64, String)> = conn
+            .prepare("SELECT depends_on_id, needs FROM backlog_deps WHERE item_id = ?1")
+            .unwrap()
+            .query_map([item], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(needs, vec![(other, "installed".to_owned())], "#{item}");
+    }
+}
+
+#[test]
+fn a_close_frees_needs_you_so_a_ready_item_starts() {
+    let mut w = world();
+    let (_, analyzer) = w.analyze_plain("Shipped before");
+    w.store
+        .set_column_limit(
+            headwork_core::wip::ColumnKey::NeedsYou,
+            std::num::NonZeroU32::MIN,
+            Actor::User,
+        )
+        .unwrap();
+    w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &reject_with("done_by", json!("#1")),
+    );
+    assert!(headwork::ops::kanban::wip(&w.store).unwrap().pull_allowed());
+}

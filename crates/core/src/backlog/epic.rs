@@ -190,7 +190,7 @@ fn push_notes(out: &mut String, notes: &[String]) {
     if notes.iter().any(|line| line.starts_with(PROPOSED_BY)) {
         out.push_str(
             "\nA task proposed this item. Before anything else, search the open backlog (`backlog_list`, `q` words) for the \
-             same work: a duplicate gets verdict `reject` naming the other item.\n",
+             same work: a duplicate gets verdict `reject` with `duplicate_of`.\n",
         );
     }
 }
@@ -270,7 +270,8 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
     }
     let _infallible = write!(
         out,
-        "- Not worth doing: verdict `reject`, and say why in the summary.\n\n\
+        "- Nothing to build: verdict `reject`, say why. Pass `done_by` (already done) or `duplicate_of` and headwork \
+         closes it; with neither you advise against it and it waits for the user.\n\n\
          ## The grill\n\n\
          Research until you have an opinion and answer your own questions. Then put every open choice to the user as \
          proposals rounds, until none is open: call `proposals` (4 to 10 statements, 1 is the floor for a late round, ordered by how much \
@@ -285,8 +286,7 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
          the next `proposals` call carries the open ones and opens with headwork's read-as line. When headwork could not read the words, \
          revise the proposals from them and run the next round. Never ask what you can look up. `Accept all and implement` \
          means call `analysis_finish` now: Go is the default, so there is no `Go` ask. `accept` with nothing left open means finish \
-         too. `Park` (not now, keep what we have) or `Drop` (do not do it) is recorded by headwork as the pick, so call \
-         `analysis_finish`: the item goes back to the backlog analyzed or is cancelled; any pushback keeps the analysis going. Put \
+         too. `Park` or `Drop` is recorded by headwork as the pick, so call `analysis_finish`; any pushback keeps the analysis going. Put \
          the accepted decisions into the `analysis_brief` or the children's briefs (headwork also appends `## Decisions` to a plain \
          item's brief). Send the draft plan file with `SendUserFile` before the first round.\n\n\
          Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later, and a 3 to 6 word \
@@ -294,7 +294,7 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
          headings and starts the item (a plain item's task spawned from its plan, an epic's runner once you close). \
          Pass `park` only when the user explicitly said to park the item (in the item text, a note, the note of \
          `analyze`, or what they typed in your pane), quoting their words: the item then goes back to the backlog, \
-         analyzed. A `reject` verdict stays in Review for the user. Drop is the user's (`backlog cancel`), never yours. \
+         analyzed. Drop is the user's, never yours. \
          The plan file lies in headwork's home and is never committed: send the finished plan file \
          again with `SendUserFile` and push nothing, then finish with `done` (refused before `analysis_finish`). No \
          `Backlog` ask, no `Close` ask.\n\nProject: {project}\n\n\

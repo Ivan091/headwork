@@ -12,10 +12,11 @@
 use anyhow::{Result, anyhow, bail};
 use headwork_core::Actor;
 use headwork_core::backlog::{
-    AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, GRILL_HEADER,
-    GoQuestion, GrillAnswer, GrillPick, ItemKind, ItemStatus, MoveVia, OutputKind, Target, Verdict,
-    VerdictFacts, check_verdict, meta_digest, needs_number, number_of, plan_meta, previous_digest,
-    ready_note, render_answers_decided, render_plan, verdict_line,
+    AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, Closing, GRILL_HEADER,
+    GoQuestion, GrillAnswer, GrillPick, ItemKind, ItemStatus, MoveVia, OutputKind, Relation,
+    Target, Verdict, VerdictFacts, check_verdict, disposition_pick, meta_digest, needs_number,
+    number_of, plan_meta, previous_digest, ready_note, render_answers_decided, render_plan,
+    verdict_line,
 };
 use headwork_core::guard::grants::brief_writes;
 use headwork_core::proposals::is_proposals_header;
@@ -283,7 +284,9 @@ fn outcome(
 /// else a park request ([`Store::park_requested`]: `backlog later` during the analysis or `backlog analyze --park`), else
 /// `park` (the user's words, quoted, logged as the analyzer's Park pick), else Go. A `reject` with none of them stays in
 /// Review: the item is blocked `decision` with the note `analysis ready: reject` and nothing moves after the block. A
-/// recorded Go does not come with the verdict `reject`. Then it rebuilds the answers output [`ANSWERS_OUTPUT_TITLE`] from
+/// recorded Go does not come with the verdict `reject`. A `reject` with a [`Closing`] and no pick closes the item instead:
+/// done when the work is there already, cancelled as a duplicate, which also links the two and leaves what this one
+/// reported on the other while it is open. Then it rebuilds the answers output [`ANSWERS_OUTPUT_TITLE`] from
 /// the events, writes the fixed headings into the plan file ([`render_plan`], keeping the analyzer's own sections;
 /// `## Answers` holds the grill's answers but the `Go` question, then how the outcome came about) and stores it as the
 /// `plan` output. Then, in one transaction ([`Store::finish_analysis`]), it blocks the item `decision` with the note
@@ -310,12 +313,13 @@ pub fn finish(
     env: &Env<'_>,
     analyzer: &Analyzer<'_>,
     report: &AnalysisReport,
-    (verdict, park, title): (Verdict, Option<&str>, Option<&str>),
+    (verdict, park, title, closing): (Verdict, Option<&str>, Option<&str>, Option<&Closing>),
     follow_ups: &[FollowUp],
 ) -> Result<Finished> {
     let title = title.map(headwork_core::backlog::check_title).transpose()?;
     let item = analyzer.item(store)?;
     let (children, open_children) = checked_verdict(store, &item, verdict)?;
+    let duplicate = duplicate_of(store, closing)?;
     let Outcome { pick, how } = outcome(store, analyzer, verdict, park)?;
     if pick == Some(GrillPick::Go) && verdict == Verdict::Reject {
         bail!(
@@ -326,10 +330,14 @@ pub fn finish(
     let item = retitled(store, item, title)?;
     let line = verdict_line(verdict, open_children);
     refuse_open_proposals(store, analyzer, pick, report)?;
-    let closes = pick.is_none()
+    let accepted = pick.is_none()
         && verdict == Verdict::Reject
         && super::proposals::accepted_go(store, analyzer.task, item.id)?;
-    apply_follow_ups(store, env, analyzer, closes, follow_ups)?;
+    let closing = closing.filter(|_| pick.is_none());
+    apply_follow_ups(store, env, analyzer, accepted, follow_ups)?;
+    if let Some(other) = duplicate.filter(|_| pick.is_none()) {
+        leave_on_other(store, env, analyzer, (&item, &other), report.summary())?;
+    }
     let answers = store_answers(store, env, analyzer.task, item.id)?;
     let decisions = super::proposals::decisions_text(store, analyzer.task, item.id)?;
     let report = report
@@ -346,14 +354,18 @@ pub fn finish(
         (&report, &line),
     )?;
     let paused = pick == Some(GrillPick::Go) && !store.dispatch()?.is_running();
-    let note = match pick {
-        _ if closes => format!("{}, done", ready_note(&line)),
-        None => ready_note(&line),
-        Some(pick) => format!("{}, {pick}", ready_note(&line)),
+    let closes = closing
+        .map(|closing| Closes::Reason(closing, closing.why()))
+        .or_else(|| accepted.then_some(Closes::Accepted));
+    let note = match (&closes, pick) {
+        (Some(Closes::Accepted), _) => format!("{}, done", ready_note(&line)),
+        (Some(Closes::Reason(_, why)), _) => format!("{}, {why}", ready_note(&line)),
+        (None, None) => ready_note(&line),
+        (None, Some(pick)) => format!("{}, {pick}", ready_note(&line)),
     };
     let finish = finish_moves(
         (analyzer, env),
-        (pick, closes, paused),
+        (pick, closes.as_ref(), paused),
         (note, item.kind == ItemKind::Epic),
     );
     let finished = store.finish_analysis(item.id, &finish)?;
@@ -368,10 +380,8 @@ pub fn finish(
     } else if pick == Some(GrillPick::Go) {
         start_on_go(store, env, item.id, &mut change)?;
     }
-    let next = if closes {
-        format!(
-            "the item is done, the report is its outcome, and the items that depend on it start: {NEXT_AFTER_FINISH_HOME}"
-        )
+    let next = if let Some(closes) = &closes {
+        closes.next(item.id)
     } else if paused {
         paused_next(exported)
     } else {
@@ -393,6 +403,80 @@ pub fn finish(
         change,
         next,
     })
+}
+
+/// How a finished `reject` with no pick closes its item.
+enum Closes<'a> {
+    /// The user accepted every proposal: the report is the outcome.
+    Accepted,
+    /// The analyzer gave a reason that leaves nothing to decide, with its line.
+    Reason(&'a Closing, String),
+}
+
+impl Closes<'_> {
+    fn next(&self, item: i64) -> String {
+        let done = match self {
+            Self::Accepted => {
+                "the item is done, the report is its outcome, and the items that depend on it start"
+                    .to_owned()
+            }
+            Self::Reason(_, why) => format!(
+                "#{item} is closed ({why}; `backlog_reopen` undoes it): say that in one line in your `report`"
+            ),
+        };
+        format!("{done}: {NEXT_AFTER_FINISH_HOME}")
+    }
+}
+
+/// The item a duplicate names, refused when it is unknown or cancelled.
+fn duplicate_of(store: &Store, closing: Option<&Closing>) -> Result<Option<BacklogItem>> {
+    let Some(Closing::Duplicate(other)) = closing else {
+        return Ok(None);
+    };
+    let other = store.backlog_item(*other)?;
+    if other.draft.status.kind() == ItemStatus::Cancelled {
+        bail!(
+            "#{} is cancelled: a duplicate names an item that keeps the work",
+            other.id
+        );
+    }
+    Ok(Some(other))
+}
+
+/// Links `item` to the item it duplicates and, while that one is open, stores there what this one reported.
+fn leave_on_other(
+    store: &mut Store,
+    env: &Env<'_>,
+    analyzer: &Analyzer<'_>,
+    (item, other): (&BacklogItem, &BacklogItem),
+    summary: &str,
+) -> Result<()> {
+    store.relate_backlog_items(item.id, other.id, Relation::DuplicateOf, env.actor)?;
+    if !other.draft.status.is_open() {
+        return Ok(());
+    }
+    let title = format!("Duplicate #{}", item.id);
+    let body = format!(
+        "#{} was closed as a duplicate of this item. It reported:\n\n{}\n\nIts analysis:\n\n{summary}",
+        item.id, item.draft.text
+    );
+    super::outputs::add(
+        store,
+        env,
+        &super::outputs::OutputRequest {
+            item_id: other.id,
+            task_id: Some(analyzer.task.id.0),
+            kind: OutputKind::Note,
+            title: &title,
+            body: Some(&body),
+            path: None,
+            url: None,
+            meta: None,
+            created_by: &analyzer.task.name.to_string(),
+            replaces: Replaces::SameTitle,
+        },
+    )?;
+    Ok(())
 }
 
 /// A note the analyzer leaves on another item, as an accepted proposal asks: a re-scope, a correction, a drop of a sibling.
@@ -476,7 +560,7 @@ fn apply_follow_ups(
 /// The block and the follow-up moves `analysis_finish` makes for its outcome.
 fn finish_moves<'a>(
     (analyzer, env): (&Analyzer<'_>, &Env<'_>),
-    (pick, closes, paused): (Option<GrillPick>, bool, bool),
+    (pick, closes, paused): (Option<GrillPick>, Option<&'a Closes<'a>>, bool),
     (note, is_epic): (String, bool),
 ) -> AnalysisFinish<'a> {
     let block = BacklogMove {
@@ -499,15 +583,28 @@ fn finish_moves<'a>(
     AnalysisFinish {
         block,
         then: match pick {
-            None if closes => Some(grill(Target::Done)),
-            None => None,
+            None => closes.map(|closes| match closes {
+                Closes::Accepted => grill(Target::Done),
+                Closes::Reason(Closing::Done(_), why) => grill(Target::Done).with_reason(Some(why)),
+                Closes::Reason(Closing::Duplicate(_), why) => {
+                    grill(Target::Cancelled).with_reason(Some(why))
+                }
+            }),
             Some(GrillPick::Go) if paused => None,
             Some(GrillPick::Go) => Some(grill(Target::Unblock)),
             Some(GrillPick::Park) => Some(grill(Target::Backlog)),
             Some(GrillPick::Drop) => Some(grill(Target::Cancelled).with_reason(Some(DROP_REASON))),
         },
-        cancel_children: (pick == Some(GrillPick::Drop) && is_epic)
-            .then(|| grill(Target::Cancelled).with_reason(Some(DROP_REASON))),
+        cancel_children: match closes {
+            Some(Closes::Reason(_, why)) => Some(why.as_str()),
+            Some(Closes::Accepted) | None => (pick == Some(GrillPick::Drop)).then_some(DROP_REASON),
+        }
+        .filter(|_| is_epic)
+        .map(|why| grill(Target::Cancelled).with_reason(Some(why))),
+        closing: match closes {
+            Some(Closes::Reason(closing, _)) => Some(closing),
+            Some(Closes::Accepted) | None => None,
+        },
     }
 }
 
@@ -755,12 +852,14 @@ pub struct GrillAsk {
     pub go: GoAnswer,
 }
 
-/// Reads an answered `AskUserQuestion`: `asked` is its input, `answers` maps each question's text to the answer.
+/// Reads an answered `AskUserQuestion` of the analyzer of `item`: `asked` is its input, `answers` maps each question's
+/// text to the answer.
 ///
 /// An answered question headed `Go` picks only when it is the grill's ([`GoQuestion::pick`]: single-select, options
 /// exactly Go, Park and Drop, one of them picked); typed text, two picks or other options answer it with no pick.
+/// Without that question, one about the item itself picks Park or Drop ([`disposition_pick`]).
 #[must_use]
-pub fn grill_ask(asked: &Value, answers: Option<&Value>) -> GrillAsk {
+pub fn grill_ask(asked: &Value, answers: Option<&Value>, item: i64) -> GrillAsk {
     let mut found = GrillAsk {
         replies: Vec::new(),
         go: GoAnswer::NotAsked,
@@ -794,6 +893,15 @@ pub fn grill_ask(asked: &Value, answers: Option<&Value>) -> GrillAsk {
                 picked: &picked,
             };
             found.go = GoAnswer::Answered(go.pick());
+        } else if found.go == GoAnswer::NotAsked {
+            let asked = GoQuestion {
+                multi_select: multi(index),
+                options: &options,
+                picked: &[],
+            };
+            if let Some(pick) = disposition_pick(&asked, (&question, &answer), item) {
+                found.go = GoAnswer::Answered(pick);
+            }
         }
         found.replies.push(GrillReply {
             header,
@@ -828,7 +936,7 @@ pub fn record_grill(
     if !analyzer.analyzing(store)? {
         return Ok(());
     }
-    let ask = grill_ask(asked, response.get("answers"));
+    let ask = grill_ask(asked, response.get("answers"), analyzer.item);
     if ask.replies.is_empty() {
         return Ok(());
     }
@@ -957,7 +1065,7 @@ mod tests {
             ("", GoAnswer::NotAsked),
         ];
         for (answer, want) in table {
-            let found = grill_ask(&grill(), Some(&json!({ "Go on?": answer })));
+            let found = grill_ask(&grill(), Some(&json!({ "Go on?": answer })), 1);
             assert_eq!(found.go, *want, "{answer:?}");
         }
     }
@@ -966,7 +1074,7 @@ mod tests {
     fn only_a_single_select_go_park_drop_question_picks() {
         let bare = ask(false, &["Go", "Park", "Drop"]);
         assert_eq!(
-            grill_ask(&bare, Some(&json!({ "Go on?": "Go" }))).go,
+            grill_ask(&bare, Some(&json!({ "Go on?": "Go" })), 1).go,
             GoAnswer::Answered(Some(GrillPick::Go))
         );
         for (asked, answer) in [
@@ -975,7 +1083,7 @@ mod tests {
             (ask(false, &["Go", "Park"]), "Go"),
         ] {
             assert_eq!(
-                grill_ask(&asked, Some(&json!({ "Go on?": answer }))).go,
+                grill_ask(&asked, Some(&json!({ "Go on?": answer })), 1).go,
                 GoAnswer::Answered(None),
                 "{asked} {answer}"
             );
@@ -987,6 +1095,7 @@ mod tests {
         let found = grill_ask(
             &grill(),
             Some(&json!({ "Scope?": "medium, really", "Go on?": ["Park"] })),
+            1,
         );
         let replies: Vec<(&str, &str)> = found
             .replies
@@ -995,7 +1104,7 @@ mod tests {
             .collect();
         assert_eq!(replies, [("Scope?", "medium, really"), ("Go on?", "Park")]);
         assert_eq!(found.go, GoAnswer::Answered(Some(GrillPick::Park)));
-        let none = grill_ask(&grill(), None);
+        let none = grill_ask(&grill(), None, 1);
         assert!(none.replies.is_empty(), "no answers, no replies");
         assert_eq!(none.go, GoAnswer::NotAsked);
         assert_eq!(

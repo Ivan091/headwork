@@ -199,6 +199,140 @@ impl GoQuestion<'_> {
     }
 }
 
+/// What an answer to a question the analyzer worded itself picks about the item `item`.
+///
+/// `None` when the question is not about what becomes of the item: single-select, naming `#<item>` and no other
+/// number written as `#N`, none of them a pull request's, with options that include `Park` and `Drop`.
+/// `Some(None)` for such a question answered otherwise: only an answer that is exactly one of
+/// those two options picks, never typed text that holds the word.
+#[must_use]
+pub fn disposition_pick(
+    asked: &GoQuestion<'_>,
+    (question, answer): (&str, &str),
+    item: i64,
+) -> Option<Option<GrillPick>> {
+    let number = item.to_string();
+    let mut named = question
+        .split('#')
+        .skip(1)
+        .map(|rest| {
+            rest.split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap_or_default()
+        })
+        .filter(|digits| !digits.is_empty())
+        .peekable();
+    let names_item = named.peek().is_some() && named.all(|digits| digits == number);
+    let offers = |pick| {
+        asked
+            .options
+            .iter()
+            .any(|label| GrillPick::from_label(label) == Some(pick))
+    };
+    if asked.multi_select
+        || !names_item
+        || names_pull_request(question)
+        || !offers(GrillPick::Park)
+        || !offers(GrillPick::Drop)
+    {
+        return None;
+    }
+    let picked = asked
+        .options
+        .iter()
+        .find(|label| label.trim() == answer.trim())
+        .and_then(|label| GrillPick::from_label(label))
+        .filter(|pick| matches!(pick, GrillPick::Park | GrillPick::Drop));
+    Some(picked)
+}
+
+/// Whether a `#N` of `question` is written as a pull request's, after `PR` or `pull request`.
+fn names_pull_request(question: &str) -> bool {
+    let lower = question.to_lowercase();
+    let mut before: Vec<&str> = lower.split('#').collect();
+    before.pop();
+    before.iter().any(|text| {
+        let mut words = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .rev();
+        match words.next() {
+            Some("pr") => true,
+            Some("request") => words.next() == Some("pull"),
+            _ => false,
+        }
+    })
+}
+
+/// Why a `reject` leaves nothing for the user to decide, so headwork closes the item.
+///
+/// A `reject` without one is advice against the work and waits for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closing {
+    /// The work is there already: the item, pull request or run that shows it.
+    Done(String),
+    /// Another item holds the same work.
+    Duplicate(i64),
+}
+
+/// Why `done_by` or `duplicate_of` was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ClosingRefusal {
+    /// A reason with another verdict.
+    #[error("`done_by` and `duplicate_of` go only with verdict `reject`")]
+    NotRejected,
+    /// Both reasons.
+    #[error("pass `done_by` or `duplicate_of`, not both")]
+    Both,
+    /// Evidence that names no item, pull request or run.
+    #[error("`done_by` names the evidence by its number: an item, a pull request or a run")]
+    NoEvidence,
+    /// A duplicate of itself.
+    #[error("#{0} cannot be a duplicate of itself")]
+    Itself(i64),
+}
+
+impl Closing {
+    /// The reason the analyzer of item `item` gave with `verdict`; `None` when it gave none.
+    ///
+    /// # Errors
+    ///
+    /// The [`ClosingRefusal`] of a reason that does not fit.
+    pub fn new(
+        item: i64,
+        verdict: Verdict,
+        done_by: Option<&str>,
+        duplicate_of: Option<i64>,
+    ) -> Result<Option<Self>, ClosingRefusal> {
+        let closing = match (done_by, duplicate_of) {
+            (None, None) => return Ok(None),
+            (Some(_), Some(_)) => return Err(ClosingRefusal::Both),
+            (Some(evidence), None) => {
+                let evidence = folded(evidence);
+                if !evidence.contains(|c: char| c.is_ascii_digit()) {
+                    return Err(ClosingRefusal::NoEvidence);
+                }
+                Self::Done(evidence)
+            }
+            (None, Some(other)) if other == item => return Err(ClosingRefusal::Itself(item)),
+            (None, Some(other)) => Self::Duplicate(other),
+        };
+        if verdict != Verdict::Reject {
+            return Err(ClosingRefusal::NotRejected);
+        }
+        Ok(Some(closing))
+    }
+
+    /// The reason in one line, as the closed item and the digest say it.
+    #[must_use]
+    pub fn why(&self) -> String {
+        match self {
+            Self::Done(evidence) => format!("already done: {evidence}"),
+            Self::Duplicate(other) => format!("duplicate of #{other}"),
+        }
+    }
+}
+
 /// One question the user answered at the grill, with the answer, each folded to one line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrillAnswer {

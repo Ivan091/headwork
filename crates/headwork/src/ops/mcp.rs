@@ -546,11 +546,9 @@ pub(super) const TOOLS: &[ToolDef] = &[
             "Finish your analysis once the draft plan is sent and any open scoping questions are answered: writes the fixed ",
             "headings and the user's answers into the plan file (your own sections stay), blocks the item for review, then ",
             "starts it by default (a plain item's task spawned from its plan, an epic's runner). It parks it (back in the ",
-            "backlog, analyzed) when the user asked to park it while you worked or you pass `park`. Drop is the user's ",
-            "(`backlog cancel`). Verdict `single` needs `analysis_brief`, `epic` needs `analysis_split` and children; a ",
-            "`reject` with no park stays in Review for the user (done after an accepted round). A `title` (3 to 6 words) ",
-            "renames the item's topic first, so ",
-            "the task or children spawned carry its words.",
+            "backlog, analyzed) on a park request or `park`. Verdict `single` needs `analysis_brief`, `epic` needs ",
+            "`analysis_split` and children. A `reject` with `done_by` or `duplicate_of` closes the item; else it waits ",
+            "for the user. A `title` renames the item first.",
         ),
         schema: || {
             object(
@@ -579,6 +577,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
                         },
                         "description": "Accepted actions on other open items, each stored there as a decision output.",
                     },
+                    "done_by": { "type": "string", "description": "`reject`, already done: the item, PR or run that shows it." },
+                    "duplicate_of": { "type": "integer", "description": "`reject`: the item that holds the same work." },
                     "park": {
                         "type": "string",
                         "description": "Only when the user explicitly said to park the item: their words, quoted (from the item \
@@ -1462,12 +1462,18 @@ impl<'a> Server<'a> {
                 let park = args.get("park").and_then(Value::as_str);
                 let title = args.get("title").and_then(Value::as_str);
                 let follow_ups = follow_ups_arg(args)?;
+                let closing = headwork_core::backlog::Closing::new(
+                    analyzer.item,
+                    verdict,
+                    args.get("done_by").and_then(Value::as_str),
+                    args.get("duplicate_of").and_then(Value::as_i64),
+                )?;
                 to_text(&analysis::finish(
                     self.store,
                     &self.env,
                     &analyzer,
                     &report,
-                    (verdict, park, title),
+                    (verdict, park, title, closing.as_ref()),
                     &follow_ups,
                 )?)
             }

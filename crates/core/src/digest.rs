@@ -225,6 +225,23 @@ pub struct DecidedFact {
     pub citation: Option<String>,
 }
 
+/// An item its analysis closed with nothing left to decide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedItemFact {
+    /// The item's id.
+    pub item: i64,
+    /// Why, such as `duplicate of #7`.
+    pub why: String,
+}
+
+fn closed_item_line(fact: &ClosedItemFact) -> String {
+    format!(
+        "#{id} closed by its analysis, {}; undo: backlog_reopen {id}",
+        shorten(&fact.why, TEXT_LIMIT),
+        id = fact.item
+    )
+}
+
 /// A done item whose result the user has not looked at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadFact {
@@ -299,6 +316,8 @@ pub struct Facts {
     pub findings: Vec<FindingFact>,
     /// The disputes settled for the user by the fallback.
     pub decided: Vec<DecidedFact>,
+    /// The items their analysis closed, told for as long as a decision is.
+    pub analyses: Vec<ClosedItemFact>,
     /// The tasks closed for the user, which the digest tells once and drops after a day.
     pub closed: Vec<ClosedFact>,
     /// The pull requests merged for the user by tasks with `merge: auto`, told once and dropped after a day.
@@ -346,6 +365,8 @@ pub struct Digest {
     pub lines: Vec<String>,
     /// How many items did not fit.
     pub more: usize,
+    /// The items their analysis closed, all of them, listed first under the decisions' heading; nothing waits on them.
+    pub analyses: Vec<String>,
     /// The decisions made for the user, listed under their own heading.
     pub decided: Vec<String>,
     /// One line per improvement loop that had a cycle in the last day, under their own heading.
@@ -360,7 +381,10 @@ impl Digest {
     /// Whether there is nothing to tell the user.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.lines.is_empty() && self.decided.is_empty() && self.loops.is_empty()
+        self.lines.is_empty()
+            && self.analyses.is_empty()
+            && self.decided.is_empty()
+            && self.loops.is_empty()
     }
 
     /// The digest as text: the header and a bullet per line; empty when there is nothing.
@@ -379,9 +403,9 @@ impl Digest {
                 let _ = writeln!(text, "... and {} more: headwork digest", self.more);
             }
         }
-        if !self.decided.is_empty() {
+        if !(self.analyses.is_empty() && self.decided.is_empty()) {
             let _ = writeln!(text, "{DECIDED_HEADER}");
-            for line in &self.decided {
+            for line in self.analyses.iter().chain(&self.decided) {
                 let _ = writeln!(text, "- {line}");
             }
         }
@@ -690,6 +714,7 @@ pub fn build(facts: &Facts) -> Digest {
     let decided = decided_lines(&facts.decided);
     digest.solved = solved_line(&facts.solved);
     digest.loops = facts.loops.iter().map(loop_line).collect();
+    digest.analyses = facts.analyses.iter().map(closed_item_line).collect();
     let rest = decided.len().saturating_sub(MAX_DECIDED);
     digest.decided = decided.into_iter().take(MAX_DECIDED).collect();
     if rest > 0 {
@@ -912,6 +937,7 @@ mod tests {
             comments: Vec::new(),
             findings: Vec::new(),
             decided: Vec::new(),
+            analyses: Vec::new(),
             closed: Vec::new(),
             merged: Vec::new(),
             unread: Vec::new(),

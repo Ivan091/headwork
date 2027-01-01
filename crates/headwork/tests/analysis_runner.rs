@@ -177,6 +177,7 @@ impl World {
                     .with_via(MoveVia::Grill)
             }),
             cancel_children: None,
+            closing: None,
         };
         self.store.finish_analysis(id, &finish).unwrap();
         self.end_tasks();
