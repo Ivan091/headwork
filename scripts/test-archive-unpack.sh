@@ -36,7 +36,7 @@ run_check() {
   mkdir -p "$work/repo/target/nextest-extract"
   : > "$work/repo/target/nextest-extract/stale"
   PATH="$work/bin:$PATH" CI="$ci" HEADWORK_GATE_OFF=1 CARGO_ARGS="$work/args" CARGO_FRESH="$work/fresh" CARGO_STATUS="$tests_status" \
-    bash "$work/repo/scripts/check.sh" --archive tests.tar.zst --no-doc-tests > "$work/log" 2>&1 || got=$?
+    bash "$work/repo/scripts/check.sh" --archive tests.tar.zst > "$work/log" 2>&1 || got=$?
   if [[ "$got" != "$tests_status" ]]; then
     cat "$work/log" >&2
     fail "want exit $tests_status, got $got (CI='$ci')"
