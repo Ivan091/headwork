@@ -6,11 +6,13 @@
 //! and its CLI command, or to a named exclusion; an action added without a mapping does not compile.
 
 use anyhow::{Result, anyhow, bail};
+use headwork_core::backlog::{BacklogItem, BacklogOwner};
 use headwork_core::{PlannedStart, Role};
 use headwork_store::{EVENT_ITEM_TOOL_CALL, EventFilter};
 use serde_json::{Value, json};
 
 use super::actions::{self, ActionPath, ItemVerb, WriteAction, WritePath};
+use super::backlog::AddRequest;
 use super::console::{ConsoleOpened, ConsoleStart, Profile, open};
 use super::mcp::{Server, TOOLS, ToolDef, object, to_text};
 use super::mcp_release::RELEASE_TOOL;
@@ -189,6 +191,13 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
                     "start": { "type": "string", "enum": ["go", "analyze", "idea"] },
                     "notes": { "type": "array", "items": { "type": "string" } },
                     "section": { "type": "string" },
+                    "after": ids_schema("Items it waits for: blocked until each is done, then started as `start` says."),
+                    "installed": ids_schema("As `after`, until installed."),
+                    "owner": { "type": "string", "enum": ["user", "agent"] },
+                    "not_before": { "type": "string", "description": "YYYY-MM-DD: do not start before." },
+                    "due": { "type": "string", "description": "YYYY-MM-DD." },
+                    "epic": { "type": "boolean", "description": "Add an epic, a group of items." },
+                    "parent": id_schema("The epic it belongs to."),
                     "kind": { "type": "string" },
                     "model": { "type": "string" },
                     "review": { "type": "integer" },
@@ -735,35 +744,14 @@ fn without(args: &Value, keys: &[&str]) -> Value {
     body
 }
 
-/// The add `body` parsed and checked as the dashboard's add is, as the request the ops take.
-fn add_request(body: &Value) -> Result<super::backlog::AddRequest> {
+/// The add `body` parsed and checked, as the request the ops take.
+fn add_request(body: &Value) -> Result<AddRequest> {
     let action = WriteAction::parse(WritePath::Add, body.to_string().as_bytes())
         .map_err(|refused| anyhow!("{}", refused.message))?;
-    let WriteAction::Add {
-        project,
-        text,
-        title,
-        notes,
-        section,
-        plan,
-    } = action
-    else {
+    let WriteAction::Add(request) = action else {
         bail!("`backlog_add` parsed as another write");
     };
-    Ok(super::backlog::AddRequest {
-        project,
-        text,
-        title,
-        section,
-        owner: None,
-        not_before: None,
-        due: None,
-        notes,
-        shape: headwork_store::ItemShape {
-            plan,
-            ..headwork_store::ItemShape::default()
-        },
-    })
+    Ok(*request)
 }
 
 /// What `backlog_add` does with the item ([`Server::console_add`]).
@@ -992,15 +980,17 @@ impl Server<'_> {
             Some(_) => bail!("`start` is `go`, `analyze` or `idea`"),
         };
         let body = without(args, &["start"]);
-        if start == AddStart::Idea {
-            return self.console_write(WritePath::Add, &body);
-        }
         let request = add_request(&body)?;
+        if start == AddStart::Idea {
+            let added = self.console_write(WritePath::Add, &body)?;
+            return Ok(added);
+        }
         if start == AddStart::Go {
             return Ok(
                 super::backlog::add_planned(self.store, &self.env, &request, session)?.reply,
             );
         }
+        self.check_analysis_can_wait(&request)?;
         let item = super::backlog::add_item_for(
             self.store,
             &self.env,
@@ -1009,11 +999,62 @@ impl Server<'_> {
             None,
         )?;
         let id = item.id;
+        if let Some(waits) = self.analysis_waits(&item)? {
+            return Ok(format!(
+                "{}\n#{id} waits: {waits}; the analysis runner analyzes it after that",
+                item.line()
+            ));
+        }
         let analyzed = match self.console_write(WritePath::Analyze, &json!({ "ids": [id] })) {
             Ok(text) => text,
             Err(error) => format!("the analysis of #{id} did not start: {error:#}"),
         };
         Ok(format!("{}\n{analyzed}", item.line()))
+    }
+
+    /// Refuses, before anything is written, `start: analyze` of an item that has to wait where nothing would analyze it
+    /// later: the analysis runner is what starts it then, and it takes no epic's child and no `For you` item.
+    fn check_analysis_can_wait(&self, request: &AddRequest) -> Result<()> {
+        let today = self.store.backlog_today()?;
+        let draft = super::backlog::draft_of(self.store, request)?;
+        let waits = draft.not_before.as_ref().is_some_and(|day| *day > today)
+            || !request.shape.installed.is_empty()
+            || request.shape.after.iter().any(|dep| {
+                self.store
+                    .backlog_item(*dep)
+                    .is_ok_and(|dep| dep.draft.status.kind().is_open())
+            });
+        if !waits {
+            return Ok(());
+        }
+        let taken = self.env.config.dispatch.analysis_runner
+            && request.shape.parent.is_none()
+            && draft.owner == BacklogOwner::Agent
+            && super::backlog::planned_item_project(self.env.config, request.project.trim())
+                .is_ok();
+        if !taken {
+            bail!(
+                "nothing would analyze this item once it stops waiting (`[dispatch] analysis_runner` is off, it is an epic's \
+                 child or a `For you` item, or headwork does not run its project): nothing added; use `start: idea` and \
+                 `backlog_analyze` later"
+            );
+        }
+        Ok(())
+    }
+
+    /// What a freshly added item waits for before it may be analyzed: its dependencies or its first day.
+    fn analysis_waits(&self, item: &BacklogItem) -> Result<Option<String>> {
+        let deps = super::backlog::dependency_waits(self.store, item)?;
+        if !deps.is_empty() {
+            return Ok(Some(format!("for {}", deps.join(", "))));
+        }
+        let today = self.store.backlog_today()?;
+        Ok(item
+            .draft
+            .not_before
+            .as_ref()
+            .filter(|day| **day > today)
+            .map(|day| format!("not before {day}")))
     }
 
     /// `task_keep`: the user's word that a live task becomes a standing session ([`super::standing::keep`]).

@@ -651,6 +651,12 @@ the session is restarted by hand. No config key.
 
 ## MCP and CLI parity
 
+**A new CLI command or option comes with its MCP side in the same change, or with an exception and its reason.** The test
+`cli_parity` (`crates/headwork/src/cli_parity.rs`) walks the real clap tree and names any command or option with neither:
+add the input to the desk's tool (`ops::mcp_console`; `ops::mcp` for a command on the caller's own task), or an entry in
+`EXCEPTIONS`. `KNOWN_GAPS` holds what was found missing and is not closed yet; nothing new goes there. An entry a tool input
+now covers, or that matches nothing, fails the test. It compares a value set only where clap lists one.
+
 Not every MCP tool is a subcommand, and the names differ where a flag cannot carry the argument's shape. The rule: a tool and
 its subcommand take the same facts and parse them in one place (`ops::flags` for spawn flags, `ops::board_json` for the board);
 the table lists where the spelling differs.

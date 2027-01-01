@@ -207,14 +207,17 @@ fn last_event(w: &World, action: &str, items: &[i64]) {
 #[test]
 fn add_creates_the_item_and_logs_the_write() {
     let mut w = analysis_world();
-    let action = WriteAction::Add {
+    let action = WriteAction::Add(Box::new(AddRequest {
         project: "demo".to_owned(),
         text: "A new idea".to_owned(),
         title: None,
-        notes: Vec::new(),
         section: None,
-        plan: ItemPlan::default(),
-    };
+        owner: None,
+        not_before: None,
+        due: None,
+        notes: Vec::new(),
+        shape: ItemShape::default(),
+    }));
     let answer = write(&mut w, &action);
     assert_eq!(answer.status, 200, "{}", answer.body);
     let items = w.store.backlog_items(&BacklogFilter::default()).unwrap();

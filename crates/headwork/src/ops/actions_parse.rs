@@ -4,14 +4,15 @@
 //! here reads a store, a file or a socket.
 
 use headwork_core::backlog::{
-    BacklogDate, BacklogOwner, BlockReason, LimitedField, LoopChange, check_length, check_scene,
-    parse_scene,
+    BacklogDate, BacklogOwner, BlockReason, ItemKind, LimitedField, LoopChange, check_length,
+    check_scene, parse_scene,
 };
 use headwork_core::{CloseMode, Effort, MergeMode, Model};
-use headwork_store::{BacklogEdit, ItemPlan};
+use headwork_store::{BacklogEdit, ItemPlan, ItemShape};
 use serde::Deserialize;
 
 use super::actions::{Action, ActionPath, WriteAction, WritePath};
+use super::backlog::AddRequest;
 
 /// The most ids one analyze or cancel takes.
 pub const IDS_MAX: usize = 100;
@@ -50,6 +51,15 @@ struct AddBody {
     #[serde(default)]
     notes: Vec<String>,
     section: Option<String>,
+    owner: Option<String>,
+    not_before: Option<String>,
+    due: Option<String>,
+    #[serde(default)]
+    after: Vec<i64>,
+    #[serde(default)]
+    installed: Vec<i64>,
+    epic: Option<bool>,
+    parent: Option<i64>,
     kind: Option<String>,
     model: Option<String>,
     review: Option<u8>,
@@ -229,15 +239,7 @@ impl WriteAction {
                         limit(field, text)?;
                     }
                 }
-                let plan = plan_of(&add)?;
-                Ok(Self::Add {
-                    project: add.project,
-                    text: add.text,
-                    title: add.title,
-                    notes: add.notes,
-                    section: add.section,
-                    plan,
-                })
+                Ok(Self::Add(Box::new(add_request(add)?)))
             }
             WritePath::Analyze => {
                 let analyze: AnalyzeBody = serde_json::from_slice(body).map_err(bad)?;
@@ -419,6 +421,45 @@ fn word(text: Option<&String>) -> Option<&str> {
 }
 
 /// The plan a new ticket's flag fields name: each field checked against its vocabulary, a field left out unset.
+fn add_request(add: AddBody) -> Result<AddRequest, Refused> {
+    let plan = plan_of(&add)?;
+    let bad =
+        |what: &str, error: &dyn std::fmt::Display| Refused::new(400, format!("{what}: {error}"));
+    let owner = word(add.owner.as_ref())
+        .map(|text| {
+            text.parse::<BacklogOwner>()
+                .map_err(|error| bad("owner", &error))
+        })
+        .transpose()?;
+    let date = |what: &str, text: Option<&String>| {
+        word(text)
+            .map(|text| {
+                text.parse::<BacklogDate>()
+                    .map_err(|error| bad(what, &error))
+            })
+            .transpose()
+    };
+    let not_before = date("not_before", add.not_before.as_ref())?;
+    let due = date("due", add.due.as_ref())?;
+    Ok(AddRequest {
+        project: add.project,
+        text: add.text,
+        title: add.title,
+        section: add.section,
+        owner,
+        not_before,
+        due,
+        notes: add.notes,
+        shape: ItemShape {
+            kind: add.epic.unwrap_or(false).then_some(ItemKind::Epic),
+            parent: add.parent,
+            after: add.after,
+            installed: add.installed,
+            plan,
+        },
+    })
+}
+
 fn plan_of(add: &AddBody) -> Result<ItemPlan, Refused> {
     let bad =
         |what: &str, error: &dyn std::fmt::Display| Refused::new(400, format!("{what}: {error}"));
@@ -633,6 +674,23 @@ mod tests {
             .filter(|text| !text.is_empty()))
     }
 
+    fn an_add(notes: Vec<String>, plan: ItemPlan) -> WriteAction {
+        WriteAction::Add(Box::new(AddRequest {
+            project: "demo".to_owned(),
+            text: "An idea".to_owned(),
+            title: None,
+            section: None,
+            owner: None,
+            not_before: None,
+            due: None,
+            notes,
+            shape: ItemShape {
+                plan,
+                ..ItemShape::default()
+            },
+        }))
+    }
+
     #[test]
     fn an_add_carries_the_flags_the_user_chose_as_a_checked_plan() {
         let flagged = WriteAction::parse(
@@ -642,13 +700,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             flagged,
-            WriteAction::Add {
-                project: "demo".to_owned(),
-                text: "An idea".to_owned(),
-                title: None,
-                notes: Vec::new(),
-                section: None,
-                plan: ItemPlan {
+            an_add(
+                Vec::new(),
+                ItemPlan {
                     loop_spec: None,
                     brief: None,
                     task_kind: Some("explore".to_owned()),
@@ -660,8 +714,8 @@ mod tests {
                     migration: None,
                     scene: None,
                     keep: None,
-                },
-            }
+                }
+            )
         );
         for body in [
             br#"{"project":"demo","text":"x","model":"gpt"}"#.as_slice(),
@@ -691,14 +745,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             add,
-            WriteAction::Add {
-                project: "demo".to_owned(),
-                text: "An idea".to_owned(),
-                title: None,
-                notes: vec!["why".to_owned()],
-                section: None,
-                plan: ItemPlan::default(),
-            },
+            an_add(vec!["why".to_owned()], ItemPlan::default()),
             "add"
         );
         let analyze = WriteAction::parse(
@@ -752,7 +799,7 @@ mod tests {
             (WritePath::Add, br#"{"project":"demo"}"#),
             (
                 WritePath::Add,
-                br#"{"project":"demo","text":"x","owner":"user"}"#,
+                br#"{"project":"demo","text":"x","go":true}"#,
             ),
             (WritePath::Add, b"project=demo&text=x"),
             (WritePath::Analyze, br#"{"ids":[]}"#),

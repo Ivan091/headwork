@@ -843,6 +843,7 @@ const fn leaves_an_idea(refusal: &MoveRefusal) -> bool {
         refusal,
         MoveRefusal::NotTyped
             | MoveRefusal::PlannedEpic
+            | MoveRefusal::PlannedChild
             | MoveRefusal::PlannedForUser
             | MoveRefusal::PlannedMainOnly(_)
             | MoveRefusal::PlannedKindNotListed(_)
@@ -1906,6 +1907,15 @@ pub(crate) fn reparent(
 }
 
 impl Store {
+    /// The done dependencies of item `id` it still waits for because they are not installed yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn uninstalled_backlog_dependencies(&self, id: i64) -> Result<Vec<i64>, StoreError> {
+        uninstalled_dependencies(&self.conn, id)
+    }
+
     /// Today's date on this machine's clock, the day an item is added or done.
     ///
     /// # Errors
@@ -2317,7 +2327,16 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let item = add_titled(&tx, added)?;
+        let mut unblocked = added.shape.clone();
+        let after = std::mem::take(&mut unblocked.after);
+        let installed = std::mem::take(&mut unblocked.installed);
+        let item = add_titled(
+            &tx,
+            &PlannedAdd {
+                shape: &unblocked,
+                ..*added
+            },
+        )?;
         let made = ItemPlan {
             brief: Some(item_brief(&ItemBrief {
                 id: item.id,
@@ -2339,9 +2358,23 @@ impl Store {
         };
         match plan_in(&tx, item.id, desk) {
             Ok(planned) => {
+                for dep in after {
+                    add_dependency(&tx, planned.id, dep, DepNeeds::Merged, added.desk.by, None)?;
+                }
+                for dep in installed {
+                    add_dependency(
+                        &tx,
+                        planned.id,
+                        dep,
+                        DepNeeds::Installed,
+                        added.desk.by,
+                        None,
+                    )?;
+                }
+                let item = load(&tx, planned.id)?;
                 tx.commit()?;
                 Ok(PlannedItem {
-                    item: planned,
+                    item,
                     idea_because: None,
                 })
             }

@@ -19,7 +19,7 @@ use headwork_adapters::trust::TrustError;
 use headwork_adapters::worktree::WorktreeError;
 use headwork_core::ConfigError;
 use headwork_core::backlog::BlockReason;
-use headwork_store::{AskId, BacklogEdit, ItemPlan, ItemShape, Store, StoreError, TaskId};
+use headwork_store::{AskId, BacklogEdit, Store, StoreError, TaskId};
 use serde::Serialize;
 
 use super::Env;
@@ -251,20 +251,7 @@ impl WritePath {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteAction {
     /// Add an idea.
-    Add {
-        /// The project.
-        project: String,
-        /// The text.
-        text: String,
-        /// The short title; derived from the text when absent.
-        title: Option<String>,
-        /// Note lines.
-        notes: Vec<String>,
-        /// A subheading.
-        section: Option<String>,
-        /// The flags the user chose, stored as the item's plan; a flag left out is the flag table's.
-        plan: ItemPlan,
-    },
+    Add(Box<AddRequest>),
     /// Analyze items.
     Analyze {
         /// The items.
@@ -375,7 +362,7 @@ impl WriteAction {
                 ..
             }
             | Self::Action(_) => true,
-            Self::Add { .. }
+            Self::Add(_)
             | Self::Cancel { .. }
             | Self::Edit { .. }
             | Self::Depend { .. }
@@ -396,7 +383,7 @@ impl WriteAction {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
-            Self::Add { .. } => "add",
+            Self::Add(_) => "add",
             Self::Analyze { .. } => "analyze",
             Self::Cancel { .. } => "cancel",
             Self::Edit { .. } => "edit",
@@ -418,7 +405,7 @@ impl WriteAction {
         match self {
             Self::CancelTask { id } => Some(*id),
             Self::Action(action) => action.task(),
-            Self::Add { .. }
+            Self::Add(_)
             | Self::Analyze { .. }
             | Self::Cancel { .. }
             | Self::Order { .. }
@@ -434,9 +421,7 @@ impl WriteAction {
 
     fn items(&self) -> Vec<i64> {
         match self {
-            Self::Add { .. } | Self::ReadAll | Self::CancelTask { .. } | Self::Action(_) => {
-                Vec::new()
-            }
+            Self::Add(_) | Self::ReadAll | Self::CancelTask { .. } | Self::Action(_) => Vec::new(),
             Self::Analyze { ids, .. } | Self::Cancel { ids, .. } => ids.clone(),
             Self::Reanalyze { id, .. }
             | Self::Item { id, .. }
@@ -751,7 +736,6 @@ const fn store_status(error: &StoreError) -> u16 {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "one arm per route")]
 fn act(
     store: &mut Store,
     env: &Env<'_>,
@@ -765,30 +749,7 @@ fn act(
         super::dispatch::refuse_while_paused(store)?;
     }
     match action {
-        WriteAction::Add {
-            project,
-            text,
-            title,
-            notes,
-            section,
-            plan,
-        } => {
-            let request = AddRequest {
-                project: project.clone(),
-                text: text.clone(),
-                title: title.clone(),
-                section: section.clone(),
-                owner: None,
-                not_before: None,
-                due: None,
-                notes: notes.clone(),
-                shape: ItemShape {
-                    plan: plan.clone(),
-                    ..ItemShape::default()
-                },
-            };
-            done(&backlog::add(store, env, &request)?)
-        }
+        WriteAction::Add(request) => done(&backlog::add(store, env, request)?),
         WriteAction::Analyze { ids, note, park } => analyzed(&backlog::analyze(
             store,
             env,

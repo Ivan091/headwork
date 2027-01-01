@@ -973,6 +973,7 @@ pub fn add_planned(
 ) -> Result<PlannedAdded> {
     check_request_lengths(request)?;
     check_keep_plan(env, &request.shape.plan)?;
+    check_installable(store, env, &request.shape.installed)?;
     let own = &request.shape.plan;
     let fields = PlanFields {
         brief: own.brief.clone(),
@@ -1147,6 +1148,25 @@ fn planned_status(
     Ok(format!("#{id} waits: {}", waits_because(store, env, item)?))
 }
 
+/// What the dependencies of `item` still hold it for, one entry each: `#<id>` for an open one, `#<id> to be installed` for
+/// a done one it waits to have installed.
+///
+/// # Errors
+///
+/// Fails when the store does.
+pub(super) fn dependency_waits(store: &Store, item: &BacklogItem) -> Result<Vec<String>> {
+    let mut waits = Vec::new();
+    for dep in &item.deps {
+        if store.backlog_item(*dep)?.draft.status.kind().is_open() {
+            waits.push(format!("#{dep}"));
+        }
+    }
+    for dep in store.uninstalled_backlog_dependencies(item.id)? {
+        waits.push(format!("#{dep} to be installed"));
+    }
+    Ok(waits)
+}
+
 /// Why planned item `item` is not started: the first that holds of the dispatch pause, an open dependency, a start hold and a
 /// full In progress column.
 ///
@@ -1157,10 +1177,13 @@ pub fn waits_because(store: &Store, env: &Env<'_>, item: &BacklogItem) -> Result
     if !store.dispatch()?.is_running() {
         return Ok("dispatch paused".to_owned());
     }
-    for dep in &item.deps {
-        if store.backlog_item(*dep)?.draft.status.kind().is_open() {
-            return Ok(format!("waits for #{dep}"));
-        }
+    if let Some(wait) = dependency_waits(store, item)?.first() {
+        return Ok(format!("waits for {wait}"));
+    }
+    if let Some(day) = item.draft.not_before.as_ref()
+        && !store.go_candidates()?.iter().any(|go| go.id == item.id)
+    {
+        return Ok(format!("not before {day}"));
     }
     let holds = super::holds::plan_holds(&store.backlog_plan(item.id)?);
     if let Some(hold) = store.item_hold(&item.draft.project, &holds)? {

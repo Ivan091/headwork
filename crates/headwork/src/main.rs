@@ -5540,6 +5540,9 @@ fn dispatch_command(
 }
 
 #[cfg(test)]
+mod cli_parity;
+
+#[cfg(test)]
 mod git_probe_tests {
     #![expect(
         clippy::unwrap_used,
