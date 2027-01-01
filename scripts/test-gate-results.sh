@@ -68,7 +68,8 @@ expect 1 "$(docs failure skipped "$yes")" 'tests skipped after a failed build'
 expect 1 "$(docs success failure "$yes")" 'tests failed while the output says docs only'
 expect 1 "$(docs success cancelled "$yes")" 'tests cancelled while the output says docs only'
 expect 1 "$(docs skipped skipped "$yes")" 'build skipped'
-one=$(docs success skipped "$yes")
-expect 1 "${one/'"checks-linux":{"result":"success"'/'"checks-linux":{"result":"skipped"'}" 'another job skipped on a docs only change'
+other='"checks-linux":{"result":"skipped","outputs":{}}'
+build='"build-linux":{"result":"success","outputs":{"docs_only":"true"}}'
+expect 1 "{$other,$build}" 'another job skipped on a docs only change'
 
 echo "gate results tests passed"
