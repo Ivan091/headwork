@@ -1859,7 +1859,7 @@ impl<'a> Server<'a> {
         to_text(&self.store.job(job.id)?)
     }
 
-    fn job_forget(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {
+    pub(super) fn job_forget(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {
         let id = args
             .get("id")
             .and_then(Value::as_i64)
@@ -1879,13 +1879,17 @@ impl<'a> Server<'a> {
     }
 
     pub(super) fn migrate_list(&self, args: &Value) -> Result<String> {
-        let report = super::migrate::report(
-            self.store,
-            self.env.home,
-            self.env.config,
-            flag(args, "fetch"),
-        )?;
-        to_text(&report)
+        let note = args.get("note").and_then(Value::as_str);
+        let fetch = note.is_none() && flag(args, "fetch");
+        let report = super::migrate::report(self.store, self.env.home, self.env.config, fetch)?;
+        match note {
+            None => to_text(&report),
+            Some(note) => Ok(super::migrate::describe(
+                report.find(note)?,
+                self.store,
+                self.env.config,
+            )),
+        }
     }
 
     pub(super) fn backlog_list(&self, args: &Value) -> Result<String> {
@@ -1899,14 +1903,20 @@ impl<'a> Server<'a> {
                 .context("`limit` is a number of items, at least 1")?,
         };
         let status = word("status").or_else(|| (!wanted.is_empty()).then_some("all"));
-        let mut items = super::backlog::list(
-            self.store,
-            word("project"),
-            word("owner").map(str::parse).transpose()?,
-            status,
-            optional_integer(args, "epic")?,
-            flag(args, "go"),
-        )?;
+        let owner = word("owner").map(str::parse).transpose()?;
+        let epic = optional_integer(args, "epic")?;
+        let mut items = if flag(args, "unread") {
+            super::unread::list_unread(self.store, word("project"), owner, epic)?
+        } else {
+            super::backlog::list(
+                self.store,
+                word("project"),
+                owner,
+                status,
+                epic,
+                flag(args, "go"),
+            )?
+        };
         if !wanted.is_empty() {
             items.retain(|item| wanted.contains(&item.id));
         }
@@ -2280,12 +2290,23 @@ impl<'a> Server<'a> {
     pub(super) fn board(&mut self, session: &str, args: &Value) -> Result<String> {
         let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
         super::lost::reconcile(self.store, &self.env)?;
-        let board = super::board_json::board_value(
+        let mut board = super::board_json::board_value(
             self.env.home,
             self.env.config,
             self.store,
             self.scoped_board(session, all)?,
         )?;
+        let whole_machine = matches!(
+            self.identity.managed(),
+            Some((_, Role::Desk | Role::Console))
+        );
+        if whole_machine && flag(args, "items") {
+            let kanban = super::kanban::for_board(self.store, self.env.config, self.env.home)?;
+            board["columns"] = json!(super::kanban::items(&kanban));
+        }
+        if whole_machine && flag(args, "gates") {
+            board["gate_status"] = serde_json::to_value(super::gate::status(self.env.home))?;
+        }
         to_text(&board)
     }
 
@@ -3292,6 +3313,7 @@ mod tests {
             "desk_open",
             "desk_restart",
             "item_unblock",
+            "doctor",
             "job_forget",
             "job_register",
             "job_start",

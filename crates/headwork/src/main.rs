@@ -23,7 +23,7 @@ use headwork::ops::close::{
     CloseReport, close, close_forced, close_own, finish_after, reap, self_exit_after,
 };
 use headwork::ops::console::{ConsoleHere, ConsoleOpened, ConsoleStart};
-use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
+use headwork::ops::doctor::SystemProbe;
 use headwork::ops::effort;
 use headwork::ops::hook::{
     HookEnv, HookEvent, SINGLE_START, parse_input, release_facts, run_hook_within, scope_for,
@@ -2983,18 +2983,9 @@ fn board(
             entry.task.effort = Some(effort::of_task(ctx.home, ctx.config, &entry.task));
         }
         out.write_all(headwork::ops::digest::section(store, ctx.config).as_bytes())?;
-        let waiting = headwork::ops::gate::waiting_tasks(ctx.home, &ctx.config.gates);
-        let kanban = headwork::ops::kanban::kanban(
-            store,
-            &ctx.config.usage,
-            &waiting,
-            &headwork_core::kanban::Options {
-                analysis_queue: headwork::ops::analysis_runner::queue(store, ctx.config)?,
-                ..headwork_core::kanban::Options::default()
-            },
-        )?;
+        let kanban = headwork::ops::kanban::for_board(store, ctx.config, ctx.home)?;
         if items {
-            out.write_all(render::items(&kanban).as_bytes())?;
+            out.write_all(headwork::ops::kanban::items(&kanban).as_bytes())?;
             out.write_all(b"\n")?;
         }
         out.write_all(
@@ -3038,15 +3029,12 @@ fn limit_command(
     match action.unwrap_or(LimitAction::Show) {
         LimitAction::Show => headwork::ops::limits::show(store, json, out)?,
         LimitAction::Set { column, limit } => {
-            store.set_column_limit(column, limit, Actor::User)?;
-            writeln!(out, "{column}: limit {limit}")?;
+            let line = headwork::ops::limits::set(store, column, limit, Actor::User)?;
+            writeln!(out, "{line}")?;
         }
         LimitAction::Clear { column } => {
-            if store.clear_column_limit(column, Actor::User)? {
-                writeln!(out, "{column}: limit cleared")?;
-            } else {
-                writeln!(out, "{column}: no limit was set")?;
-            }
+            let line = headwork::ops::limits::clear(store, column, Actor::User)?;
+            writeln!(out, "{line}")?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -3705,11 +3693,7 @@ fn backlog_order_command(
             duplicate_of,
             json,
         } => {
-            let (other, relation) = match (see_also, duplicate_of) {
-                (Some(other), None) => (other, headwork_core::backlog::Relation::SeeAlso),
-                (None, Some(other)) => (other, headwork_core::backlog::Relation::DuplicateOf),
-                _ => bail!("give one of --see-also and --duplicate-of"),
-            };
+            let (other, relation) = list::relation_of(see_also, duplicate_of)?;
             (
                 act(&mut |env| list::relate(store, env, id, other, relation))?,
                 json,
@@ -3916,27 +3900,9 @@ fn comment_command(
 ) -> Result<ExitCode> {
     match action {
         CommentAction::List { task, all, json } => {
-            let task = task
-                .map(|name| {
-                    store
-                        .find_task(&name)?
-                        .map(|task| task.id)
-                        .with_context(|| format!("no task named `{name}`"))
-                })
-                .transpose()?;
-            let rows = store.listed_pr_comments(task, all)?;
+            let rows = headwork::ops::pr_comments::listed(store, task.as_deref(), all)?;
             if json {
-                let listed: Vec<_> = rows
-                    .iter()
-                    .map(|row| {
-                        serde_json::json!({
-                            "id": row.id, "task": row.task.0, "pr": row.pr_url, "number": row.pr_number,
-                            "kind": row.kind.as_str(), "author": row.author, "state": comment_state_word(row),
-                            "body": row.body,
-                        })
-                    })
-                    .collect();
-                json_out(out, &listed)?;
+                json_out(out, &headwork::ops::pr_comments::json_rows(&rows))?;
                 return Ok(ExitCode::SUCCESS);
             }
             for row in &rows {
@@ -3948,7 +3914,7 @@ fn comment_command(
                     row.pr_number,
                     row.kind,
                     row.author,
-                    comment_state_word(row),
+                    headwork::ops::pr_comments::state_word(row),
                     body.replace('\n', " ")
                 )?;
             }
@@ -3982,19 +3948,6 @@ fn comment_command(
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn comment_state_word(row: &headwork_store::PrCommentRow) -> String {
-    row.dismissed.map_or_else(
-        || {
-            if row.counts() {
-                row.state().to_string()
-            } else {
-                format!("not counting ({})", row.skipped.as_deref().unwrap_or("?"))
-            }
-        },
-        |reason| format!("dismissed ({reason})"),
-    )
 }
 
 fn drop_command(
@@ -4889,23 +4842,16 @@ fn config_show(
     (origin, defaults, json): (bool, bool, bool),
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    if defaults {
-        let keys = headwork::ops::config_file::show_defaults(home)?;
+    if defaults || origin {
+        let keys = if defaults {
+            headwork::ops::config_file::show_defaults(home)?
+        } else {
+            headwork::ops::config_file::show_origins(home)?
+        };
         if json {
             json_out(out, &keys)?;
         } else {
-            for key in keys {
-                writeln!(out, "{}	{}	{}", key.key, key.layer, key.value)?;
-            }
-        }
-    } else if origin {
-        let keys = headwork::ops::config_file::show_origins(home)?;
-        if json {
-            json_out(out, &keys)?;
-        } else {
-            for key in keys {
-                writeln!(out, "{}\t{}\t{}", key.key, key.layer, key.value)?;
-            }
+            out.write_all(headwork::ops::config_file::keys_text(&keys).as_bytes())?;
         }
     } else {
         let text = headwork::ops::config_file::read_text(home)?;
@@ -5207,16 +5153,7 @@ fn doctor_command(
     let home = Home::locate()?;
     let claude_dir = claude_dir.unwrap_or_else(|| home.claude_dir().to_path_buf());
     let exe = std::env::current_exe().context("finding the headwork program")?;
-    let report = doctor(&Doctor {
-        home: &home,
-        exe: &exe,
-        claude_dir: &claude_dir,
-        probe: &SystemProbe,
-        disks: &SystemDisks,
-        host: headwork::ops::configured_host,
-        platform: Platform::current(),
-        smoke: std::env::var_os(headwork::ops::doctor::SMOKE_VAR).is_some_and(|value| value == "1"),
-    });
+    let report = headwork::ops::doctor::on_this_machine(&home, &exe, &claude_dir);
     if json {
         json_out(out, &report)?;
     } else {
@@ -5296,14 +5233,13 @@ fn usage_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let ingested = read
-        .map(|from_start| {
-            let files = usage::transcripts(ctx.home.claude_dir());
-            usage::ingest(store, &files, from_start)
-        })
-        .transpose()?;
-    let mut report = usage::report(store, options, &ctx.config.usage)?;
-    report.ingest = ingested;
+    let report = usage::read_and_report(
+        store,
+        ctx.home.claude_dir(),
+        options,
+        &ctx.config.usage,
+        read,
+    )?;
     if json {
         let mut value = serde_json::to_value(&report)?;
         if gaps {
@@ -5328,40 +5264,12 @@ fn numbers_command(
     out: &mut impl Write,
 ) -> Result<ExitCode> {
     use headwork::ops::numbers;
-    if read {
-        usage::ingest(store, &usage::transcripts(ctx.home.claude_dir()), false)?;
-    }
-    let report = numbers::report(store, &ctx.config.usage, since)?;
+    let report =
+        numbers::read_and_report(store, ctx.home.claude_dir(), &ctx.config.usage, since, read)?;
     if let Some(item) = record {
-        let week = numbers::last_finished(&report)?;
-        let machine = ctx.config.machine.name.as_deref().unwrap_or("this machine");
-        let title = format!("Weekly numbers {} on {machine}", week.week);
-        let body = numbers::week_markdown(week);
-        let meta = serde_json::json!({ "machine": machine, "week": week });
         let actor = Identity::resolve(ctx.home, store)?.actor();
-        let added = ctx.with_actor(actor, |env| {
-            headwork::ops::outputs::add(
-                store,
-                env,
-                &headwork::ops::outputs::OutputRequest {
-                    item_id: item,
-                    task_id: None,
-                    kind: headwork_core::backlog::OutputKind::Note,
-                    title: &title,
-                    body: Some(&body),
-                    path: None,
-                    url: None,
-                    meta: Some(&meta),
-                    created_by: actor.as_str(),
-                    replaces: headwork_store::Replaces::SameTitle,
-                },
-            )
-        })?;
-        writeln!(
-            out,
-            "stored output {} `{title}` on #{item}",
-            added.output.id
-        )?;
+        let line = ctx.with_actor(actor, |env| numbers::record(store, env, &report, item))?;
+        writeln!(out, "{line}")?;
         return Ok(ExitCode::SUCCESS);
     }
     if json {

@@ -57,6 +57,7 @@ pub mod lost;
 pub mod mcp;
 pub mod mcp_console;
 pub mod mcp_missing;
+mod mcp_parity;
 mod mcp_release;
 pub mod migrate;
 pub mod needs_you;

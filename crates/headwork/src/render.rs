@@ -276,53 +276,6 @@ pub(crate) fn stage_names(kanban: &Kanban) -> BTreeMap<i64, &'static str> {
     names
 }
 
-/// The columns as text: each name with its count, then its items (id, text, task) and the tasks no item links.
-#[must_use]
-pub(crate) fn items(kanban: &Kanban) -> String {
-    let mut text = String::new();
-    for column in &kanban.columns {
-        let _ = writeln!(text, "{} ({})", stage_name(column.key), column.count);
-        for card in &column.cards {
-            let _ = write!(
-                text,
-                "  #{} {}",
-                card.item.id,
-                headwork_core::digest::shorten(&card.item.draft.text, 80)
-            );
-            if let Some(task) = &card.task {
-                let _ = write!(
-                    text,
-                    " · task #{} {} {}",
-                    task.id,
-                    task.name,
-                    task.state.as_str()
-                );
-            }
-            if let Some(label) = &card.stage_label {
-                let _ = write!(text, " · {label}");
-            }
-            text.push('\n');
-        }
-        if column.count > column.cards.len() {
-            let _ = writeln!(text, "  … {} more", column.count - column.cards.len());
-        }
-    }
-    if !kanban.unlinked.is_empty() {
-        text.push_str("Tasks no item links\n");
-        for task in &kanban.unlinked {
-            let _ = writeln!(
-                text,
-                "  task #{} {} {} [{}]",
-                task.id,
-                task.name,
-                task.state.as_str(),
-                stage_name(task_stage(task))
-            );
-        }
-    }
-    text
-}
-
 /// The tasks of one project as a tree of depth one: each lead or plain task, then its parts indented under it. A part
 /// whose lead is not listed (closed, while closed tasks are hidden) stays at the top and names its lead.
 fn tree<'a>(tasks: &[&'a BoardTask]) -> Vec<(&'a BoardTask, usize)> {
@@ -1815,37 +1768,6 @@ mod tests {
         assert!(text.contains("[Working]"), "{text}");
         let plain = super::board_with(&board, &prices, None, &BTreeMap::new());
         assert!(!plain.contains("[Working]"), "{plain}");
-    }
-
-    #[test]
-    fn the_items_text_lists_the_seven_stages_in_order() {
-        let kanban = headwork_core::kanban::build(
-            &[],
-            &[],
-            &[],
-            &BTreeMap::new(),
-            &headwork_core::backlog::BacklogDate::parse("2026-11-28").unwrap(),
-            &headwork_core::kanban::Marks::default(),
-            &headwork_core::kanban::Options::default(),
-        );
-        let text = super::items(&kanban);
-        let names: Vec<&str> = text
-            .lines()
-            .map(|line| line.split(" (").next().unwrap_or(line))
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "Analyze",
-                "To Do",
-                "In progress",
-                "Needs you",
-                "On hold",
-                "Paused",
-                "Standing"
-            ],
-            "{text}"
-        );
     }
 
     #[test]

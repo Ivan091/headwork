@@ -355,6 +355,27 @@ impl UsageRow {
     }
 }
 
+/// [`report`] after reading the transcripts under `claude_dir`: `read` is `None` to read nothing, else whether every
+/// one is read from its start.
+///
+/// # Errors
+///
+/// As [`ingest`] and [`report`].
+pub fn read_and_report(
+    store: &mut Store,
+    claude_dir: &Path,
+    options: &UsageOptions,
+    prices: &UsageConfig,
+    read: Option<bool>,
+) -> Result<UsageReport> {
+    let ingested = read
+        .map(|from_start| ingest(store, &transcripts(claude_dir), from_start))
+        .transpose()?;
+    let mut found = report(store, options, prices)?;
+    found.ingest = ingested;
+    Ok(found)
+}
+
 /// Sums the stored usage as `options` asks.
 ///
 /// # Errors

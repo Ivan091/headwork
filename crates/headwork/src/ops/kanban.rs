@@ -1,18 +1,22 @@
 //! `/api/kanban`: the facts of the board read from the store, the pure build in [`headwork_core::kanban`].
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use anyhow::Result;
+use headwork_core::Config;
 use headwork_core::backlog::{BacklogItem, ItemStatus};
 use headwork_core::digest::waiting_items;
 use headwork_core::gate::GateClass;
 use headwork_core::kanban::{
-    CardReview, Finished, Kanban, Marks, Options, TaskCard, UnreadEntry, build,
+    CardReview, Finished, Kanban, Marks, Options, TaskCard, UnreadEntry, build, stage_name,
+    task_stage,
 };
 use headwork_core::usage::UsageConfig;
 use headwork_core::wip::Wip;
 use headwork_store::{BacklogFilter, HistoryFilter, Store, TaskId, all_models};
 
+use crate::home::Home;
 use crate::ops::status::{StatusLine, lines_waiting};
 
 /// The most cards on the Finished strip.
@@ -93,6 +97,71 @@ pub fn kanban(
         Err(error) => board.recent_error = Some(error.to_string()),
     }
     Ok(board)
+}
+
+/// The six columns as `headwork board` and the `board` tool build them, with the analysis queue.
+///
+/// # Errors
+///
+/// Returns the store's failure.
+pub fn for_board(store: &Store, config: &Config, home: &Home) -> Result<Kanban> {
+    let waiting = super::gate::waiting_tasks(home, &config.gates);
+    kanban(
+        store,
+        &config.usage,
+        &waiting,
+        &Options {
+            analysis_queue: super::analysis_runner::queue(store, config)?,
+            ..Options::default()
+        },
+    )
+}
+
+/// The columns as text: each name with its count, then its items (id, text, task) and the tasks no item links.
+#[must_use]
+pub fn items(kanban: &Kanban) -> String {
+    let mut text = String::new();
+    for column in &kanban.columns {
+        let _ = writeln!(text, "{} ({})", stage_name(column.key), column.count);
+        for card in &column.cards {
+            let _ = write!(
+                text,
+                "  #{} {}",
+                card.item.id,
+                headwork_core::digest::shorten(&card.item.draft.text, 80)
+            );
+            if let Some(task) = &card.task {
+                let _ = write!(
+                    text,
+                    " · task #{} {} {}",
+                    task.id,
+                    task.name,
+                    task.state.as_str()
+                );
+            }
+            if let Some(label) = &card.stage_label {
+                let _ = write!(text, " · {label}");
+            }
+            text.push('\n');
+        }
+        if column.count > column.cards.len() {
+            let _ = writeln!(text, "  … {} more", column.count - column.cards.len());
+        }
+    }
+    if !kanban.unlinked.is_empty() {
+        text.push_str("Tasks no item links\n");
+        for task in &kanban.unlinked {
+            let _ = writeln!(
+                text,
+                "  task #{} {} {} [{}]",
+                task.id,
+                task.name,
+                task.state.as_str(),
+                stage_name(task_stage(task))
+            );
+        }
+    }
+    text
 }
 
 /// The cards each column holds beside the limits set on them, for the whole board (every project).
@@ -298,5 +367,36 @@ mod tests {
         assert_eq!(card.waiting_for.as_deref(), Some("gpu"), "gate class");
         assert!(card.silent, "silent close");
         assert_eq!(card.updated_at, "2026-11-28 10:00:00", "updated_at");
+    }
+
+    #[test]
+    fn the_items_text_lists_the_seven_stages_in_order() {
+        let kanban = build(
+            &[],
+            &[],
+            &[],
+            &BTreeMap::new(),
+            &headwork_core::backlog::BacklogDate::parse("2026-11-28").unwrap(),
+            &Marks::default(),
+            &Options::default(),
+        );
+        let text = items(&kanban);
+        let names: Vec<&str> = text
+            .lines()
+            .map(|line| line.split(" (").next().unwrap_or(line))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Analyze",
+                "To Do",
+                "In progress",
+                "Needs you",
+                "On hold",
+                "Paused",
+                "Standing"
+            ],
+            "{text}"
+        );
     }
 }

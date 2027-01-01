@@ -7,7 +7,7 @@
 
 use anyhow::{Result, anyhow, bail};
 use headwork_core::backlog::{BacklogItem, BacklogOwner};
-use headwork_core::{PlannedStart, Role};
+use headwork_core::{Effort, Model, PlannedStart, Role, Words};
 use headwork_store::{EVENT_ITEM_TOOL_CALL, EventFilter};
 use serde_json::{Value, json};
 
@@ -15,6 +15,7 @@ use super::actions::{self, ActionPath, ItemVerb, WriteAction, WritePath};
 use super::backlog::AddRequest;
 use super::console::{ConsoleOpened, ConsoleStart, Profile, open};
 use super::mcp::{Server, TOOLS, ToolDef, object, to_text};
+use super::mcp_parity::PARITY_TOOLS;
 use super::mcp_release::RELEASE_TOOL;
 use super::spawn::pump;
 
@@ -57,6 +58,13 @@ pub const CONSOLE_TOOL_NAMES: &[&str] = &[
     "clean",
     "reap",
     "recap_show",
+    "comment_list",
+    "backlog_relate",
+    "backlog_done",
+    "job_forget",
+    "doctor",
+    "limit",
+    "numbers",
     "review_show",
     "config_show",
     "config_edit",
@@ -97,9 +105,17 @@ fn item_only() -> Value {
 
 fn open_schema() -> Value {
     object(
-        json!({ "project": { "type": "string", "description": "A configured project; none runs it in its own folder." } }),
+        json!({
+            "project": { "type": "string", "description": "A configured project; none runs it in its own folder." },
+            "model": { "type": "string", "enum": Model::WORDS, "description": "Only when the user names one." },
+            "effort": { "type": "string", "enum": Effort::WORDS, "description": "Only when the user names one." },
+        }),
         &[],
     )
+}
+
+fn task_schema() -> Value {
+    json!({ "type": ["integer", "string"], "description": "The task's row id, or its name (`<project>-<slug>`)." })
 }
 
 fn restart_schema() -> Value {
@@ -121,11 +137,88 @@ fn close_schema() -> Value {
 
 const CONSOLE_TOOLS: &[ToolDef] = &[
     ToolDef {
+        name: "board",
+        description: "Tasks by state, queue order, pull requests, slots, machine mode and the dispatch pause.",
+        schema: || {
+            object(
+                json!({
+                    "all": { "type": "boolean", "description": "Include closed tasks." },
+                    "items": { "type": "boolean", "description": "Add the columns with their items, as text." },
+                    "gates": { "type": "boolean", "description": "Add every gate slot with its holders and waiters." },
+                }),
+                &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "migrate_list",
+        description: concat!(
+            "The migration notes of this machine's repositories (`headwork migrate list`): pending, applied, skipped, not ",
+            "applicable. The desk runs `headwork migrate apply <repo>/<id>` when the user asks it to.",
+        ),
+        schema: || {
+            object(
+                json!({
+                    "fetch": { "type": "boolean", "description": "Default true; false reads what was fetched before." },
+                    "note": { "type": "string", "description": "One note in full (`<repo>/<id>`), from what was fetched before." },
+                }),
+                &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "backlog_list",
+        description: concat!(
+            "Find backlog items: one line per item (id, project, title, owner, status, dates, task), open ones by default, ",
+            "and how many `limit` left out. `item_show` gives the whole item. Read only.",
+        ),
+        schema: || {
+            object(
+                json!({
+                    "project": { "type": "string" },
+                    "owner": { "type": "string", "enum": BacklogOwner::WORDS },
+                    "epic": { "type": "integer", "description": "Only the children of this epic." },
+                    "go": { "type": "boolean", "description": "Only the items the user said go to." },
+                    "unread": { "type": "boolean", "description": "Only done items with an unread result; any status." },
+                    "ids": { "type": "array", "items": { "type": "integer" }, "description": "Exactly these, any status." },
+                    "q": { "type": "string", "description": "Only items whose title or text holds this, any case." },
+                    "limit": { "type": "integer", "description": "100 by default." },
+                    "status": {
+                        "type": "string",
+                        "enum": ["open", "backlog", "in_progress", "blocked", "done", "cancelled", "all"],
+                        "description": "open (backlog, in progress and blocked) by default.",
+                    },
+                }),
+                &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "job_forget",
+        description: "Mark a job over without touching any process (it ended unseen, or its pid is reused). Workers: own \
+                      jobs; the desk and console only on the user's words.",
+        schema: || {
+            object(
+                json!({
+                    "id": { "type": "integer" },
+                    "reason": { "type": "string", "description": "Why the job is over; it goes into the log." },
+                }),
+                &["id", "reason"],
+            )
+        },
+    },
+    ToolDef {
         name: "status",
         description: "One line per top-level task, rolled up from its parts. Read only.",
         schema: || {
             object(
-                json!({ "all": { "type": "boolean", "description": "Include closed tasks." } }),
+                json!({
+                    "all": { "type": "boolean", "description": "Include closed tasks." },
+                    "sessions": {
+                        "type": "boolean",
+                        "description": "Instead: the live desks and consoles, asks, queue and digest (`control list`).",
+                    },
+                }),
                 &[],
             )
         },
@@ -138,6 +231,8 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
                 json!({
                     "task": { "type": "string", "description": "A task name; all tasks when absent." },
                     "limit": { "type": "integer", "description": "How many, 1 to 500; 50 when absent." },
+                    "shadow": { "type": "boolean", "description": "Instead: the would-deny events by rule (`shadow-report`)." },
+                    "since": { "type": "string", "description": "With `shadow`: a span back, a date or an RFC 3339 time." },
                 }),
                 &[],
             )
@@ -145,7 +240,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "usage",
-        description: "Tokens by type, grouped. Read only.",
+        description: "Tokens by type, grouped; reads the changed transcripts first.",
         schema: || {
             object(
                 json!({
@@ -153,6 +248,10 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
                     "since": { "type": "string", "description": "A span back from now, a date or an RFC 3339 time." },
                     "task": { "type": "string", "description": "One task and its parts." },
                     "unmanaged": { "type": "boolean" },
+                    "no_read": { "type": "boolean", "description": "Stored totals only." },
+                    "backfill": { "type": "boolean", "description": "Read every transcript from its start." },
+                    "gaps": { "type": "boolean", "description": "Add what transcripts cannot show." },
+                    "stalls": { "type": "boolean", "description": "Instead: the quiet gaps of worker sessions." },
                 }),
                 &[],
             )
@@ -276,7 +375,11 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
         description: "Make an item depend on other items.",
         schema: || {
             object(
-                json!({ "id": id_schema("The item that waits."), "on": ids_schema("The items it waits for.") }),
+                json!({
+                    "id": id_schema("The item that waits."),
+                    "on": ids_schema("The items it waits for."),
+                    "installed": { "type": "boolean", "description": "Wait until installed, not only merged." },
+                }),
                 &["id", "on"],
             )
         },
@@ -330,12 +433,13 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_block",
-        description: "Block an item for a decision or an event; on an item already blocked for one, replaces its reason and note.",
+        description: "Block an item for a decision or an event (on one already blocked so, replaces reason and note), or put it off \
+                      as `paused` until `backlog_unblock`.",
         schema: || {
             object(
                 json!({
                     "id": id_schema("The backlog item."),
-                    "reason": { "type": "string", "enum": ["decision", "event"] },
+                    "reason": { "type": "string", "enum": ["decision", "event", "paused"] },
                     "note": { "type": "string" },
                 }),
                 &["id", "reason", "note"],
@@ -399,7 +503,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
                       one stuck in closing. Ask the user first, in your own question.",
         schema: || {
             object(
-                json!({ "task": id_schema("The task's row id."), "force": { "type": "boolean" } }),
+                json!({ "task": task_schema(), "force": { "type": "boolean" } }),
                 &["task"],
             )
         },
@@ -409,19 +513,14 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
         description: "Make a live task a standing session (`keep`): it stays open until the user releases it, and its rules \
                       change at its next prompt. Call it only after the user asked for a \"long\", \"standing\" or \"keep it open\" \
                       session and said go. Refused for a closing, closed or dropped task and one that closes `silent`.",
-        schema: || {
-            object(
-                json!({ "task": id_schema("The task's row id.") }),
-                &["task"],
-            )
-        },
+        schema: || object(json!({ "task": task_schema() }), &["task"]),
     },
     ToolDef {
         name: "task_drop",
         description: "Drop a task and its parts, and close it. Destructive: ask the user first, in your own question.",
         schema: || {
             object(
-                json!({ "task": id_schema("The task's row id."), "reason": { "type": "string" } }),
+                json!({ "task": task_schema(), "reason": { "type": "string" } }),
                 &["task"],
             )
         },
@@ -429,12 +528,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "task_cancel",
         description: "Drop a task, whatever it works on, and close it. Destructive: ask the user first, in your own question.",
-        schema: || {
-            object(
-                json!({ "task": id_schema("The task's row id.") }),
-                &["task"],
-            )
-        },
+        schema: || object(json!({ "task": task_schema() }), &["task"]),
     },
     ToolDef {
         name: "queue",
@@ -486,11 +580,15 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "review_show",
-        description: "A review's findings with the history of each resolution. Read only.",
+        description: "A review's findings with the history of each resolution; without `review`, what the reviews found per level \
+                      (`review yield`). Read only.",
         schema: || {
             object(
-                json!({ "review": id_schema("The review's id.") }),
-                &["review"],
+                json!({
+                    "review": id_schema("The review's id."),
+                    "since": { "type": "string", "description": "Without `review`: a span back, a date or an RFC 3339 time." },
+                }),
+                &[],
             )
         },
     },
@@ -561,8 +659,17 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "config_show",
-        description: "The text of config.toml and what `config check` says of it. Read only.",
-        schema: || object(json!({}), &[]),
+        description: "The text of config.toml and what `config check` says of it, or one of the other views. Read only.",
+        schema: || {
+            object(
+                json!({
+                    "origin": { "type": "boolean", "description": "Each key with its layer and value." },
+                    "defaults": { "type": "boolean", "description": "Every key the config accepts, with its default." },
+                    "projects": { "type": "boolean", "description": "The projects and their detected keys." },
+                }),
+                &[],
+            )
+        },
     },
     ToolDef {
         name: "config_edit",
@@ -586,12 +693,16 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
 pub(super) fn definition(name: &str) -> Option<&'static ToolDef> {
     CONSOLE_TOOLS
         .iter()
+        .chain(PARITY_TOOLS.iter())
         .chain(TOOLS.iter())
         .find(|tool| tool.name == name)
 }
 
 fn is_own(name: &str) -> bool {
-    CONSOLE_TOOLS.iter().any(|tool| tool.name == name)
+    CONSOLE_TOOLS
+        .iter()
+        .chain(PARITY_TOOLS.iter())
+        .any(|tool| tool.name == name)
 }
 
 /// Whether `name` is a console tool no worker has: a worker is refused it by name.
@@ -898,6 +1009,7 @@ impl Server<'_> {
             super::sandbox::refuse_outside(self.env.home, "the `migrate_list` tool")?;
         }
         super::sandbox::refuse_tool(self.env.home, name)?;
+        let args = &self.task_by_name(name, args)?;
         if name == "backlog_add" {
             return self.console_add(session, args);
         }
@@ -935,8 +1047,24 @@ impl Server<'_> {
                 )
             }
             "backlog_list" => self.backlog_list(args),
-            "migrate_list" => self.migrate_list(args),
+            "migrate_list" => {
+                let mut args = args.clone();
+                if args.get("fetch").is_none_or(Value::is_null) {
+                    args["fetch"] = json!(true);
+                }
+                self.migrate_list(&args)
+            }
             "job_status" => self.job_status(session, role),
+            "job_forget" => {
+                super::sandbox::refuse_outside(self.env.home, "the `job_forget` tool")?;
+                self.job_forget(session, role, args)
+            }
+            "comment_list" => self.console_comments(args),
+            "backlog_relate" => self.console_relate(args),
+            "backlog_done" => self.console_done(args),
+            "doctor" => self.console_doctor(),
+            "limit" => self.console_limit(args),
+            "numbers" => self.console_numbers(args),
             "status" => self.console_status(args),
             "log" => self.console_log(args),
             "usage" => self.console_usage(args),
@@ -945,7 +1073,7 @@ impl Server<'_> {
             "queue" => self.console_queue(args),
             "recap_show" => self.console_recap(args),
             "review_show" => self.console_review(args),
-            "config_show" => self.console_config_show(),
+            "config_show" => self.console_config_show(args),
             "config_edit" => self.console_config_edit(session, args),
             "desk_open" => self.console_open_session(session, Role::Desk, args),
             "console_open" => self.console_open_session(session, Role::Console, args),
@@ -1089,7 +1217,14 @@ impl Server<'_> {
 
     fn console_review(&self, args: &Value) -> Result<String> {
         let mut shown = Vec::new();
-        super::review_show::show(self.store, integer(args, "review")?, true, &mut shown)?;
+        let since = word(args, "since");
+        if args.get("review").is_none_or(Value::is_null) {
+            super::review_yield::show(self.store, since, true, &mut shown)?;
+        } else if since.is_some() {
+            bail!("`since` narrows the report without `review`: give one of them");
+        } else {
+            super::review_show::show(self.store, integer(args, "review")?, true, &mut shown)?;
+        }
         Ok(String::from_utf8(shown)?)
     }
 
@@ -1117,6 +1252,12 @@ impl Server<'_> {
         };
         start.new = true;
         start.project = word(args, "project").map(ToOwned::to_owned);
+        if let Some(model) = word(args, "model") {
+            start.model = model.parse()?;
+        }
+        if let Some(effort) = word(args, "effort") {
+            start.effort = effort.parse()?;
+        }
         let opened = open(
             self.env.home,
             self.store,
@@ -1220,7 +1361,23 @@ impl Server<'_> {
         Ok("control restart started; every desk and console comes back in a moment".to_owned())
     }
 
-    fn console_config_show(&self) -> Result<String> {
+    fn console_config_show(&self, args: &Value) -> Result<String> {
+        let views = ["origin", "defaults", "projects"];
+        if views.iter().filter(|view| flag(args, view)).count() > 1 {
+            bail!("give one of `origin`, `defaults` and `projects`");
+        }
+        if flag(args, "projects") {
+            super::sandbox::refuse_machine(self.env.home, "`config_show` with `projects`")?;
+            return to_text(&super::project::list(self.env.home)?);
+        }
+        if flag(args, "defaults") {
+            let keys = super::config_file::show_defaults(self.env.home)?;
+            return Ok(super::config_file::keys_text(&keys));
+        }
+        if flag(args, "origin") {
+            let keys = super::config_file::show_origins(self.env.home)?;
+            return Ok(super::config_file::keys_text(&keys));
+        }
         let text = super::config_file::read_text(self.env.home)?;
         let report = super::config_file::check(self.env.home);
         Ok(format!("{text}\n---\ncheck: {report}"))
@@ -1241,6 +1398,12 @@ impl Server<'_> {
     }
 
     fn console_status(&mut self, args: &Value) -> Result<String> {
+        if flag(args, "sessions") {
+            if flag(args, "all") {
+                bail!("`sessions` lists live sessions only: drop `all`");
+            }
+            return to_text(&super::entry::status(self.store, self.env.config)?);
+        }
         if !self.env.home.is_sandbox() {
             super::lost::reconcile(self.store, &self.env)?;
         }
@@ -1255,6 +1418,21 @@ impl Server<'_> {
     }
 
     fn console_log(&self, args: &Value) -> Result<String> {
+        if flag(args, "shadow") {
+            if word(args, "task").is_some()
+                || args.get("limit").is_some_and(|limit| !limit.is_null())
+            {
+                bail!("`shadow` takes `since` only, not `task` or `limit`");
+            }
+            return to_text(&super::shadow::shadow_report(
+                self.store,
+                &self.env.config.hooks,
+                word(args, "since"),
+            )?);
+        }
+        if word(args, "since").is_some() {
+            bail!("`since` narrows the `shadow` report: pass `shadow: true`");
+        }
         let task = word(args, "task")
             .map(|name| {
                 self.store
@@ -1276,18 +1454,43 @@ impl Server<'_> {
         )
     }
 
-    fn console_usage(&self, args: &Value) -> Result<String> {
+    fn console_usage(&mut self, args: &Value) -> Result<String> {
+        let (no_read, backfill, gaps) = (
+            flag(args, "no_read"),
+            flag(args, "backfill"),
+            flag(args, "gaps"),
+        );
+        if no_read && backfill {
+            bail!("`no_read` reads nothing and `backfill` reads everything: give one");
+        }
+        if flag(args, "stalls") {
+            if backfill || gaps || flag(args, "unmanaged") || word(args, "task").is_some() {
+                bail!("`stalls` takes no `backfill`, `gaps`, `unmanaged` or `task`");
+            }
+            return to_text(&super::usage::stalls(self.store, word(args, "since"))?);
+        }
+        if backfill {
+            super::sandbox::refuse_machine(self.env.home, "`usage` with `backfill`")?;
+        }
         let options = super::usage::UsageOptions {
             by: word(args, "by").unwrap_or("role").parse()?,
             since: word(args, "since").map(str::to_owned),
             task: word(args, "task").map(str::to_owned),
             unmanaged: flag(args, "unmanaged"),
         };
-        to_text(&super::usage::report(
+        let read = (!no_read && !self.env.home.is_sandbox()).then_some(backfill);
+        let report = super::usage::read_and_report(
             self.store,
+            self.env.home.claude_dir(),
             &options,
             &self.env.config.usage,
-        )?)
+            read,
+        )?;
+        let mut value = serde_json::to_value(&report)?;
+        if gaps {
+            value["gaps"] = json!(super::usage::GAPS);
+        }
+        to_text(&value)
     }
 
     fn console_queue(&mut self, args: &Value) -> Result<String> {

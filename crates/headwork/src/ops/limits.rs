@@ -1,8 +1,10 @@
 //! The WIP limits of the board's columns on the CLI and in the runners' output (`docs/decisions/2026-12-10-column-wip-limits.md`).
 
 use std::io::Write;
+use std::num::NonZeroU32;
 
 use anyhow::Result;
+use headwork_core::Actor;
 use headwork_core::kanban::stage_name;
 use headwork_core::wip::{ColumnKey, Wip};
 use headwork_store::{EVENT_WIP_OVER, Store, WipFull};
@@ -49,7 +51,7 @@ pub fn value(wip: &Wip) -> Value {
                 column.key().to_owned(),
                 json!({
                     "count": wip.count(column),
-                    "limit": wip.limit(column).map(std::num::NonZeroU32::get),
+                    "limit": wip.limit(column).map(NonZeroU32::get),
                     "over": wip.over(column),
                     "waiting": (column == ColumnKey::InProgress).then(|| wip.waiting()),
                 }),
@@ -115,6 +117,34 @@ pub fn show(store: &Store, json_out: bool, out: &mut impl Write) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// `headwork limit set`: the column's limit, by `actor`.
+///
+/// # Errors
+///
+/// Returns the store's failure.
+pub fn set(
+    store: &mut Store,
+    column: ColumnKey,
+    limit: NonZeroU32,
+    actor: Actor,
+) -> Result<String> {
+    store.set_column_limit(column, limit, actor)?;
+    Ok(format!("{column}: limit {limit}"))
+}
+
+/// `headwork limit clear`: the column's limit gone, by `actor`.
+///
+/// # Errors
+///
+/// Returns the store's failure.
+pub fn clear(store: &mut Store, column: ColumnKey, actor: Actor) -> Result<String> {
+    Ok(if store.clear_column_limit(column, actor)? {
+        format!("{column}: limit cleared")
+    } else {
+        format!("{column}: no limit was set")
+    })
 }
 
 /// Ends the stretch of each gating column that has room.
