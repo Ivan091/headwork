@@ -10,3 +10,5 @@ Every test still runs, once.
 
 Rejected: a larger tmpfs, which takes the memory the tests run in; `target/tmp` on the runner's disk, which slows every
 store test; retries, which hide the cause.
+
+The unpacked test programs took most of that tmpfs too: `2027-01-01-test-programs-unpack-to-disk.md`.
