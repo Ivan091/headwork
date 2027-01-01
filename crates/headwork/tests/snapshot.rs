@@ -55,7 +55,7 @@ fn the_default_path_is_a_stamped_file_in_the_snapshots_folder() {
     assert_eq!(path.parent().unwrap(), home.path().join("snapshots"));
     assert_eq!(path.extension().unwrap(), "md");
     let text = std::fs::read_to_string(path).unwrap();
-    assert!(text.starts_with("# headwork snapshot"), "{text}");
+    assert!(text.starts_with("# headwork, "), "{text}");
     assert_eq!(
         reply["bytes"].as_u64().unwrap(),
         u64::try_from(text.len()).unwrap()
@@ -124,7 +124,7 @@ fn out_takes_a_file_or_a_folder() {
     assert!(
         std::fs::read_to_string(&file)
             .unwrap()
-            .contains("## Backlog")
+            .contains("## 📦 Epics")
     );
     ok(
         home.path(),
@@ -143,7 +143,7 @@ fn out_takes_a_file_or_a_folder() {
 fn stdout_prints_the_markdown_and_writes_no_file() {
     let home = home_with_fixture();
     let text = ok(home.path(), &["snapshot", "--stdout"]);
-    assert!(text.contains("## Needs you"), "{text}");
-    assert!(text.contains("## Recently done or cancelled"), "{text}");
+    assert!(text.contains("## 🔴 Needs you"), "{text}");
+    assert!(text.contains("## ✅ Closed since yesterday"), "{text}");
     assert!(!home.path().join("snapshots").exists());
 }

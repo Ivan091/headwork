@@ -14,13 +14,13 @@ use headwork_store::{BacklogFilter, EVENT_DIGEST_PUSHED, Store};
 const DECIDED_HOURS: u32 = 48;
 
 /// How long a `Merge` ask that ended unanswered stays in the digest.
-const LOST_HOURS: u32 = 72;
+pub(super) const LOST_HOURS: u32 = 72;
 
 /// How far back the line of what headwork put right by itself counts.
 const SOLVED_HOURS: u32 = 24;
 
 /// How long, in minutes, a pull request comment may go undelivered before the digest lists it: a little over one tick.
-const DELAY_MINUTES: u32 = 6;
+pub(super) const DELAY_MINUTES: u32 = 6;
 
 /// The digest as the store and the config give it now.
 ///

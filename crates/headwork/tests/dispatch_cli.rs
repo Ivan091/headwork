@@ -82,7 +82,7 @@ fn board_status_digest_and_snapshot_show_the_pause() {
     );
     let snapshot = out(&headwork(home.path(), &["snapshot", "--stdout"]));
     assert!(
-        snapshot.contains("- dispatch: dispatch paused since"),
+        snapshot.contains("**Dispatch is paused:** dispatch paused since"),
         "{snapshot}"
     );
 }

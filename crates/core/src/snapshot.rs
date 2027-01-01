@@ -1,28 +1,36 @@
 //! The Markdown snapshot of the board and the backlog (`headwork snapshot`, `docs/internals.md`, "The snapshot").
 //!
-//! [`render`] is pure: it turns the typed facts of a [`SnapshotInput`] into one shareable file. The input holds no token,
-//! no full brief and no recap, so the file never can.
+//! [`render`] is pure: it turns the typed facts of a [`SnapshotInput`] into one shareable file, today's date included. The
+//! input holds no token, no full brief and no recap, so the file never can.
 
-use std::collections::BTreeMap;
+mod chart;
+mod dates;
+mod findings;
+mod needs;
+mod sections;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::string_slice,
+    reason = "test code"
+)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use crate::digest::age;
+use crate::backlog::{BacklogDate, BacklogOwner, BlockReason};
+use crate::digest::{CommentFact, FindingFact, LostFact, NoteFact, PrFact};
 
-/// How many days back the "Recently done or cancelled" section looks.
+/// How many days back the count of finished items reaches.
 pub const RECENT_DAYS: u32 = 14;
 
-/// The states the board section lists, in this order; a state not named here follows them, then `closed`.
-const STATE_ORDER: [&str; 6] = [
-    "working",
-    "waiting",
-    "in_review",
-    "queued",
-    "closing",
-    "parked",
-];
-
-/// The statuses the backlog section lists, in this order.
-const STATUS_ORDER: [&str; 3] = ["in_progress", "blocked", "backlog"];
+/// Whether an item finished on `day` is listed by name: it finished today or yesterday.
+#[must_use]
+pub fn is_recent(day: &BacklogDate, today: &BacklogDate) -> bool {
+    dates::day_number(day) >= dates::day_number(today) - 1
+}
 
 /// An ask that waits on the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,13 +45,13 @@ pub struct AskLine {
     pub options: Vec<String>,
 }
 
-/// A task whose pull requests wait for the user.
+/// A pull request of a live task.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WaitingPr {
-    /// The task's name.
-    pub task: String,
-    /// Its open pull requests.
-    pub urls: Vec<String>,
+pub struct PrLink {
+    /// The URL.
+    pub url: String,
+    /// How its checks stand, when the tick has asked.
+    pub checks: Option<String>,
 }
 
 /// One task on the board.
@@ -57,79 +65,17 @@ pub struct TaskLine {
     pub lead: Option<String>,
     /// The backlog item it works on.
     pub item: Option<i64>,
-    /// The task kind.
-    pub kind: String,
+    /// That item's short title.
+    pub title: Option<String>,
+    /// The epic that item belongs to, with its title.
+    pub epic: Option<(i64, String)>,
     /// The lifecycle state.
     pub state: String,
-    /// The model.
-    pub model: String,
-    /// The effort as shown.
-    pub effort: String,
-    /// Where its session runs and whether it lives, in words; none without a session.
-    pub session: Option<String>,
-    /// Its pull requests, each with its checks.
-    pub prs: Vec<String>,
-    /// Its open review, in words.
-    pub review: Option<String>,
-    /// Seconds since it last changed.
-    pub age_s: u64,
+    /// Its pull request.
+    pub pr: Option<PrLink>,
 }
 
-/// A planned task's settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PlanLine {
-    /// The task kind.
-    pub kind: Option<String>,
-    /// The model.
-    pub model: Option<String>,
-    /// The review level.
-    pub review: Option<String>,
-    /// The merge mode.
-    pub merge: Option<String>,
-    /// The close mode.
-    pub close: Option<String>,
-    /// The effort.
-    pub effort: Option<String>,
-    /// Whether the task adds a store migration.
-    pub migration: Option<bool>,
-    /// The scene.
-    pub scene: Option<String>,
-    /// Whether the task is a standing session.
-    pub keep: bool,
-    /// The brief's goal line, never the brief.
-    pub goal: Option<String>,
-}
-
-impl PlanLine {
-    fn facts(&self) -> Vec<String> {
-        let mut facts = Vec::new();
-        for (label, value) in [
-            ("kind", &self.kind),
-            ("model", &self.model),
-            ("review", &self.review),
-            ("merge", &self.merge),
-            ("close", &self.close),
-            ("effort", &self.effort),
-            ("scene", &self.scene),
-        ] {
-            if let Some(value) = value {
-                facts.push(format!("{label} {value}"));
-            }
-        }
-        if let Some(migration) = self.migration {
-            facts.push(format!(
-                "migration {}",
-                if migration { "yes" } else { "no" }
-            ));
-        }
-        if self.keep {
-            facts.push("keep yes".to_owned());
-        }
-        facts
-    }
-}
-
-/// One backlog item.
+/// One open backlog item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemLine {
     /// The id.
@@ -142,59 +88,64 @@ pub struct ItemLine {
     pub title: String,
     /// The project.
     pub project: String,
-    /// The section under the project.
-    pub section: Option<String>,
-    /// `backlog`, `in_progress`, `blocked`, `done` or `cancelled`.
-    pub status: String,
-    /// `user` or `agent`.
-    pub owner: String,
+    /// Whose it is.
+    pub owner: BacklogOwner,
     /// The first day it may start.
-    pub not_before: Option<String>,
+    pub not_before: Option<BacklogDate>,
     /// The day it is due.
-    pub due: Option<String>,
-    /// The ids it depends on.
-    pub deps: Vec<i64>,
+    pub due: Option<BacklogDate>,
+    /// The dependencies still open: not done, or done and not installed.
+    pub waits: Vec<i64>,
     /// Why it is blocked, with the note.
-    pub blocked: Option<String>,
-    /// Whether the user said go.
-    pub go: bool,
-    /// The task linked to it, with its state.
-    pub task: Option<String>,
+    pub blocked: Option<(BlockReason, Option<String>)>,
+}
+
+/// One item finished in the last [`RECENT_DAYS`] days.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedLine {
+    /// The id.
+    pub id: i64,
+    /// The short title.
+    pub title: String,
+    /// The project.
+    pub project: String,
     /// The day it was done or cancelled.
-    pub finished: Option<String>,
-    /// What was said when it was done or cancelled.
-    pub finished_note: Option<String>,
-    /// Its plan; filled for open items.
-    pub plan: Option<PlanLine>,
+    pub finished: BacklogDate,
+    /// Whether it was cancelled.
+    pub cancelled: bool,
+    /// Its pull requests; filled for today's and yesterday's.
+    pub prs: Vec<String>,
 }
 
 /// Everything a snapshot shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotInput {
-    /// When it was taken, local time.
+    /// When it was taken, local time, `YYYY-MM-DD HH:MM`.
     pub generated_at: String,
+    /// Today on this machine's clock.
+    pub today: BacklogDate,
     /// The headwork version.
     pub version: String,
     /// The machine mode.
     pub machine: String,
     /// The dispatch pause line, when dispatch is paused.
     pub dispatch: Option<String>,
-    /// Tasks whose sessions work.
-    pub live_workers: u32,
-    /// Tasks whose sessions wait on the user.
-    pub waiting_workers: u32,
     /// The gates line, when a gate is busy.
     pub gates: Option<String>,
-    /// How many tick findings stand.
-    pub open_findings: usize,
-    /// The digest as text.
-    pub digest: String,
     /// The asks that wait on the user.
     pub asks: Vec<AskLine>,
     /// The pull requests that wait on the user.
-    pub waiting_prs: Vec<WaitingPr>,
-    /// Whether closed tasks are on the board.
-    pub all: bool,
+    pub waiting_prs: Vec<PrFact>,
+    /// The `Merge` asks that ended unanswered.
+    pub lost: Vec<LostFact>,
+    /// The tasks whose pull request comments wait undelivered.
+    pub comments: Vec<CommentFact>,
+    /// The migration notes that wait.
+    pub notes: Vec<NoteFact>,
+    /// The standing findings.
+    pub findings: Vec<FindingFact>,
+    /// How many finished items have results the user has not read.
+    pub unread: usize,
     /// The tasks, by project and queue order.
     pub tasks: Vec<TaskLine>,
     /// Every backlog item that is not finished.
@@ -202,476 +153,172 @@ pub struct SnapshotInput {
     /// How many children each epic has and how many of them are done, by epic id.
     pub epic_counts: BTreeMap<i64, (usize, usize)>,
     /// The items finished in the last [`RECENT_DAYS`] days, newest first.
-    pub recent: Vec<ItemLine>,
+    pub finished: Vec<FinishedLine>,
+}
+
+/// Where an open item is listed, besides its epic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Needs,
+    Flagged,
+    Parked,
+    Running,
+    Epic,
+    Folded,
+    Next,
+}
+
+/// The open items and what follows from them, worked out once.
+#[derive(Debug)]
+struct View<'a> {
+    input: &'a SnapshotInput,
+    items: BTreeMap<i64, &'a ItemLine>,
+    running: BTreeSet<i64>,
+    today: i64,
+}
+
+impl<'a> View<'a> {
+    fn new(input: &'a SnapshotInput) -> Self {
+        Self {
+            input,
+            items: input.items.iter().map(|item| (item.id, item)).collect(),
+            running: input
+                .tasks
+                .iter()
+                .filter(|task| task.state != "closed")
+                .filter_map(|task| task.item)
+                .collect(),
+            today: dates::day_number(&input.today),
+        }
+    }
+
+    fn open_epic(&self, id: Option<i64>) -> Option<&'a ItemLine> {
+        id.and_then(|id| self.items.get(&id).copied())
+            .filter(|item| item.epic)
+    }
+
+    fn parked(item: &ItemLine) -> bool {
+        item.blocked
+            .as_ref()
+            .is_some_and(|(reason, _)| !reason.waits_on_user() && *reason != BlockReason::Depends)
+    }
+
+    fn for_user(item: &ItemLine) -> bool {
+        item.blocked
+            .as_ref()
+            .is_some_and(|(reason, _)| reason.waits_on_user())
+    }
+
+    fn named_by_a_finding(&self, id: i64) -> bool {
+        self.input.findings.iter().any(|finding| {
+            finding.item == Some(id)
+                && matches!(findings::shown(&finding.kind), findings::Shown::Row { .. })
+        })
+    }
+
+    fn place(&self, item: &ItemLine) -> Place {
+        let parent = self.open_epic(item.parent);
+        let folded = parent.is_some_and(Self::parked);
+        let dated = item.not_before.is_some() || item.due.is_some();
+        if Self::for_user(item) {
+            Place::Needs
+        } else if self.running.contains(&item.id) {
+            Place::Running
+        } else if item.owner == BacklogOwner::User && item.blocked.is_none() {
+            Place::Needs
+        } else if item.blocked.is_none() && self.named_by_a_finding(item.id) {
+            Place::Flagged
+        } else if folded {
+            Place::Folded
+        } else if Self::parked(item) {
+            Place::Parked
+        } else if !dated && (item.epic || (parent.is_some() && !item.waits.is_empty())) {
+            Place::Epic
+        } else {
+            Place::Next
+        }
+    }
+
+    fn placed(&self, place: Place) -> impl Iterator<Item = &'a ItemLine> + '_ {
+        self.input
+            .items
+            .iter()
+            .filter(move |item| self.place(item) == place)
+    }
 }
 
 /// The snapshot as Markdown.
 #[must_use]
 pub fn render(input: &SnapshotInput) -> String {
+    let view = View::new(input);
+    let needs = needs::rows(&view);
+    let running = sections::running(&view);
+    let next = sections::next(&view);
+    let parked = sections::parked(&view);
+    let closed = sections::closed(&view);
+
     let mut text = String::new();
-    header(&mut text, input);
-    needs_you(&mut text, input);
-    board(&mut text, input);
-    backlog(&mut text, input);
-    recent(&mut text, input);
+    let _ = writeln!(text, "# headwork, {}\n", dates::title(&input.generated_at));
+    let _ = writeln!(
+        text,
+        "🔴 **{} need you** · 🟢 **{} running** · 📅 **next:** {} · ⏸️ **{} parked** · ✅ **{} closed since yesterday**\n",
+        needs.len(),
+        running.count,
+        next.first,
+        parked.count,
+        closed.count
+    );
+    let mut facts = vec![
+        format!("headwork {}", input.version),
+        format!("machine {}", input.machine),
+    ];
+    if let Some(gates) = &input.gates {
+        facts.push(format!("gates {gates}"));
+    }
+    let _ = writeln!(text, "{}\n", cell(&facts.join(" · ")));
+    if let Some(dispatch) = &input.dispatch {
+        let _ = writeln!(text, "⏸️ **Dispatch is paused:** {}\n", cell(dispatch));
+    }
+    needs::write(&mut text, &view, &needs);
+    text.push_str(&running.text);
+    text.push_str(&next.text);
+    sections::epics(&mut text, &view);
+    text.push_str(&parked.text);
+    text.push_str(&closed.text);
     text
 }
 
-fn header(text: &mut String, input: &SnapshotInput) {
-    let _ = writeln!(text, "# headwork snapshot\n");
-    let _ = writeln!(text, "- generated: {}", input.generated_at);
-    let _ = writeln!(text, "- headwork: {}", input.version);
-    let _ = writeln!(text, "- machine: {}", input.machine);
-    if let Some(dispatch) = &input.dispatch {
-        let _ = writeln!(text, "- dispatch: {dispatch}");
+/// A value made safe for one table cell.
+fn cell(value: &str) -> String {
+    value
+        .replace(['\r', '\n'], " ")
+        .replace('\\', "\\\\")
+        .replace('|', "\\|")
+}
+
+/// A Markdown table from its header and rows; the cells are already safe.
+fn table(text: &mut String, header: &[&str], rows: &[Vec<String>]) {
+    let _ = writeln!(text, "| {} |", header.join(" | "));
+    let _ = writeln!(text, "|{}", "---|".repeat(header.len()));
+    for row in rows {
+        let _ = writeln!(text, "| {} |", row.join(" | "));
     }
-    let _ = writeln!(
-        text,
-        "- workers: {} live, {} waiting",
-        input.live_workers, input.waiting_workers
-    );
-    if let Some(gates) = &input.gates {
-        let _ = writeln!(text, "- gates: {gates}");
-    }
-    let _ = writeln!(text, "- open findings: {}", input.open_findings);
     text.push('\n');
 }
 
-fn needs_you(text: &mut String, input: &SnapshotInput) {
-    let _ = writeln!(text, "## Needs you\n");
-    if input.digest.trim().is_empty() && input.asks.is_empty() && input.waiting_prs.is_empty() {
-        let _ = writeln!(text, "Nothing waits on you.\n");
-        return;
-    }
-    if !input.digest.trim().is_empty() {
-        for line in input.digest.lines() {
-            let _ = writeln!(text, "{line}");
-        }
-        text.push('\n');
-    }
-    if !input.asks.is_empty() {
-        let _ = writeln!(text, "Open asks:\n");
-        for ask in &input.asks {
-            let _ = writeln!(
-                text,
-                "- ask {} ({}): {}",
-                ask.id,
-                ask.task.as_deref().unwrap_or("headwork"),
-                ask.question
-            );
-            for (at, option) in ask.options.iter().enumerate() {
-                let _ = writeln!(text, "  {}. {option}", at + 1);
-            }
-        }
-        text.push('\n');
-    }
-    if !input.waiting_prs.is_empty() {
-        let _ = writeln!(text, "Pull requests waiting:\n");
-        for waiting in &input.waiting_prs {
-            let _ = writeln!(text, "- {}: {}", waiting.task, waiting.urls.join(", "));
-        }
-        text.push('\n');
-    }
-}
-
-fn state_rank(state: &str) -> usize {
-    STATE_ORDER
-        .iter()
-        .position(|known| *known == state)
-        .unwrap_or_else(|| STATE_ORDER.len() + usize::from(state == "closed"))
-}
-
-fn board(text: &mut String, input: &SnapshotInput) {
-    let _ = writeln!(text, "## Board\n");
-    let mut states: Vec<&str> = input
-        .tasks
-        .iter()
-        .filter(|task| !has_lead(input, task))
-        .map(|task| task.state.as_str())
-        .collect();
-    states.sort_by_key(|state| (state_rank(state), *state));
-    states.dedup();
-    if states.is_empty() {
-        let _ = writeln!(text, "No tasks.\n");
-        return;
-    }
-    for state in states {
-        let _ = writeln!(text, "### {state}\n");
-        let tops = input
-            .tasks
-            .iter()
-            .filter(|task| task.state == state && !has_lead(input, task));
-        for task in tops {
-            let _ = writeln!(text, "- {}", task_line(task));
-            for part in input
-                .tasks
-                .iter()
-                .filter(|part| part.lead.as_deref() == Some(task.name.as_str()))
-            {
-                let _ = writeln!(text, "  - {}", task_line(part));
-            }
-        }
-        text.push('\n');
-    }
-}
-
-fn has_lead(input: &SnapshotInput, task: &TaskLine) -> bool {
-    task.lead
-        .as_deref()
-        .is_some_and(|lead| input.tasks.iter().any(|other| other.name == lead))
-}
-
-fn task_line(task: &TaskLine) -> String {
-    let mut facts = vec![task.project.clone()];
-    if let Some(item) = task.item {
-        facts.push(format!("#{item}"));
-    }
-    facts.push(task.kind.clone());
-    facts.push(format!("{} {}", task.model, task.effort));
-    if let Some(session) = &task.session {
-        facts.push(session.clone());
-    }
-    facts.extend(task.prs.iter().cloned());
-    if let Some(review) = &task.review {
-        facts.push(review.clone());
-    }
-    facts.push(format!("age {}", age(task.age_s)));
-    format!("**{}** ({})", task.name, facts.join(", "))
-}
-
-fn backlog(text: &mut String, input: &SnapshotInput) {
-    let _ = writeln!(text, "## Backlog\n");
-    let mut projects: Vec<&str> = input
-        .items
-        .iter()
-        .map(|item| item.project.as_str())
-        .collect();
-    projects.sort_unstable();
-    projects.dedup();
-    if projects.is_empty() {
-        let _ = writeln!(text, "No open items.\n");
-        return;
-    }
-    for project in projects {
-        let _ = writeln!(text, "### {project}\n");
-        for status in STATUS_ORDER {
-            let tops: Vec<&ItemLine> = input
-                .items
-                .iter()
-                .filter(|item| {
-                    item.project == project
-                        && item.status == status
-                        && item
-                            .parent
-                            .is_none_or(|parent| !input.items.iter().any(|p| p.id == parent))
-                })
-                .collect();
-            if tops.is_empty() {
-                continue;
-            }
-            let _ = writeln!(text, "#### {status}\n");
-            for item in tops {
-                item_entry(text, input, item, 0);
-            }
-            text.push('\n');
-        }
-    }
-}
-
-fn item_entry(text: &mut String, input: &SnapshotInput, item: &ItemLine, depth: usize) {
-    let pad = "  ".repeat(depth);
-    let _ = writeln!(
-        text,
-        "{pad}- {}",
-        item_line(item, input.epic_counts.get(&item.id))
-    );
-    if let Some(plan) = &item.plan {
-        let facts = plan.facts();
-        if !facts.is_empty() || plan.goal.is_some() {
-            let _ = writeln!(text, "{pad}  <details><summary>plan</summary>");
-            let _ = writeln!(text, "{pad}  ");
-            if !facts.is_empty() {
-                let _ = writeln!(text, "{pad}  {}", facts.join(", "));
-            }
-            if let Some(goal) = &plan.goal {
-                let _ = writeln!(text, "{pad}  goal: {goal}");
-            }
-            let _ = writeln!(text, "{pad}  ");
-            let _ = writeln!(text, "{pad}  </details>");
-        }
-    }
-    for child in input
-        .items
-        .iter()
-        .filter(|child| child.parent == Some(item.id))
-    {
-        item_entry(text, input, child, depth + 1);
-    }
-}
-
-fn item_line(item: &ItemLine, counts: Option<&(usize, usize)>) -> String {
-    let mut facts = vec![item.owner.clone()];
-    if let Some(section) = &item.section {
-        facts.push(format!("section {section}"));
-    }
-    if item.epic {
-        let (total, done) = counts.map_or((0, 0), |&(total, done)| (total, done));
-        facts.push(format!("epic, {done}/{total} done"));
-    }
-    if !item.deps.is_empty() {
-        let ids: Vec<String> = item.deps.iter().map(|id| format!("#{id}")).collect();
-        facts.push(format!("after {}", ids.join(", ")));
-    }
-    if let Some(date) = &item.not_before {
-        facts.push(format!("not before {date}"));
-    }
-    if let Some(date) = &item.due {
-        facts.push(format!("due {date}"));
-    }
-    if let Some(blocked) = &item.blocked {
-        facts.push(format!("blocked: {blocked}"));
-    }
-    if item.go {
-        facts.push("go".to_owned());
-    }
-    if let Some(task) = &item.task {
-        facts.push(format!("task {task}"));
-    }
-    format!("**#{}** {} ({})", item.id, item.title, facts.join(", "))
-}
-
-fn recent(text: &mut String, input: &SnapshotInput) {
-    let _ = writeln!(
-        text,
-        "## Recently done or cancelled (last {RECENT_DAYS} days)\n"
-    );
-    if input.recent.is_empty() {
-        let _ = writeln!(text, "Nothing finished lately.");
-        return;
-    }
-    for item in &input.recent {
-        let mut facts = vec![item.status.clone(), item.project.clone()];
-        if let Some(date) = &item.finished {
-            facts.push(date.clone());
-        }
-        if let Some(note) = &item.finished_note {
-            facts.push(note.clone());
-        }
-        let _ = writeln!(
-            text,
-            "- **#{}** {} ({})",
-            item.id,
-            item.title,
-            facts.join(", ")
-        );
-    }
-}
-
-#[cfg(test)]
-#[expect(clippy::unwrap_used, reason = "test code")]
-mod tests {
-    use super::*;
-
-    fn task(name: &str, state: &str, lead: Option<&str>) -> TaskLine {
-        TaskLine {
-            name: name.to_owned(),
-            project: "headwork".to_owned(),
-            lead: lead.map(str::to_owned),
-            item: Some(7),
-            kind: "code".to_owned(),
-            state: state.to_owned(),
-            model: "sonnet".to_owned(),
-            effort: "medium".to_owned(),
-            session: Some("pane 3, alive".to_owned()),
-            prs: vec!["https://github.com/o/r/pull/1 (checks passing)".to_owned()],
-            review: Some("review standard, 2 findings".to_owned()),
-            age_s: 7200,
-        }
-    }
-
-    fn item(id: i64, status: &str) -> ItemLine {
-        ItemLine {
-            id,
-            epic: false,
-            parent: None,
-            title: format!("item {id}"),
-            project: "headwork".to_owned(),
-            section: None,
-            status: status.to_owned(),
-            owner: "agent".to_owned(),
-            not_before: None,
-            due: None,
-            deps: Vec::new(),
-            blocked: None,
-            go: false,
-            task: None,
-            finished: None,
-            finished_note: None,
-            plan: None,
-        }
-    }
-
-    fn input() -> SnapshotInput {
-        let mut epic = item(10, "in_progress");
-        epic.epic = true;
-        let mut child = item(11, "backlog");
-        child.parent = Some(10);
-        child.deps = vec![5, 6];
-        child.plan = Some(PlanLine {
-            kind: Some("code".to_owned()),
-            model: Some("sonnet".to_owned()),
-            migration: Some(false),
-            goal: Some("add the snapshot".to_owned()),
-            ..PlanLine::default()
-        });
-        let mut blocked = item(12, "blocked");
-        blocked.blocked = Some("decision: pick a name".to_owned());
-        blocked.not_before = Some("2026-12-20".to_owned());
-        blocked.due = Some("2026-12-31".to_owned());
-        blocked.go = true;
-        let mut done = item(3, "done");
-        done.finished = Some("2026-12-08".to_owned());
-        done.finished_note = Some("shipped".to_owned());
-        SnapshotInput {
-            generated_at: "2026-12-09 10:00:00".to_owned(),
-            version: "1.2.3".to_owned(),
-            machine: "normal".to_owned(),
-            dispatch: None,
-            live_workers: 2,
-            waiting_workers: 1,
-            gates: Some("cpu 1/3".to_owned()),
-            open_findings: 2,
-            digest: "Needs you\n- backlog #4: thing\n".to_owned(),
-            asks: vec![AskLine {
-                id: 9,
-                task: Some("headwork-a".to_owned()),
-                question: "merge it?".to_owned(),
-                options: vec!["yes".to_owned(), "no".to_owned()],
-            }],
-            waiting_prs: vec![WaitingPr {
-                task: "headwork-b".to_owned(),
-                urls: vec!["https://github.com/o/r/pull/2".to_owned()],
-            }],
-            all: false,
-            tasks: vec![
-                task("headwork-a", "working", None),
-                task("headwork-a-part", "working", Some("headwork-a")),
-                task("headwork-q", "queued", None),
-            ],
-            items: vec![epic, child, blocked],
-            epic_counts: BTreeMap::from([(10, (3, 1))]),
-            recent: vec![done],
-        }
-    }
-
-    #[test]
-    fn the_header_names_the_machine_and_the_workers() {
-        let text = render(&input());
-        assert!(text.contains("- workers: 2 live, 1 waiting"), "{text}");
-        assert!(text.contains("- gates: cpu 1/3"), "{text}");
-        assert!(text.contains("- open findings: 2"), "{text}");
-        assert!(text.contains("- machine: normal"), "{text}");
-    }
-
-    #[test]
-    fn needs_you_lists_the_digest_asks_with_options_and_waiting_prs() {
-        let text = render(&input());
-        assert!(text.contains("- backlog #4: thing"), "{text}");
-        assert!(
-            text.contains("- ask 9 (headwork-a): merge it?\n  1. yes\n  2. no"),
-            "{text}"
-        );
-        assert!(
-            text.contains("- headwork-b: https://github.com/o/r/pull/2"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn tasks_group_by_state_with_parts_under_their_lead() {
-        let text = render(&input());
-        let working = text.find("### working").unwrap();
-        let queued = text.find("### queued").unwrap();
-        assert!(working < queued, "{text}");
-        let lead = text.find("- **headwork-a** (").unwrap();
-        let part = text.find("  - **headwork-a-part** (").unwrap();
-        assert!(lead < part && part < queued, "{text}");
-        assert!(
-            text.contains(concat!(
-                "headwork, #7, code, sonnet medium, pane 3, alive, https://github.com/o/r/pull/1 (checks passing), ",
-                "review standard, 2 findings, age 2h"
-            )),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn epics_show_their_children_indented_with_a_done_count() {
-        let text = render(&input());
-        assert!(
-            text.contains("- **#10** item 10 (agent, epic, 1/3 done)"),
-            "{text}"
-        );
-        assert!(
-            text.contains("\n  - **#11** item 11 (agent, after #5, #6)"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_blocked_item_shows_its_reason_dates_and_go() {
-        let text = render(&input());
-        assert!(
-            text.contains(
-                "**#12** item 12 (agent, not before 2026-12-20, due 2026-12-31, blocked: decision: pick a name, go)"
-            ),
-            "{text}"
-        );
-        assert!(
-            text.find("#### in_progress").unwrap() < text.find("#### blocked").unwrap(),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn plan_fields_and_the_goal_line_sit_in_a_details_block() {
-        let text = render(&input());
-        assert!(text.contains("<details><summary>plan</summary>"), "{text}");
-        assert!(
-            text.contains("kind code, model sonnet, migration no"),
-            "{text}"
-        );
-        assert!(text.contains("goal: add the snapshot"), "{text}");
-        assert!(text.contains("</details>"), "{text}");
-    }
-
-    #[test]
-    fn recently_finished_items_close_the_file() {
-        let text = render(&input());
-        let recent = text.find("## Recently done or cancelled").unwrap();
-        let line = text
-            .find("**#3** item 3 (done, headwork, 2026-12-08, shipped)")
-            .unwrap();
-        assert!(recent < line, "{text}");
-    }
-
-    #[test]
-    fn an_empty_input_still_renders_every_section() {
-        let mut empty = input();
-        empty.digest.clear();
-        empty.asks.clear();
-        empty.waiting_prs.clear();
-        empty.tasks.clear();
-        empty.items.clear();
-        empty.recent.clear();
-        let text = render(&empty);
-        for part in [
-            "Nothing waits on you.",
-            "No tasks.",
-            "No open items.",
-            "Nothing finished lately.",
-        ] {
-            assert!(text.contains(part), "{part} missing in {text}");
-        }
-    }
+/// `[PR <number>](url)`.
+fn pr_link(url: &str) -> String {
+    let number = url
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|last| !last.is_empty() && last.bytes().all(|byte| byte.is_ascii_digit()));
+    let label = number.map_or_else(|| "PR".to_owned(), |number| format!("PR {number}"));
+    format!(
+        "[{label}]({})",
+        url.replace(' ', "%20")
+            .replace('(', "%28")
+            .replace(')', "%29")
+            .replace('|', "%7C")
+    )
 }
