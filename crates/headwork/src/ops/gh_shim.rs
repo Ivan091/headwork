@@ -40,7 +40,7 @@ const PR_FIELDS: [&str; 18] = [
 ];
 
 /// The `--json` fields of a check the shim answers.
-const CHECK_FIELDS: [&str; 4] = ["name", "bucket", "state", "link"];
+const CHECK_FIELDS: [&str; 6] = ["name", "bucket", "state", "link", "workflow", "event"];
 
 /// What the shim does not know, as opposed to what the forge says no to; it is noted for the run's scoring.
 #[derive(Debug, thiserror::Error)]
@@ -484,7 +484,9 @@ fn checks(
     } else {
         let mut listed = Vec::new();
         for (name, bucket, state) in &rows {
-            let known = json!({"name": name, "bucket": bucket, "state": state, "link": link});
+            let known = json!({
+                "name": name, "bucket": bucket, "state": state, "link": link, "workflow": "", "event": "",
+            });
             listed.push(pick(&known, &format.json));
         }
         emit(&Value::Array(listed), format.jq.as_deref(), out)?;

@@ -473,7 +473,7 @@ headwork wait --task <name> --merged   # every recorded pull request of the task
 ```
 
 Exactly one target; `--merged` goes with `--pr` and `--task` only. `--timeout` takes `90s`, `30m`, `6h` (default) or `1d`.
-Exit 0: it happened, one line on stdout says what. Exit 1: the timeout ran out. Exit 4: a check failed or was cancelled (`--checks`, with or without `--merge`; stdout names the checks and how to read their logs), or the branches conflict (`--merge`). Exit 3: a comment of the user's on the pull request (or on the task's pull requests, for `--task`) arrived that was not delivered yet: stdout lists each comment (author, file:line, body, `pr_reply <id>`), the comments are marked delivered, and the worker answers each with `pr_reply` and runs the wait again; only `--pr`, `--checks` and `--task` check for comments (`docs/decisions/2026-12-09-pr-comment-delivery.md`). Exit 2: it cannot tell, and stderr says
+Exit 0: it happened, one line on stdout says what. Exit 1: the timeout ran out. Exit 4: a check failed or was cancelled (`--checks`, with or without `--merge`; stdout names the checks and how to read their logs; checks of a replaced run do not count, see "Waiting and merging"), or the branches conflict (`--merge`). Exit 3: a comment of the user's on the pull request (or on the task's pull requests, for `--task`) arrived that was not delivered yet: stdout lists each comment (author, file:line, body, `pr_reply <id>`), the comments are marked delivered, and the worker answers each with `pr_reply` and runs the wait again; only `--pr`, `--checks` and `--task` check for comments (`docs/decisions/2026-12-09-pr-comment-delivery.md`). Exit 2: it cannot tell, and stderr says
 why (a pull request closed unmerged, an unknown id or task, a task that ended without its pull requests merged, a
 recorded pull request state that does not read, or looks that failed for 15 minutes). A failed look (a `gh` error or a
 store read error) is retried; only failures that last 15 minutes without one success between, or the timeout while
@@ -494,10 +494,16 @@ checks and merge it. It merges with a merge commit pinned to the head seen at th
 --match-head-commit`) and reads the task's merge mode and the user's unanswered comments at the start and again just
 before the merge; for a loop it also reads the pull request's file list from the host. `--merge` goes only with `--checks`.
 
+A failed or cancelled check does not count when a newer run (a higher run id) of the same workflow and event is on the
+head, such as after `gh pr edit` right after a push, whose second run cancels the first. Passed, skipped and pending checks
+always count, and so does a check outside GitHub Actions. The tick's stored check state follows the same rule. One gap
+stays: after the old run's summary job failed and before the newer run registered any check (about 3 seconds on PR #723) a
+look still exits 4; run the wait again (`docs/decisions/2027-01-01-checks-of-replaced-runs.md`).
+
 | Case | Result |
 |---|---|
 | Every check passed or skipped, the same set for a minute (a job that needs another registers late) | merged, the recorded pull request written as merged, exit 0 |
-| A check failed or was cancelled | exit 4 at the first one, with its name and how to read its log; rebase only if the base already has the fix |
+| A check failed or was cancelled, and no newer run replaced its run | exit 4 at the first one, with its name and how to read its log; rebase only if the base already has the fix |
 | No check registered, the repository has no GitHub workflows | merged |
 | No check registered, it has workflows | waits up to 10 minutes from the start, then exit 2 |
 | GitHub refuses for a missing or pending required check | keeps waiting (a summary job registers after the jobs it needs), up to 30 minutes of refusals, then exit 2 with GitHub's text |

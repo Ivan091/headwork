@@ -295,7 +295,7 @@ fn the_gh_of_an_eval_home_refuses_what_it_does_not_know_and_notes_it() {
     world.gh_refuses(&["pr", "view"], "no pull requests found");
     world.gh_refuses(&["pr", "list", "--json", "assignees"], "unknown JSON field");
     world.gh_refuses(
-        &["pr", "checks", "--json", "workflow"],
+        &["pr", "checks", "--json", "startedAt"],
         "unknown JSON field",
     );
     std::fs::write(world.gate.join("go"), "").unwrap();
