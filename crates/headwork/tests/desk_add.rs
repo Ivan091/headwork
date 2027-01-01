@@ -1298,6 +1298,10 @@ fn an_analysis_waiting_for_its_day_or_its_install_needs_the_runner() {
         );
         assert_eq!(w.ids().len(), 1, "{key}: {reply}");
     }
+    let mut arguments = planned("Change the demo (not before 2999-01-01)");
+    arguments["start"] = json!("analyze");
+    let (error, reply) = w.add(&arguments);
+    assert!(error && reply.contains("nothing would analyze"), "{reply}");
 }
 
 #[test]

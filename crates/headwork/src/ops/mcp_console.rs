@@ -1016,7 +1016,8 @@ impl Server<'_> {
     /// later: the analysis runner is what starts it then, and it takes no epic's child and no `For you` item.
     fn check_analysis_can_wait(&self, request: &AddRequest) -> Result<()> {
         let today = self.store.backlog_today()?;
-        let waits = request.not_before.as_ref().is_some_and(|day| *day > today)
+        let draft = super::backlog::draft_of(self.store, request)?;
+        let waits = draft.not_before.as_ref().is_some_and(|day| *day > today)
             || !request.shape.installed.is_empty()
             || request.shape.after.iter().any(|dep| {
                 self.store
@@ -1028,7 +1029,7 @@ impl Server<'_> {
         }
         let taken = self.env.config.dispatch.analysis_runner
             && request.shape.parent.is_none()
-            && super::backlog::draft_of(self.store, request)?.owner == BacklogOwner::Agent
+            && draft.owner == BacklogOwner::Agent
             && super::backlog::planned_item_project(self.env.config, request.project.trim())
                 .is_ok();
         if !taken {
