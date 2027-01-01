@@ -120,29 +120,7 @@ jobs:
       - name: note the system temp
         run: bash scripts/system-temp.sh snapshot
       - name: tests, partition ${{ matrix.partition }} of 2
-        run: |
-          (
-            peak=0
-            while sleep 2; do
-              used=$(df --output=used -k target/tmp | tail -1)
-              if (( used > peak )); then
-                peak=$used
-                {
-                  echo "peak KiB $peak"
-                  df -h target/tmp
-                  du -m --max-depth=4 target/tmp 2>/dev/null | sort -rn | head -40
-                  du -am target/tmp 2>/dev/null | sort -rn | awk '$1 >= 20' | head -40
-                  echo "deleted but open:"
-                  sudo lsof +L1 target/tmp 2>/dev/null | head -30
-                } > disk-peak.log
-              fi
-            done
-          ) &
-          status=0
-          bash scripts/check.sh --archive nextest.tar.zst --partition hash:${{ matrix.partition }}/2 --no-doc-tests || status=$?
-          kill %1
-          cat disk-peak.log
-          exit "$status"
+        run: bash scripts/check.sh --archive nextest.tar.zst --partition hash:${{ matrix.partition }}/2 --no-doc-tests
       - name: tests left the real home alone
         if: always()
         run: |

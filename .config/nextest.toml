@@ -18,7 +18,7 @@ failure-output = "immediate-final"
 path = "junit.xml"
 
 [test-groups]
-eval-homes = { max-threads = 1 }
+eval-homes = { max-threads = 2 }
 
 [[profile.default.overrides]]
 filter = '''
