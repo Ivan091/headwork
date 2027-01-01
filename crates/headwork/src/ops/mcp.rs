@@ -965,6 +965,21 @@ pub(super) const TOOLS: &[ToolDef] = &[
     },
 ];
 
+/// Every tool a desk lists and every tool a worker of any kind may list, each with its `name` and `inputSchema`: what the
+/// command line is compared with.
+#[must_use]
+pub fn tool_lists() -> (Vec<Value>, Vec<Value>) {
+    let described = |tool: &ToolDef| json!({ "name": tool.name, "inputSchema": (tool.schema)() });
+    let mut desk = super::mcp_console::listed();
+    desk.extend(
+        TOOLS
+            .iter()
+            .filter(|tool| tool.name == PROPOSALS_TOOL)
+            .map(described),
+    );
+    (desk, TOOLS.iter().map(described).collect())
+}
+
 #[expect(
     clippy::needless_pass_by_value,
     reason = "call sites build the properties inline with json!"
