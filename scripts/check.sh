@@ -157,7 +157,7 @@ run_tests() {
   if command -v cargo-nextest > /dev/null 2>&1; then
     if [[ -n "$archive" ]]; then
       step "cargo nextest ($profile, archive $archive)"
-      cargo nextest run --archive-file "$archive" --workspace-remap . --profile "$profile" ${extra[@]+"${extra[@]}"}
+      cargo nextest run --archive-file "$archive" --extract-to target/nextest-extract --extract-overwrite --workspace-remap . --profile "$profile" ${extra[@]+"${extra[@]}"}
     else
       step "cargo nextest ($profile)"
       cargo nextest run --workspace --locked --profile "$profile" ${extra[@]+"${extra[@]}"}
