@@ -399,6 +399,15 @@ fn enum_of(input: &Value) -> Option<BTreeSet<&str>> {
         .map(|words| words.iter().filter_map(Value::as_str).collect())
 }
 
+/// How the table names why entry `index` of [`Entries::left_out`] has no input: left out on purpose, or a known gap.
+const fn kind_of(index: usize) -> &'static str {
+    if index < EXCEPTIONS.len() {
+        "none"
+    } else {
+        "gap"
+    }
+}
+
 /// One comparison as it goes: what is wrong, the table so far and the entries that matched something.
 #[derive(Default)]
 struct Comparison {
@@ -454,7 +463,7 @@ impl Comparison {
                 self.row(
                     path,
                     "(all)",
-                    &format!("none: {}", entries.left_out[index].2),
+                    &format!("{}: {}", kind_of(index), entries.left_out[index].2),
                 );
                 return;
             }
@@ -497,7 +506,7 @@ impl Comparison {
         let Some(property) = property else {
             match left_out {
                 Some(index) => {
-                    let why = format!("none: {}", entries.left_out[index].2);
+                    let why = format!("{}: {}", kind_of(index), entries.left_out[index].2);
                     self.row(path, &option, &why);
                 }
                 None => self.problems.push(format!(
