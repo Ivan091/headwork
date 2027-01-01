@@ -465,7 +465,7 @@ is the thing that wakes it: run it with Claude's `run_in_background`, and its ex
 
 ```bash
 headwork wait --pr <url> --merged      # the pull request merged (a number, 157, names one in the repository of the current folder)
-headwork wait --checks <url>           # every check of it completed (stdout: "checks passed" or "checks failed: <names>")
+headwork wait --checks <url>           # every check of it completed (exit 4: a check failed)
 headwork wait --checks <url> --merge   # every check passed or skipped, then the merge (exit 4: a check failed or a conflict)
 headwork wait --review 12              # the review is no longer requested, running or rechecking
 headwork wait --job 4                  # the job is over, or its process no longer runs as itself
@@ -473,7 +473,7 @@ headwork wait --task <name> --merged   # every recorded pull request of the task
 ```
 
 Exactly one target; `--merged` goes with `--pr` and `--task` only. `--timeout` takes `90s`, `30m`, `6h` (default) or `1d`.
-Exit 0: it happened, one line on stdout says what. Exit 1: the timeout ran out. Exit 4 (`--merge` only): a check failed or the branches conflict. Exit 3: a comment of the user's on the pull request (or on the task's pull requests, for `--task`) arrived that was not delivered yet: stdout lists each comment (author, file:line, body, `pr_reply <id>`), the comments are marked delivered, and the worker answers each with `pr_reply` and runs the wait again; only `--pr`, `--checks` and `--task` check for comments (`docs/decisions/2026-12-09-pr-comment-delivery.md`). Exit 2: it cannot tell, and stderr says
+Exit 0: it happened, one line on stdout says what. Exit 1: the timeout ran out. Exit 4: a check failed or was cancelled (`--checks`, with or without `--merge`; stdout names the checks and how to read their logs), or the branches conflict (`--merge`). Exit 3: a comment of the user's on the pull request (or on the task's pull requests, for `--task`) arrived that was not delivered yet: stdout lists each comment (author, file:line, body, `pr_reply <id>`), the comments are marked delivered, and the worker answers each with `pr_reply` and runs the wait again; only `--pr`, `--checks` and `--task` check for comments (`docs/decisions/2026-12-09-pr-comment-delivery.md`). Exit 2: it cannot tell, and stderr says
 why (a pull request closed unmerged, an unknown id or task, a task that ended without its pull requests merged, a
 recorded pull request state that does not read, or looks that failed for 15 minutes). A failed look (a `gh` error or a
 store read error) is retried; only failures that last 15 minutes without one success between, or the timeout while

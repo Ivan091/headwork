@@ -20,8 +20,8 @@ use headwork_core::pr_comments::{DeliveredVia, takes_comments};
 use headwork_core::wait::{
     Backoff, FAILURE_WINDOW, FailureRun, GH_CAP, Green, JobFacts, MergeLook, MergeStep,
     NO_CHECK_WINDOW, Outcome, PrRef, REFUSAL_WINDOW, Refusal, SETTLE, STORE_CAP, TaskFacts,
-    WaitedOn, checks_settled, job_over, merge_step, pr_merged, refusal, review_settled,
-    task_merged,
+    WaitedOn, checks_failed, checks_settled, job_over, merge_step, pr_merged, refusal,
+    review_settled, task_merged,
 };
 use headwork_core::{Actor, MergeMode, Mergeable, ProjectName, PullState, ReviewDecision};
 use headwork_store::{PrSeen, Store, TaskId};
@@ -35,7 +35,8 @@ pub const EXIT_CANNOT_TELL: u8 = 2;
 /// Exit code: a comment of the user's on the pull request arrived; stdout lists it and the wait is run again after the
 /// answer.
 pub const EXIT_COMMENT: u8 = 3;
-/// Exit code of `--merge`: a check failed or the branches conflict, so the pull request needs a change.
+/// Exit code: a check failed (`--checks`, with or without `--merge`) or the branches conflict (`--merge`), so the pull request needs a
+/// change.
 pub const EXIT_FAILED: u8 = 4;
 
 /// Who asks for a merge, which decides the rules it runs under.
@@ -384,7 +385,12 @@ fn look(
                         "headwork wait: could not record the pull request's state: {error:#}"
                     )?;
                 }
-                checks_settled(seen.number, seen.state, &pr_checks(git, dir, pr)?)
+                checks_settled(
+                    seen.number,
+                    &seen.url,
+                    seen.state,
+                    &pr_checks(git, dir, pr)?,
+                )
             }
         },
         Target::Review(id) => review_settled(*id, store.review(*id)?.map(|review| review.state)),
@@ -839,13 +845,7 @@ fn end_of(
         }
         MergeStep::HeadMoved => head_moved(number, err),
         MergeStep::Failed(names) => {
-            writeln!(
-                out,
-                "checks failed: {}; `gh pr checks {}` links each run, `gh run view <id> --log-failed` reads its log; rebase only \
-                 if its base already has the fix",
-                names.join(", "),
-                seen.url
-            )?;
+            writeln!(out, "{}", checks_failed(names, &seen.url))?;
             Ok(Some(EXIT_FAILED))
         }
         MergeStep::Conflict => conflicts(number, out),
@@ -991,6 +991,10 @@ fn poll_with(
             Ok(Outcome::Holds(line)) => {
                 writeln!(out, "{line}")?;
                 return Ok(EXIT_HOLDS);
+            }
+            Ok(Outcome::Failed(line)) => {
+                writeln!(out, "{line}")?;
+                return Ok(EXIT_FAILED);
             }
             Ok(Outcome::CannotTell(reason)) => {
                 writeln!(err, "headwork wait: {reason}")?;
@@ -1218,7 +1222,13 @@ mod tests {
             vec![check("a", CheckBucket::Pass), check("b", CheckBucket::Fail)],
         );
         let (code, out, _) = waited(&git, Target::Checks(number(5)));
-        assert_eq!((code, out.trim()), (EXIT_HOLDS, "checks failed: b"));
+        assert_eq!(code, EXIT_FAILED);
+        assert!(out.starts_with("checks failed: b; `gh pr checks "), "{out}");
+        assert!(out.contains("gh run view <id> --log-failed"), "{out}");
+        git.set("branch", pr(5, PrState::Merged));
+        let (code, out, _) = waited(&git, Target::Checks(number(5)));
+        assert_eq!(code, EXIT_FAILED);
+        assert!(out.starts_with("checks failed: b; "), "{out}");
     }
 
     #[derive(Debug)]

@@ -486,8 +486,8 @@ enum Command {
     /// Block until an event happens, so that a background run of it wakes the session that started it: a pull request
     /// merged, a pull request's checks settled, a review no longer worked, a job over, or every pull request of a task
     /// merged. Exits 0 when it happened, 1 on timeout, 2 when it cannot tell, 3 when a comment of the
-    /// user's on the pull request arrived (printed; answer it with `pr_reply`, then wait again), 4 (with `--merge`)
-    /// when a check failed or the branches conflict
+    /// user's on the pull request arrived (printed; answer it with `pr_reply`, then wait again), 4 when a check failed
+    /// (`--checks`) or the branches conflict (`--merge`)
     /// (`docs/operations.md`, "Waiting in the background").
     Wait(WaitArgs),
     /// Print the release notes (`docs/release-notes.md`) for the pull requests merged since `<from-tag>`: the backlog
