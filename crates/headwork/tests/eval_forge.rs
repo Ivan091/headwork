@@ -319,7 +319,7 @@ fn the_gh_of_an_eval_home_refuses_what_it_does_not_know_and_notes_it() {
         "--json labels",
         ".url|length",
         "pr list --json assignees",
-        "pr checks --json workflow",
+        "pr checks --json startedAt",
         "number -q .[]",
         "number -q ..",
     ] {

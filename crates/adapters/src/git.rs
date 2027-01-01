@@ -3041,6 +3041,11 @@ M #2"
 
     /// (name, bucket, run id, workflow, event); a zero id is a check outside GitHub Actions.
     type Row = (&'static str, &'static str, u64, &'static str, &'static str);
+    type Case = (
+        &'static str,
+        &'static [Row],
+        &'static [(&'static str, CheckBucket)],
+    );
 
     fn listed(rows: &[Row]) -> Vec<(String, CheckBucket)> {
         let json: Vec<serde_json::Value> = rows
@@ -3065,7 +3070,7 @@ M #2"
     fn failed_checks_of_a_replaced_run_are_ignored_and_no_others() {
         use CheckBucket::{Fail, Pass, Pending};
         const PR: &str = "pull_request";
-        let cases: [(&str, &[Row], &[(&str, CheckBucket)]); 8] = [
+        let cases: [Case; 8] = [
             (
                 "before the new summary job registers",
                 &[
