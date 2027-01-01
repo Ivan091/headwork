@@ -1,4 +1,4 @@
-# 2026-12-31: the snapshot is one Markdown file with tables and charts (#1152)
+# 2027-01-01: the snapshot is one Markdown file with tables and charts (#1152)
 
 Amends `2026-12-09-board-snapshot.md`. The file was mostly finished work in running text, and "Needs you" repeated a
 digest cut at ten lines.

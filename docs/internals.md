@@ -750,7 +750,7 @@ when the user names that path. The snapshot is the view of the board and the bac
   digest's queries, `item_pr_urls`, the gates line) inside one deferred transaction (`Store::read_consistent`), and
   `core::snapshot::render` turns them into text. The renderer is pure: today's date is a field of its input.
 - The file is Markdown with tables, emoji and Mermaid charts, for the VS Code preview and GitHub
-  (`docs/decisions/2026-12-31-snapshot-at-a-glance.md`). In order:
+  (`docs/decisions/2027-01-01-snapshot-at-a-glance.md`). In order:
   - the title with date and time, one summary line (need you, running, next dated item, parked, closed since yesterday),
     the version, machine mode and gates, and a line when dispatch is paused;
   - **Needs you**: asks with options, waiting pull requests, unanswered review asks, undelivered comments, migration
