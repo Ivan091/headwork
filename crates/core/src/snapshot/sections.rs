@@ -130,6 +130,15 @@ fn when<'a>(view: &View<'_>, item: &'a ItemLine) -> Option<&'a BacklogDate> {
         .or(item.not_before.as_ref())
 }
 
+/// How far the date of "Next" is: a start that passed with no due day is not overdue, the item is just ready.
+fn far(view: &View<'_>, item: &ItemLine, date: &BacklogDate) -> String {
+    if item.due.is_none() && dates::day_number(date) < view.today {
+        "ready".to_owned()
+    } else {
+        dates::distance(date, view.today)
+    }
+}
+
 pub(super) fn next(view: &View<'_>) -> Section {
     let mut items: Vec<&ItemLine> = view.placed(Place::Next).collect();
     items.sort_by_key(|item| {
@@ -153,13 +162,7 @@ pub(super) fn next(view: &View<'_>) -> Section {
                         after.clone()
                     }
                 },
-                |date| {
-                    format!(
-                        "{} · {}",
-                        dates::short(date),
-                        dates::distance(date, view.today)
-                    )
-                },
+                |date| format!("{} · {}", dates::short(date), far(view, item, date)),
             );
             let mut what = cell(&item.title);
             if let Some(due) = item.due.as_ref().filter(|due| Some(*due) != date) {
@@ -176,9 +179,9 @@ pub(super) fn next(view: &View<'_>) -> Section {
             ]
         })
         .collect();
-    let dated: Vec<(i64, &BacklogDate)> = items
+    let dated: Vec<(&ItemLine, &BacklogDate)> = items
         .iter()
-        .filter_map(|item| when(view, item).map(|date| (item.id, date)))
+        .filter_map(|item| when(view, item).map(|date| (*item, date)))
         .collect();
     let first = dated
         .iter()
@@ -186,7 +189,7 @@ pub(super) fn next(view: &View<'_>) -> Section {
         .or_else(|| dated.first())
         .map_or_else(
             || "nothing dated".to_owned(),
-            |(id, date)| format!("#{id} {}", dates::distance(date, view.today)),
+            |(item, date)| format!("#{} {}", item.id, far(view, item, date)),
         );
     Section::new(
         "📅 Next",

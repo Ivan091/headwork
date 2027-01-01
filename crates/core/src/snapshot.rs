@@ -198,15 +198,16 @@ impl<'a> View<'a> {
     }
 
     fn parked(item: &ItemLine) -> bool {
-        item.blocked
-            .as_ref()
-            .is_some_and(|(reason, _)| !reason.waits_on_user() && *reason != BlockReason::Depends)
+        item.blocked.as_ref().is_some_and(|(reason, _)| {
+            *reason == BlockReason::Decision
+                || (!reason.waits_on_user() && *reason != BlockReason::Depends)
+        })
     }
 
     fn for_user(item: &ItemLine) -> bool {
         item.blocked
             .as_ref()
-            .is_some_and(|(reason, _)| reason.waits_on_user())
+            .is_some_and(|(reason, _)| reason.waits_on_user() && *reason != BlockReason::Decision)
     }
 
     fn named_by_a_finding(&self, id: i64) -> bool {

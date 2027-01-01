@@ -313,9 +313,13 @@ fn epic_counts(items: &[BacklogItem]) -> BTreeMap<i64, (usize, usize)> {
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code")]
 mod tests {
-    use headwork_core::Actor;
-    use headwork_core::backlog::{BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, Target};
-    use headwork_store::BacklogMove;
+    use headwork_core::backlog::{
+        BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, DepNeeds, MoveVia, Target,
+    };
+    use headwork_core::{
+        Actor, CloseMode, MergeMode, PermissionMode, ProjectName, Slug, TaskRequest,
+    };
+    use headwork_store::{BacklogMove, ItemShape, NewTask, PrSeen};
 
     use super::*;
 
@@ -333,6 +337,24 @@ mod tests {
             done_on: None,
             done_note: None,
         }
+    }
+
+    fn fixture_config() -> Config {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+        Config::parse(&std::fs::read_to_string(fixture).unwrap(), "config.toml").unwrap()
+    }
+
+    fn add(store: &mut Store, text: &str, shape: &ItemShape) -> i64 {
+        store
+            .add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
+            .unwrap()
+            .id
+    }
+
+    fn finish(store: &mut Store, id: i64) {
+        let done = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+        store.move_backlog_item(id, &done).unwrap();
     }
 
     #[test]
@@ -407,5 +429,138 @@ mod tests {
         let cut = clean(&"word ".repeat(100));
         assert!(cut.ends_with("word…"), "{cut}");
         assert!(cut.chars().count() <= TEXT_LIMIT + 1, "{cut}");
+    }
+
+    #[test]
+    fn an_item_waits_for_open_and_uninstalled_dependencies_only() {
+        let mut store = Store::open_in_memory().unwrap();
+        let shape = ItemShape::default();
+        let open = add(&mut store, "open", &shape);
+        let uninstalled = add(&mut store, "uninstalled", &shape);
+        let finished = add(&mut store, "finished", &shape);
+        let waiting = add(&mut store, "waiting", &shape);
+        store
+            .add_backlog_dependencies_needing(
+                waiting,
+                &[open, finished],
+                DepNeeds::Merged,
+                Actor::User,
+                None,
+            )
+            .unwrap();
+        store
+            .add_backlog_dependencies_needing(
+                waiting,
+                &[uninstalled],
+                DepNeeds::Installed,
+                Actor::User,
+                None,
+            )
+            .unwrap();
+        finish(&mut store, uninstalled);
+        finish(&mut store, finished);
+        let items = store.backlog_items(&BacklogFilter::default()).unwrap();
+        let line = open_items(&items)
+            .into_iter()
+            .find(|line| line.id == waiting)
+            .unwrap();
+        assert_eq!(line.waits, [open, uninstalled]);
+    }
+
+    #[test]
+    fn a_finished_child_of_a_finished_epic_is_collected() {
+        let mut store = Store::open_in_memory().unwrap();
+        let today = store.backlog_today().unwrap();
+        let epic = add(
+            &mut store,
+            "big thing",
+            &ItemShape {
+                kind: Some(ItemKind::Epic),
+                ..ItemShape::default()
+            },
+        );
+        let child = add(
+            &mut store,
+            "first step",
+            &ItemShape {
+                parent: Some(epic),
+                ..ItemShape::default()
+            },
+        );
+        finish(&mut store, child);
+        finish(&mut store, epic);
+        let ids: Vec<i64> = finished(&store, &today)
+            .unwrap()
+            .iter()
+            .map(|line| line.id)
+            .collect();
+        assert_eq!(ids, [child, epic]);
+    }
+
+    #[test]
+    fn the_pull_requests_of_an_item_finished_today_are_in_the_closed_table() {
+        let dir = crate::test_tmp::tempdir();
+        let home = Home::at(Some(dir.path().to_path_buf())).unwrap();
+        let config = fixture_config();
+        let mut store = Store::open(&home.store_path()).unwrap();
+        store.sync_projects(&config).unwrap();
+        let mut wanted = draft("with a pull request");
+        wanted.project = "me-sim".to_owned();
+        let item = store.add_backlog_item(&wanted, Actor::User).unwrap().id;
+        let task = store
+            .create_task(
+                &config,
+                &NewTask {
+                    loop_spec: None,
+                    request: TaskRequest {
+                        project: ProjectName::new("me-sim").unwrap(),
+                        slug: Slug::new("work").unwrap(),
+                        kind: "explore".to_owned(),
+                        model: None,
+                        effort: None,
+                        in_main: false,
+                        keep: false,
+                        close: CloseMode::Silent,
+                        review: None,
+                        decision: None,
+                        merge: MergeMode::Ask,
+                    },
+                    brief_path: "briefs/me-sim-work.md".to_owned(),
+                    depends_on: None,
+                    permission_mode: PermissionMode::Auto,
+                    shape: TaskShape::Plain,
+                    holds: headwork_core::backlog::TaskHolds::default(),
+                },
+                Actor::User,
+            )
+            .unwrap();
+        let started = BacklogMove {
+            link: Some(task.id),
+            ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                .with_via(MoveVia::Spawn)
+        };
+        store.move_backlog_item(item, &started).unwrap();
+        store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "o/r",
+                    number: 7,
+                    url: "https://github.com/o/r/pull/7",
+                    state: "merged",
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+        let done = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
+        store.move_backlog_item(item, &done).unwrap();
+        let input = collect(&store, &home, &config, false).unwrap();
+        assert_eq!(input.finished[0].prs, ["https://github.com/o/r/pull/7"]);
+        let text = render(&input);
+        let closed = text.split("## ✅ Closed since yesterday").nth(1).unwrap();
+        assert!(
+            closed.contains("| me-sim | [PR 7](https://github.com/o/r/pull/7) |"),
+            "{text}"
+        );
     }
 }

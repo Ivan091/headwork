@@ -444,3 +444,112 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn lost_asks_held_comments_and_migration_notes_need_you() {
+    let mut input = empty();
+    input.lost.push(LostFact {
+        id: 4,
+        task: Some("headwork-a".to_owned()),
+        question: "merge it?".to_owned(),
+        waited_s: 60,
+        reason: "the session ended".to_owned(),
+    });
+    input.comments.push(CommentFact {
+        task: "headwork-b".to_owned(),
+        count: 2,
+        waiting_s: 600,
+        reason: Some("parked".to_owned()),
+    });
+    input.notes.push(NoteFact {
+        address: "headwork/2027-01-01-x".to_owned(),
+        title: "Set a key".to_owned(),
+    });
+    let text = render(&input);
+    let needs = section(&text, "🔴 Needs you");
+    for row in [
+        "Unanswered review ask 4: merge it? (ended: the session ended) | look at the result |",
+        "| headwork-b | Pull request comments not delivered: 2, held: parked | resume the task |",
+        "| migration | Set a key | ask the desk to run `headwork migrate apply headwork/2027-01-01-x` |",
+    ] {
+        assert!(needs.contains(row), "{row} missing in {needs}");
+    }
+    assert_eq!(rows(&text, "🔴 Needs you"), 3, "{text}");
+    assert!(text.contains("🔴 **3 need you**"), "{text}");
+}
+
+#[test]
+fn the_epic_bar_shows_done_of_total_and_is_full_only_when_all_are_done() {
+    for (counts, shown) in [
+        ((5, 2), "| ████░░░░░░ 2/5 |"),
+        ((20, 19), "| █████████░ 19/20 |"),
+        ((5, 5), "| ██████████ 5/5 |"),
+    ] {
+        let mut input = empty();
+        let mut epic = item(10);
+        epic.epic = true;
+        input.items.push(epic);
+        input.epic_counts.insert(10, counts);
+        let text = render(&input);
+        assert!(text.contains(shown), "{shown} missing in {text}");
+    }
+}
+
+#[test]
+fn an_item_blocked_on_a_decision_is_parked_and_does_not_need_you() {
+    let mut input = empty();
+    let mut noted = item(1);
+    noted.blocked = Some((BlockReason::Decision, Some("which way".to_owned())));
+    let mut bare = item(2);
+    bare.blocked = Some((BlockReason::Decision, None));
+    input.items = vec![noted, bare];
+    let text = render(&input);
+    let parked = section(&text, "⏸️ Parked");
+    assert!(parked.contains("| **#1** | item 1 | which way |"), "{text}");
+    assert!(
+        parked.contains("| **#2** | item 2 | your decision |"),
+        "{text}"
+    );
+    assert!(text.contains("🔴 **0 need you**"), "{text}");
+    assert!(text.contains("Nothing waits on you."), "{text}");
+}
+
+#[test]
+fn a_decision_blocked_epic_folds_its_children_and_draws_no_chart() {
+    let mut input = empty();
+    let mut epic = item(10);
+    epic.epic = true;
+    epic.blocked = Some((BlockReason::Decision, None));
+    input.items.push(epic);
+    for id in 11..=14 {
+        let mut child = item(id);
+        child.parent = Some(10);
+        if id > 11 {
+            child.waits = vec![id - 1];
+        }
+        input.items.push(child);
+    }
+    let text = render(&input);
+    assert!(!text.contains("```mermaid"), "{text}");
+    assert!(
+        section(&text, "⏸️ Parked")
+            .contains("| **#10** | item 10 (with #11 #12 #13 #14) | your decision |"),
+        "{text}"
+    );
+    assert!(!section(&text, "📅 Next").contains("#11"), "{text}");
+}
+
+#[test]
+fn a_passed_start_without_a_due_day_is_ready_not_overdue() {
+    let mut input = empty();
+    let mut started = item(1);
+    started.not_before = Some(date("2026-12-29"));
+    input.items.push(started);
+    let text = render(&input);
+    assert!(
+        section(&text, "📅 Next").contains("| Tue 29 Dec · ready | **#1** |"),
+        "{text}"
+    );
+    assert!(text.contains("**next:** #1 ready"), "{text}");
+    assert!(!text.contains("overdue"), "{text}");
+}
