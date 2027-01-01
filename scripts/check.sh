@@ -57,6 +57,7 @@ export TMP="$tests_tmp" TEMP="$tests_tmp" TMPDIR="$tests_tmp"
 
 step() { printf '\n== %s\n' "$1"; }
 
+unpack_dir=target/nextest-extract
 leftover_marker="$tests_tmp/tests-started"
 run_header="# run $(date -u +%Y-%m-%dT%H:%M:%SZ) pid=$$ ${args[*]:-}"
 
@@ -143,6 +144,28 @@ run_doc_tests() {
   cargo test -p headwork --locked --test hooks every_role_text_stays -- --nocapture 2>&1 | grep -E '^rules size:'
 }
 
+report_space() {
+  printf '\nspace %s:\n' "$1"
+  df -h target/tmp target || true
+  if [[ -d "$unpack_dir" ]]; then
+    du -sh "$unpack_dir" || true
+  fi
+  printf 'nextest-archive folders in target/tmp: %s\n' "$(find target/tmp -maxdepth 1 -name 'nextest-archive*' | wc -l || true)"
+}
+
+run_archive_tests() {
+  local status=0
+  rm -rf "$unpack_dir"
+  mkdir -p "$unpack_dir"
+  report_space "before the tests"
+  cargo nextest run --archive-file "$archive" --extract-to "$unpack_dir" --workspace-remap . --profile "$profile" "$@" || status=$?
+  report_space "after the tests"
+  if [[ -z "${CI:-}" ]]; then
+    rm -rf "$unpack_dir" || true
+  fi
+  return "$status"
+}
+
 run_tests() {
   begin_temp_check
   test_env
@@ -157,9 +180,7 @@ run_tests() {
   if command -v cargo-nextest > /dev/null 2>&1; then
     if [[ -n "$archive" ]]; then
       step "cargo nextest ($profile, archive $archive)"
-      mkdir -p target/nextest-extract
-      cargo nextest run --archive-file "$archive" --extract-to target/nextest-extract --extract-overwrite \
-        --workspace-remap . --profile "$profile" ${extra[@]+"${extra[@]}"}
+      run_archive_tests ${extra[@]+"${extra[@]}"}
     else
       step "cargo nextest ($profile)"
       cargo nextest run --workspace --locked --profile "$profile" ${extra[@]+"${extra[@]}"}

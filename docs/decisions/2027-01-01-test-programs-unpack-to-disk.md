@@ -11,3 +11,8 @@ stays as it is.
 
 Rejected: a larger tmpfs, which takes the memory the tests run in; running the eval tests one at a time, which was tried
 and still filled it.
+
+The folder is emptied before a run, since nextest keeps it, and removed after a local one. The log prints the sizes before and
+after the tests, and `scripts/test-archive-unpack.sh` refuses unpacking under `target/tmp`. Also rejected: linking the programs
+into the eval homes, which saves about 200 MB a home and changes product code; all of `target/tmp` on disk, which slows every
+store test.
