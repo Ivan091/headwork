@@ -2317,7 +2317,16 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let item = add_titled(&tx, added)?;
+        let mut unblocked = added.shape.clone();
+        let after = std::mem::take(&mut unblocked.after);
+        let installed = std::mem::take(&mut unblocked.installed);
+        let item = add_titled(
+            &tx,
+            &PlannedAdd {
+                shape: &unblocked,
+                ..*added
+            },
+        )?;
         let made = ItemPlan {
             brief: Some(item_brief(&ItemBrief {
                 id: item.id,
@@ -2339,9 +2348,23 @@ impl Store {
         };
         match plan_in(&tx, item.id, desk) {
             Ok(planned) => {
+                for dep in after {
+                    add_dependency(&tx, planned.id, dep, DepNeeds::Merged, added.desk.by, None)?;
+                }
+                for dep in installed {
+                    add_dependency(
+                        &tx,
+                        planned.id,
+                        dep,
+                        DepNeeds::Installed,
+                        added.desk.by,
+                        None,
+                    )?;
+                }
+                let item = load(&tx, planned.id)?;
                 tx.commit()?;
                 Ok(PlannedItem {
-                    item: planned,
+                    item,
                     idea_because: None,
                 })
             }

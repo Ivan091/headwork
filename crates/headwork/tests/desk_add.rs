@@ -988,3 +988,216 @@ fn the_console_tools_set_and_end_a_loop() {
     assert!(error && reply.contains("a new item takes none"), "{reply}");
     assert_eq!(w.ids().len(), 2, "nothing added");
 }
+
+impl World {
+    fn prerequisite(&mut self) -> i64 {
+        let (error, reply) = self.add(
+            &json!({ "project": "demo", "text": "The prerequisite", "start": "idea", "owner": "user" }),
+        );
+        assert!(!error, "{reply}");
+        self.ids()[0]
+    }
+
+    fn finish(&mut self, id: i64) {
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new("S:/bin/headwork.exe"),
+            actor: Actor::User,
+        };
+        headwork::ops::backlog::finish(&mut self.store, &env, id, None).unwrap();
+    }
+
+    fn pump_and_analyze(&mut self) {
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new("S:/bin/headwork.exe"),
+            actor: Actor::Tick,
+        };
+        headwork::ops::spawn::pump(&mut self.store, &env).unwrap();
+        headwork::ops::analysis_runner::run(&mut self.store, &env);
+    }
+
+    fn newest(&self) -> i64 {
+        self.ids().into_iter().max().unwrap()
+    }
+}
+
+fn waiting_on(w: &World, id: i64, dep: i64) {
+    let item = w.store.backlog_item(id).unwrap();
+    assert!(
+        matches!(item.draft.status, BacklogStatus::Blocked(_)),
+        "{item:?}"
+    );
+    assert_eq!(item.deps, vec![dep], "{item:?}");
+    assert!(item.task.is_none(), "no task while it waits");
+}
+
+#[test]
+fn an_add_after_another_item_waits_and_then_starts_as_asked() {
+    for start in ["go", "analyze", "idea"] {
+        let mut w = world("");
+        w.config.dispatch.analysis_runner = true;
+        w.typed();
+        let dep = w.prerequisite();
+        let mut arguments = planned("Change the demo");
+        arguments["start"] = json!(start);
+        arguments["after"] = json!([dep]);
+        let (error, reply) = w.add(&arguments);
+        assert!(!error, "{start}: {reply}");
+        assert!(reply.contains(&format!("#{dep}")), "{start}: {reply}");
+        let id = w.newest();
+        waiting_on(&w, id, dep);
+        assert_eq!(
+            w.store.backlog_item(id).unwrap().go_at.is_some(),
+            start == "go",
+            "{start}"
+        );
+        w.pump_and_analyze();
+        waiting_on(&w, id, dep);
+        assert!(
+            !w.store
+                .analysis_candidates()
+                .unwrap()
+                .iter()
+                .any(|item| item.id == id)
+        );
+
+        w.finish(dep);
+        w.pump_and_analyze();
+        let item = w.store.backlog_item(id).unwrap();
+        assert!(item.task.is_some(), "{start}: {item:?}");
+    }
+}
+
+#[test]
+fn an_add_after_a_finished_item_starts_at_once() {
+    let mut w = world("");
+    w.typed();
+    let dep = w.prerequisite();
+    w.finish(dep);
+    let mut arguments = planned("Change the demo");
+    arguments["after"] = json!([dep]);
+    let (error, reply) = w.add(&arguments);
+    assert!(!error, "{reply}");
+    assert!(reply.contains("started demo-"), "{reply}");
+}
+
+#[test]
+fn an_add_after_an_unknown_own_or_cancelled_item_writes_nothing() {
+    let mut w = world("");
+    w.typed();
+    let dep = w.prerequisite();
+    let (error, reply) = w.call(DESK, Role::Desk, "backlog_cancel", &json!({ "ids": [dep] }));
+    assert!(!error, "{reply}");
+    for start in ["go", "analyze", "idea"] {
+        for bad in [9999, dep + 1, dep] {
+            let mut arguments = planned("Change the demo");
+            arguments["start"] = json!(start);
+            arguments["after"] = json!([bad]);
+            let (error, reply) = w.add(&arguments);
+            assert!(error, "{start} after {bad}: {reply}");
+            assert_eq!(w.ids().len(), 1, "{start} after {bad}: {reply}");
+        }
+    }
+}
+
+#[test]
+fn an_analysis_nothing_would_start_later_refuses_the_add() {
+    let mut w = world("");
+    w.typed();
+    let dep = w.prerequisite();
+    let mut arguments = planned("Change the demo");
+    arguments["start"] = json!("analyze");
+    arguments["after"] = json!([dep]);
+    let (error, reply) = w.add(&arguments);
+    assert!(error && reply.contains("analysis_runner"), "{reply}");
+    assert_eq!(w.ids().len(), 1, "{reply}");
+}
+
+#[test]
+fn an_analysis_of_an_item_that_may_not_start_yet_waits_for_its_day() {
+    let mut w = world("");
+    w.config.dispatch.analysis_runner = true;
+    w.typed();
+    let mut arguments = planned("Later work");
+    arguments["start"] = json!("analyze");
+    arguments["not_before"] = json!("2999-01-01");
+    let (error, reply) = w.add(&arguments);
+    assert!(!error, "{reply}");
+    assert!(reply.contains("not before 2999-01-01"), "{reply}");
+    let id = w.newest();
+    assert!(w.store.backlog_item(id).unwrap().task.is_none(), "{reply}");
+}
+
+#[test]
+fn the_desk_add_takes_the_fields_of_the_command_line() {
+    let mut w = world("");
+    w.typed();
+    let (error, reply) = w.add(&json!({
+        "project": "demo", "text": "The epic", "start": "idea", "epic": true,
+    }));
+    assert!(!error, "{reply}");
+    let epic = w.newest();
+    let (error, reply) = w.add(&json!({
+        "project": "demo", "text": "The child", "start": "idea", "parent": epic, "owner": "user",
+        "not_before": "2999-01-01", "due": "2999-02-01",
+    }));
+    assert!(!error, "{reply}");
+    let child = w.store.backlog_item(w.newest()).unwrap();
+    assert_eq!(child.parent, Some(epic), "{child:?}");
+    assert_eq!(child.draft.owner, BacklogOwner::User, "{child:?}");
+    assert_eq!(
+        child
+            .draft
+            .not_before
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("2999-01-01"),
+        "{child:?}"
+    );
+    assert_eq!(
+        child.draft.due.as_ref().map(ToString::to_string).as_deref(),
+        Some("2999-02-01"),
+        "{child:?}"
+    );
+    let (error, reply) = w.add(&json!({
+        "project": "demo", "text": "x", "start": "idea", "owner": "nobody",
+    }));
+    assert!(error && reply.contains("owner"), "{reply}");
+    let (error, reply) = w.add(&json!({
+        "project": "demo", "text": "x", "start": "idea", "due": "soon",
+    }));
+    assert!(error && reply.contains("due"), "{reply}");
+}
+
+#[test]
+fn an_untyped_turn_adds_the_waiting_item_without_the_go() {
+    let mut w = world("");
+    w.prompt(&json!({ "cross_session": true, "notification": false }));
+    let dep = w.prerequisite();
+    let mut arguments = planned("Change the demo");
+    arguments["after"] = json!([dep]);
+    let (error, reply) = w.add(&arguments);
+    assert!(!error && reply.contains("not started"), "{reply}");
+    let id = w.newest();
+    waiting_on(&w, id, dep);
+    assert!(w.store.backlog_item(id).unwrap().go_at.is_none());
+}
+
+#[test]
+fn a_go_for_a_later_day_says_so() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Later work");
+    arguments["not_before"] = json!("2999-01-01");
+    let (error, reply) = w.add(&arguments);
+    assert!(
+        !error && reply.contains("waits: not before 2999-01-01"),
+        "{reply}"
+    );
+}
