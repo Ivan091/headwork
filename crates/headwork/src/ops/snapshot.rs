@@ -101,8 +101,7 @@ fn gather(store: &Store, home: &Home, config: &Config, all: bool) -> Result<Snap
         version: crate::version::number().to_owned(),
         machine: board.machine.to_string(),
         dispatch: board.dispatch.line().map(|line| clean(&line)),
-        gates: super::gate::board_line(home, &config.gates)
-            .map(|line| line.trim().trim_start_matches("Gates: ").to_owned()),
+        gates: super::gate::counts_line(home, &config.gates),
         asks: asks(&board),
         waiting_prs: store.digest_prs()?,
         lost: store
