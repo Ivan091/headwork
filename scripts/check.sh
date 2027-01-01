@@ -270,8 +270,7 @@ if ! cargo run -q --locked -p headwork -- config reference | diff -u docs/refere
 fi
 
 step "no doctests"
-mapfile -t sources < <(git ls-files -- '*.rs')
-bash scripts/no-doctests.sh ${sources[@]+"${sources[@]}"}
+git ls-files -z -- '*.rs' | xargs -0 bash scripts/no-doctests.sh
 
 step "test temporary folders"
 bare=$(git ls-files -- 'crates/*.rs' | grep -vE '/test_tmp\.rs$|/tests/common/mod\.rs$' | xargs awk '

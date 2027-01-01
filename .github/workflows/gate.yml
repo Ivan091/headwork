@@ -133,13 +133,6 @@ jobs:
         run: bash scripts/system-temp.sh snapshot
       - name: tests, partition ${{ matrix.partition }} of 4
         run: bash scripts/check.sh --archive nextest.tar.zst --partition slice:${{ matrix.partition }}/4
-      - name: list every test of the archive
-        if: matrix.partition == 1
-        run: |
-          mkdir -p "$RUNNER_TEMP/list"
-          cargo nextest list --archive-file nextest.tar.zst --extract-to "$RUNNER_TEMP/list" \
-            --workspace-remap . -T oneline > "$RUNNER_TEMP/tests"
-          wc -l < "$RUNNER_TEMP/tests"
       - name: tests left the real home alone
         if: always()
         run: |
