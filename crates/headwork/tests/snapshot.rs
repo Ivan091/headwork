@@ -11,7 +11,16 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn headwork(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_headwork"))
+    headwork_linking(home, args, None)
+}
+
+fn headwork_linking(home: &Path, args: &[&str], force: Option<&str>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_headwork"));
+    command.env_remove("FORCE_HYPERLINK");
+    if let Some(force) = force {
+        command.env("FORCE_HYPERLINK", force);
+    }
+    command
         .args(args)
         .env("HEADWORK_HOME", home)
         .env("HEADWORK_CLAUDE_JSON", home.join(".claude.json"))
@@ -51,6 +60,27 @@ fn the_default_path_is_a_stamped_file_in_the_snapshots_folder() {
         reply["bytes"].as_u64().unwrap(),
         u64::try_from(text.len()).unwrap()
     );
+}
+
+#[test]
+fn the_printed_path_is_a_link_only_when_asked_for_or_on_a_terminal() {
+    let home = home_with_fixture();
+    let file = home.path().join("a b.md");
+    let args = ["snapshot", "--out", file.to_str().unwrap()];
+    let shown = file.to_str().unwrap().replace('\\', "/");
+    for (force, linked) in [(None, false), (Some("0"), false), (Some("1"), true)] {
+        let output = headwork_linking(home.path(), &args, force);
+        let said = String::from_utf8(output.stdout).unwrap();
+        let path = if linked {
+            let url = headwork::link::file_url(&shown);
+            assert!(url.ends_with("/a%20b.md"), "{url}");
+            format!("\x1b]8;;{url}\x1b\\{shown}\x1b]8;;\x1b\\")
+        } else {
+            shown.clone()
+        };
+        let bytes = std::fs::metadata(&file).unwrap().len();
+        assert_eq!(said, format!("{path} ({bytes} bytes)\n"), "{force:?}");
+    }
 }
 
 #[test]

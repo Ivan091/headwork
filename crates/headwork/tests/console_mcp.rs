@@ -661,7 +661,11 @@ fn snapshot_writes_one_file_returns_its_path_and_text_and_logs_nothing() {
     let files = snapshot_files(&w);
     assert_eq!(files.len(), 1, "{files:?}");
     let written = std::fs::read_to_string(&files[0]).unwrap();
-    assert!(text.contains(&files[0].display().to_string()), "{text}");
+    assert!(
+        text.starts_with(&format!("{} (", headwork::link::autolink(&files[0]))),
+        "{text}"
+    );
+    assert!(!text.contains('\x1b'), "{text}");
     assert!(
         text.contains(&format!("({} bytes)", written.len())),
         "{text}"
