@@ -788,7 +788,9 @@ below is a column that exists or an event the store already logs.
 A planned add skips the analyzer: the console tier's `backlog_add` (`start` `go` is the default; with no `brief` the item's own stands in) stores the item, its plan and a move of kind
 `analysis` (`MoveVia::DeskPlan`, reason `planned with the user at the desk`) in one transaction, so the item is analyzed
 from its first moment (`docs/decisions/2026-12-19-planned-add-tool.md`). A refused go leaves an idea with the brief as its
-`plan.brief`.
+`plan.brief`. A planned add with `after` or `installed` stores the dependencies last in the same transaction, so the item
+keeps its go and starts once they are over. `start: analyze` of an item that waits is left to the analysis runner, and the add
+is refused where the runner would never take it (`docs/decisions/2027-01-01-cli-and-mcp-parity.md`).
 
 An item is **analyzed** (`Store::item_analyzed`, the guard fact `MoveFacts::analyzed`) when a `backlog-moved` event of kind
 `analysis` was ever logged for it, when it has a parent (an epic's child: its epic's plan is its analysis), or when it is the
