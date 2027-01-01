@@ -656,7 +656,7 @@ impl Gh {
     ) -> Result<Vec<CheckInfo>, GitHostError> {
         let mut args = vec!["pr", "checks"];
         args.extend(pr);
-        args.extend(["--json", "name,bucket,link,workflow,event"]);
+        args.extend(["--json", CHECK_ROW_FIELDS]);
         let shown = args.join(" ");
         let mut command = Command::new(&self.program);
         command.args(args);
@@ -1725,6 +1725,9 @@ pub fn parse_workflows(text: &str) -> Result<bool, serde_json::Error> {
         .iter()
         .any(|workflow| workflow.path.starts_with(".github/workflows/")))
 }
+
+/// What `gh pr checks --json` is asked for: every field of [`RawCheck`].
+const CHECK_ROW_FIELDS: &str = "name,bucket,link,workflow,event";
 
 #[derive(Deserialize)]
 struct RawCheck {
@@ -3149,6 +3152,19 @@ M #2"
                 .collect();
             assert_eq!(listed(rows), expected, "{case}");
         }
+    }
+
+    #[test]
+    fn both_readers_ask_for_what_tells_a_run_apart() {
+        let asked: Vec<&str> = CHECK_ROW_FIELDS.split(',').collect();
+        assert_eq!(asked, ["name", "bucket", "link", "workflow", "event"]);
+        assert!(
+            targets_query(&[7]).contains(
+                "... on CheckRun { status conclusion checkSuite { workflowRun { databaseId event workflow { name } } } }"
+            ),
+            "{}",
+            targets_query(&[7])
+        );
     }
 
     #[test]
