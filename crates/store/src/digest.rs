@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use headwork_core::FindingId;
 use headwork_core::digest::{
-    AskFact, ClosedFact, DecidedFact, FindingFact, LoopFact, LostFact, MergedFact, NoteFact,
-    PrFact, listed_for_standing,
+    AskFact, ClosedFact, ClosedItemFact, DecidedFact, FindingFact, LoopFact, LostFact, MergedFact,
+    NoteFact, PrFact, listed_for_standing,
 };
 use headwork_core::stuck::StuckVerdict;
 use rusqlite::params;
@@ -18,6 +18,9 @@ use crate::{Store, StoreError};
 /// The event that records a disputed finding the tick settled with `[reviews] unsettled_fallback`; its data is a
 /// [`DecidedFact`].
 pub const EVENT_REVIEW_UNSETTLED: &str = "review-unsettled";
+
+/// The event of an item its analysis closed with nothing left to decide; its data is `item` and `why`.
+pub const EVENT_ANALYSIS_CLOSED: &str = "analysis-closed";
 
 /// The event that records the daily push of the digest.
 pub const EVENT_DIGEST_PUSHED: &str = "digest-pushed";
@@ -320,6 +323,28 @@ impl Store {
             }
         }
         Ok(decided)
+    }
+
+    /// The items their analysis closed within the last `hours`, oldest first; one the user reopened is left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn digest_analyses(&self, hours: u32) -> Result<Vec<ClosedItemFact>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT b.id, json_extract(e.data, '$.why')
+             FROM events e JOIN backlog_items b ON b.id = json_extract(e.data, '$.item')
+             WHERE e.type = ?1 AND julianday('now') - julianday(e.at) <= ?2 / 24.0
+               AND b.status IN ('done', 'cancelled')
+             ORDER BY e.id",
+        )?;
+        let rows = statement.query_map(params![EVENT_ANALYSIS_CLOSED, hours], |row| {
+            Ok(ClosedItemFact {
+                item: row.get(0)?,
+                why: row.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Whether a `review-unsettled` event already records the finding of the review.

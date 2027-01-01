@@ -444,7 +444,7 @@ fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_wr
         "`Accept all and implement` means call `analysis_finish` now",
         "Pass `park` only when the user explicitly said to park",
         "send a `PushNotification`",
-        "A `reject` verdict stays in Review",
+        "with neither you advise against it and it waits for the user",
         "send the finished plan file again with `SendUserFile`",
         "`AskUserQuestion`",
         "`analysis_brief`",

@@ -7,9 +7,10 @@
 )]
 
 use headwork_core::backlog::{
-    AnalysisReport, GrillAnswer, GrillPick, ItemKind, MAX_QUESTIONS, PlanView, ReportRefusal,
-    Verdict, VerdictFacts, VerdictRefusal, check_verdict, meta_digest, plan_meta, previous_digest,
-    ready_note, render_plan, verdict_line,
+    AnalysisReport, Closing, ClosingRefusal, GoQuestion, GrillAnswer, GrillPick, ItemKind,
+    MAX_QUESTIONS, PlanView, ReportRefusal, Verdict, VerdictFacts, VerdictRefusal, check_verdict,
+    disposition_pick, meta_digest, plan_meta, previous_digest, ready_note, render_plan,
+    verdict_line,
 };
 use proptest::prelude::*;
 
@@ -313,4 +314,83 @@ fn decided_proposals_come_before_the_plain_answers() {
     let report = report(&[]).with_decisions(decided);
     let meta = plan_meta(&report, "single", &[]);
     assert_eq!(meta["decisions"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn only_a_question_about_the_item_with_park_and_drop_picks() {
+    type Row<'a> = (
+        &'a str,
+        &'a [&'a str],
+        bool,
+        &'a str,
+        Option<Option<GrillPick>>,
+    );
+    let table: &[Row<'_>] = &[
+        (
+            "#7?",
+            &["Fix", "Park", "Drop"],
+            false,
+            "Drop",
+            Some(Some(GrillPick::Drop)),
+        ),
+        (
+            "#7?",
+            &["Fix", "Park", "Drop"],
+            false,
+            "Park",
+            Some(Some(GrillPick::Park)),
+        ),
+        ("#7?", &["Fix", "Park", "Drop"], false, "Fix", Some(None)),
+        (
+            "#7?",
+            &["Fix", "Park", "Drop"],
+            false,
+            "Drop the test",
+            Some(None),
+        ),
+        ("#77?", &["Fix", "Park", "Drop"], false, "Drop", None),
+        ("The flag?", &["Keep", "Park", "Drop"], false, "Drop", None),
+        ("#7?", &["Keep", "Drop"], false, "Drop", None),
+        ("#7?", &["Fix", "Park", "Drop"], true, "Drop", None),
+    ];
+    for (question, options, multi_select, answer, want) in table {
+        let options: Vec<String> = options.iter().map(|label| (*label).to_owned()).collect();
+        let asked = GoQuestion {
+            multi_select: *multi_select,
+            options: &options,
+            picked: &[],
+        };
+        assert_eq!(
+            disposition_pick(&asked, (question, answer), 7),
+            *want,
+            "{question} {answer}"
+        );
+    }
+}
+
+#[test]
+fn a_closing_reason_is_checked() {
+    assert_eq!(Closing::new(7, Verdict::Reject, None, None), Ok(None));
+    assert_eq!(
+        Closing::new(7, Verdict::Reject, Some(" run  12 "), None),
+        Ok(Some(Closing::Done("run 12".to_owned())))
+    );
+    assert_eq!(
+        Closing::new(7, Verdict::Reject, None, Some(8)),
+        Ok(Some(Closing::Duplicate(8)))
+    );
+    let refused = [
+        (Verdict::Reject, Some("#1"), Some(8), ClosingRefusal::Both),
+        (
+            Verdict::Reject,
+            Some("done"),
+            None,
+            ClosingRefusal::NoEvidence,
+        ),
+        (Verdict::Reject, None, Some(7), ClosingRefusal::Itself(7)),
+        (Verdict::Single, None, Some(8), ClosingRefusal::NotRejected),
+    ];
+    for (verdict, done_by, duplicate_of, want) in refused {
+        assert_eq!(Closing::new(7, verdict, done_by, duplicate_of), Err(want));
+    }
 }

@@ -6,17 +6,18 @@ use std::num::NonZeroU32;
 
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason,
-    DESK_PLAN_REASON, DateEffect, DepNeeds, DepNode, DeskPlanFacts, EndedBy, GrillPick, ItemBrief,
-    ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, LoopChange, LoopSpec,
-    MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSED_BY, ParentFacts, Relation,
-    Target, TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
-    check_parent, check_title, dependency_block, derive_title, drop_cancels_child, item_brief,
-    on_analyzer_end, on_linked_end, on_task_end, transition, with_relation_note,
+    Closing, DESK_PLAN_REASON, DateEffect, DepNeeds, DepNode, DeskPlanFacts, EndedBy, GrillPick,
+    ItemBrief, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, LoopChange,
+    LoopSpec, MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSED_BY, ParentFacts,
+    Relation, Target, TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency,
+    check_make_epic, check_parent, check_title, dependency_block, derive_title, drop_cancels_child,
+    item_brief, on_analyzer_end, on_linked_end, on_task_end, transition, with_relation_note,
 };
 use headwork_core::{Actor, CloseMode, Effort, MergeMode, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
+use crate::digest::EVENT_ANALYSIS_CLOSED;
 use crate::queries::{EVENT_TRANSITION, insert_event};
 use crate::reports::EVENT_REPORT;
 use crate::{NOW, Store, StoreError, Task, TaskId};
@@ -273,6 +274,9 @@ pub struct AnalysisFinish<'a> {
     /// The cancel, `via grill` by the analyzer with a reason, that each child of the item [`drop_cancels_child`] takes
     /// after the block and before `then`, for a Drop of an epic.
     pub cancel_children: Option<BacklogMove<'a>>,
+    /// Why the analyzer's `reject` closes the item: logged for the digest, and for a duplicate what waits on the item
+    /// waits on the other one instead.
+    pub closing: Option<&'a Closing>,
 }
 
 /// What [`Store::finish_analysis`] did.
@@ -1549,6 +1553,31 @@ pub(crate) fn add_dependency(
     Ok(())
 }
 
+/// Makes the open items that wait on `from` wait on `to` instead, so closing `from` blocks none of them. An edge the
+/// dependency guard refuses (a cycle, an item already started, `to` itself) is only removed.
+fn repoint_dependants(
+    tx: &Transaction<'_>,
+    (from, to): (i64, i64),
+    mover: &BacklogMove<'_>,
+) -> Result<(), StoreError> {
+    let dependants: Vec<(i64, String)> = tx
+        .prepare(
+            "SELECT d.item_id, d.needs FROM backlog_deps d JOIN backlog_items t ON t.id = d.item_id
+             WHERE d.depends_on_id = ?1 AND t.status IN ('backlog', 'in_progress', 'blocked') ORDER BY d.item_id",
+        )?
+        .query_map(params![from], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (item, needs) in dependants {
+        if let Err(error) = add_dependency(tx, item, to, needs.parse()?, mover.by, mover.actor_task)
+            && !matches!(error, StoreError::BacklogRefused { .. })
+        {
+            return Err(error);
+        }
+        remove_dependency(tx, item, from, mover.by, mover.actor_task)?;
+    }
+    Ok(())
+}
+
 /// Removes "`item` depends on `dep`" and settles the dependency block of the item again.
 fn remove_dependency(
     tx: &Transaction<'_>,
@@ -2366,6 +2395,19 @@ impl Store {
                     kept_open.push(child);
                 }
             }
+        }
+        if let Some(closing) = finish.closing {
+            if let Closing::Duplicate(other) = closing {
+                repoint_dependants(&tx, (id, *other), &finish.block)?;
+            }
+            insert_event(
+                &tx,
+                finish.block.by,
+                finish.block.actor_task,
+                None,
+                EVENT_ANALYSIS_CLOSED,
+                &serde_json::json!({ "item": id, "why": closing.why() }),
+            )?;
         }
         if let Some(request) = &finish.then {
             let step = check(&tx, &item, request)?;

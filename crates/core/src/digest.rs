@@ -225,6 +225,23 @@ pub struct DecidedFact {
     pub citation: Option<String>,
 }
 
+/// An item its analysis closed with nothing left to decide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedItemFact {
+    /// The item's id.
+    pub item: i64,
+    /// Why, such as `duplicate of #7`.
+    pub why: String,
+}
+
+fn closed_item_line(fact: &ClosedItemFact) -> String {
+    format!(
+        "#{id} closed by its analysis, {}; undo: backlog_reopen {id}",
+        shorten(&fact.why, TEXT_LIMIT),
+        id = fact.item
+    )
+}
+
 /// A done item whose result the user has not looked at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadFact {
@@ -299,6 +316,8 @@ pub struct Facts {
     pub findings: Vec<FindingFact>,
     /// The disputes settled for the user by the fallback.
     pub decided: Vec<DecidedFact>,
+    /// The items their analysis closed, told for as long as a decision is.
+    pub analyses: Vec<ClosedItemFact>,
     /// The tasks closed for the user, which the digest tells once and drops after a day.
     pub closed: Vec<ClosedFact>,
     /// The pull requests merged for the user by tasks with `merge: auto`, told once and dropped after a day.
@@ -687,7 +706,8 @@ pub fn build(facts: &Facts) -> Digest {
     }));
     lines.extend(merged_lines(&facts.merged, &facts.closed));
     let mut digest = trim(lines, 0);
-    let decided = decided_lines(&facts.decided);
+    let mut decided: Vec<String> = facts.analyses.iter().map(closed_item_line).collect();
+    decided.extend(decided_lines(&facts.decided));
     digest.solved = solved_line(&facts.solved);
     digest.loops = facts.loops.iter().map(loop_line).collect();
     let rest = decided.len().saturating_sub(MAX_DECIDED);
@@ -912,6 +932,7 @@ mod tests {
             comments: Vec::new(),
             findings: Vec::new(),
             decided: Vec::new(),
+            analyses: Vec::new(),
             closed: Vec::new(),
             merged: Vec::new(),
             unread: Vec::new(),

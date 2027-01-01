@@ -155,6 +155,7 @@ Paused and `dep_paused` items never show here, whatever their owner or date (sec
 Items linked to a live task (any state but closed, dropped or failed), done or cancelled items, and items with a future
 `not_before` are left out; an item whose linked task is over waits again. When more than nine items
 wait, eight show and the last line is `... and N more: headwork digest`. Below them a `Decided for you` heading lists the
+items an analysis closed (section 15) and the
 disputes settled without the user in the last 48 hours, each kept finding with the command that drops it: the reviewer's keeps of one review on one
 line (`Review 12 of x: findings 30, 31 kept by the reviewer; x fixes them; to drop: headwork review drop 30 31 --note "<why>"`), each cited
 accept on its own line (`Review 12 of x: finding 33 (summary) accepted on x's citation <file:line>`),
@@ -779,7 +780,7 @@ below is a column that exists or an event the store already logs.
 |---|---|
 | Idea | `backlog`, never analyzed: no `backlog-moved` event of kind `analysis` names it |
 | Analyze | `in_progress`, linked to its analyzer by a move of kind `analyze` (`MoveVia::Analyze`); the analyzer's `tasks.epic_id` is the item |
-| Review | `blocked` (`decision`, note `analysis ready: task <name> ended` after a forced close), moved there by a move of kind `analysis`. `analysis_finish` passes through it (note `analysis ready: <verdict>, <pick>`) and carries out the pick in the same transaction, so an item with an outcome never waits here (only a `reject` with no park does) |
+| Review | `blocked` (`decision`, note `analysis ready: task <name> ended` after a forced close), moved there by a move of kind `analysis`. `analysis_finish` passes through it (note `analysis ready: <verdict>, <pick>`) and carries out the pick in the same transaction, so an item with an outcome never waits here (only a `reject` with no park and no closing reason does) |
 | Ready (parked) | `backlog`, analyzed: moved back by a move of kind `later` (the user's later, or a Park at the grill right after the analysis block), or analyzed before and reopened |
 | Dropped | `cancelled`, analyzed, done note `dropped at the grill`: a Drop at the grill, cancelled right after the analysis block (an epic with its open children) |
 | Started | `in_progress`, linked to the task spawned from the stored plan, or (an epic) run by the epic runner: after the user's start from Review, or a Go at the grill right after the analysis block (backlog #387) |
@@ -886,7 +887,7 @@ analyzer's tool").
 kind policy: any kind the item's start spawns passes (`ops::backlog::planned_item_project`, shared with `spawn_planned`; a
 main-only kind runs in the main checkout, `kinds` does not apply); kind `code` when absent. Refused for an epic ("plan its children with `plan_add`") |
 | `analysis_split` `{}` | `Store::make_epic`: the item becomes an epic once and never back; a stored brief stays. The `plan_*` tools reach the analyzer from then on |
-| `analysis_finish` `{summary, verdict, estimate, questions?, park?}` | checks the report (`core::backlog::AnalysisReport`: summary and estimate not empty, at most 5 questions left for later, none empty, no `## ` line) and the verdict (`check_verdict`), resolves the outcome (recorded pick, park request, optional `park` words, else Go; a `reject` with none stays in Review), refuses Go with verdict `reject`, writes the plan file (with `## Answers`), then in one transaction (`Store::finish_analysis`) cancels an epic's open children for a Drop, blocks the item `decision` with the note `analysis ready: <verdict line>, <pick>` by a `Worker` move `via analysis` and, for Go, unblocks it to `in_progress`, for Park, moves it to `backlog` (`later`) or, for Drop, cancels it (reason `dropped at the grill`), all `via grill`; exports; and after a Go starts it as the user's start from Review does (below). Returns the item, the verdict line, the plan file, the pick, the new status, `spawned` after a Go of a plain item, `spawn_failed` when its spawn failed, and `next` (where the item went, then "commit and push the plan file, send the finished plan file again with SendUserFile, then call `done`") |
+| `analysis_finish` `{summary, verdict, estimate, questions?, park?, done_by?, duplicate_of?}` | checks the report (`core::backlog::AnalysisReport`: summary and estimate not empty, at most 5 questions left for later, none empty, no `## ` line) and the verdict (`check_verdict`), resolves the outcome (recorded pick, park request, optional `park` words, else Go; a `reject` with none stays in Review, or closes the item when it gives a reason, below), refuses Go with verdict `reject`, writes the plan file (with `## Answers`), then in one transaction (`Store::finish_analysis`) cancels an epic's open children for a Drop, blocks the item `decision` with the note `analysis ready: <verdict line>, <pick>` by a `Worker` move `via analysis` and, for Go, unblocks it to `in_progress`, for Park, moves it to `backlog` (`later`) or, for Drop, cancels it (reason `dropped at the grill`), all `via grill`; exports; and after a Go starts it as the user's start from Review does (below). Returns the item, the verdict line, the plan file, the pick, the new status, `spawned` after a Go of a plain item, `spawn_failed` when its spawn failed, and `next` (where the item went, then "commit and push the plan file, send the finished plan file again with SendUserFile, then call `done`") |
 
 Verdict checks (`core::backlog::check_verdict` on the item's kind, whether a brief that is not empty is stored, and its
 children not cancelled): `single` needs a plain item with a stored brief ("call `analysis_brief` first"; an epic: "it is an
@@ -914,18 +915,26 @@ asks no final `Go` question (backlog #679, `docs/decisions/2026-12-13-analysis-g
 `analysis_finish` it sends the finished plan file again with `SendUserFile`.
 
 The outcome of `analysis_finish`, in order: the user's recorded pick (Go, Park or Drop, from an older analyzer's `Go` ask,
-which the hook still records), else a park request, else the analyzer's `park` argument, else Go. A park request is the
+which the hook still records, or a Park or Drop answered to the analyzer's own question about the item: single-select, naming
+`#<id>`, with `Park` and `Drop` among its options, the answer exactly that option), else a park request, else the analyzer's `park` argument, else Go. A park request is the
 event `analysis-park-requested` `{item}` on the analyzer's task, logged by the user's `backlog later` on an item under
 analysis with its analyzer live (reply "parked when its analysis finishes") or by `backlog analyze --park` (console
 `backlog_analyze` with `park: true`) right after the analyze move links the analyzer. `park` is the user's words, quoted and
 not empty, from the item text, a note, the `analyze` note or what the user typed in the pane; the analyzer logs it as an
-`analysis-picked` Park with `by: analyzer` and the words. A `reject` with none of them stays in Review (blocked `decision`,
-note `analysis ready: reject`, nothing moved after the block; `digest` lists it), unless the user's newest proposals reading accepted
+`analysis-picked` Park with `by: analyzer` and the words. A `reject` with none of them and no reason stays in Review (blocked `decision`,
+note `analysis ready: reject`, nothing moved after the block; `digest` lists it): it is advice against the work. A reason
+closes the item with no ask (`docs/decisions/2027-01-01-analyses-close-themselves.md`): `done_by` (the item, pull request or
+run that shows the work is there; it must hold a number) ends it `done`; `duplicate_of` (another item, not cancelled) ends it
+`cancelled` with the note `duplicate of #N`, relates the two, stores what this one reported as a `note` output on the other
+while it is open, and moves the open items that wait on it to wait on the other (an edge the dependency guard refuses is only
+removed). The user's Go, Park or Drop and a park request win over a reason. `digest` says each such close in one line under
+`Decided for you` for 48 hours, unless the item is reopened (`backlog_reopen`; a moved dependency stays on the other item).
+A `reject` without a reason also ends the item when the user's newest proposals reading accepted
 all and asked to go: then the item ends `done` (note `analysis ready: reject, done`, a move `via grill`), so its `depends` dependents
 start. A recorded Go with `reject` is refused. `follow_ups` (`{item, note}`) on `analysis_finish` carry the accepted proposals that
 act on other open items: each is stored as a `decision` output `Follow-up from an accepted analysis (#<item>)` on that item, and is
 refused without an accepted round (`docs/decisions/2026-12-21-accepted-reject-done.md`).
-Drop is the user's alone (`backlog cancel`). `## Answers` and the plan output's `meta` (`pick`, `pick_how`) say how the
+Drop is the user's alone (`backlog cancel`, or their own Drop answer). `## Answers` and the plan output's `meta` (`pick`, `pick_how`) say how the
 outcome came about: `Pick: go (default)`, `Pick: park ("<words>", the analyzer)`, `Pick: park (requested by the user)`,
 `Pick: park` for an answered ask.
 
