@@ -69,6 +69,32 @@ expect 1 'an indented block after a heading' 2 <<'RS'
 fn a() {}
 RS
 
+expect 1 'an indented block after a setext heading' 3 <<'RS'
+/// Use
+/// ===
+///     let a = 1;
+fn a() {}
+RS
+
+expect 1 'an indented block after a break' 2 <<'RS'
+/// ---
+///     let a = 1;
+fn a() {}
+RS
+
+expect 1 'a fence in a block quote' 1 <<'RS'
+/// > ```
+/// > let a = 1;
+/// > ```
+fn a() {}
+RS
+
+expect 1 'a fence in an inner block comment' 2 <<'RS'
+/*! Text.
+```
+*/
+RS
+
 expect 1 'an indented block in a list item' 3 <<'RS'
 /// - item
 ///

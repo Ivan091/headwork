@@ -53,7 +53,7 @@ found=$(awk '
         return
       }
     }
-    can_start = body ~ /^#+( |$)/
+    can_start = body ~ /^#+( |$)/ || body ~ /^(=+|---+|\*\*\*+|___+) *$/
   }
   function block_line(text,    ends) {
     ends = index(text, "*/")
