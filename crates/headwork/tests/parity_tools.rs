@@ -547,3 +547,48 @@ fn numbers_reports_and_records_the_last_week_on_an_item() {
         "one note"
     );
 }
+
+#[test]
+fn a_worker_asking_for_the_columns_and_gates_gets_neither() {
+    let mut w = world();
+    w.add("Sort the shelves");
+    let task = w.task("shop");
+    w.store
+        .record_session(
+            &NewSession {
+                id: "worker-session".to_owned(),
+                task_id: Some(task.id),
+                role: Role::Worker,
+                rc_name: "worker-session".to_owned(),
+                host: "zellij".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::User,
+    };
+    let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "board", "arguments": { "items": true, "gates": true } } });
+    let reply = Server::new(
+        &mut w.store,
+        env,
+        &w.git,
+        Identity::recorded("worker-session", Role::Worker),
+    )
+    .handle(&message)
+    .unwrap()["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let board: Value = serde_json::from_str(&reply).unwrap();
+    assert!(board.get("columns").is_none(), "{board}");
+    assert!(board.get("gate_status").is_none(), "{board}");
+    assert!(!reply.contains("Sort the shelves"), "{reply}");
+}

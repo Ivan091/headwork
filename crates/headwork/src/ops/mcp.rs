@@ -171,14 +171,10 @@ pub(super) const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "board",
-        description: "Tasks by state, queue order, pull requests, slots, machine mode and the dispatch pause.",
+        description: "Tasks by state, queue order, pull requests, slots and machine mode.",
         schema: || {
             object(
-                json!({
-                    "all": { "type": "boolean", "description": "Include closed tasks." },
-                    "items": { "type": "boolean", "description": "Add the columns with their items, as text." },
-                    "gates": { "type": "boolean", "description": "Add every gate slot with its holders and waiters." },
-                }),
+                json!({ "all": { "type": "boolean", "description": "Include closed tasks." } }),
                 &[],
             )
         },
@@ -261,15 +257,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
             "The migration notes of this machine's repositories (`headwork migrate list`): pending, applied, skipped, not ",
             "applicable. The desk runs `headwork migrate apply <repo>/<id>` when the user asks it to.",
         ),
-        schema: || {
-            object(
-                json!({
-                    "fetch": { "type": "boolean", "description": "Default true; false reads what was fetched before." },
-                    "note": { "type": "string", "description": "One note in full (`<repo>/<id>`), from what was fetched before." },
-                }),
-                &[],
-            )
-        },
+        schema: || object(json!({ "fetch": { "type": "boolean" } }), &[]),
     },
     ToolDef {
         name: "backlog_list",
@@ -284,7 +272,6 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     "owner": { "type": "string", "enum": BacklogOwner::WORDS },
                     "epic": { "type": "integer", "description": "Only the children of this epic." },
                     "go": { "type": "boolean", "description": "Only the items the user said go to." },
-                    "unread": { "type": "boolean", "description": "Only done items with an unread result; any status." },
                     "ids": { "type": "array", "items": { "type": "integer" }, "description": "Exactly these, any status." },
                     "q": { "type": "string", "description": "Only items whose title or text holds this, any case." },
                     "limit": { "type": "integer", "description": "100 by default." },
@@ -965,8 +952,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "job_forget",
-        description: "Mark a job over without touching any process (it ended unseen, or its pid is reused). Workers: own \
-                      jobs; the desk and console only on the user's words.",
+        description: "Mark a job over without touching any process (it ended unseen, or its pid is reused). Workers: own jobs.",
         schema: || {
             object(
                 json!({
@@ -1894,7 +1880,7 @@ impl<'a> Server<'a> {
 
     pub(super) fn migrate_list(&self, args: &Value) -> Result<String> {
         let note = args.get("note").and_then(Value::as_str);
-        let fetch = note.is_none() && args.get("fetch").and_then(Value::as_bool).unwrap_or(true);
+        let fetch = note.is_none() && flag(args, "fetch");
         let report = super::migrate::report(self.store, self.env.home, self.env.config, fetch)?;
         match note {
             None => to_text(&report),
@@ -2310,11 +2296,15 @@ impl<'a> Server<'a> {
             self.store,
             self.scoped_board(session, all)?,
         )?;
-        if flag(args, "items") {
+        let whole_machine = matches!(
+            self.identity.managed(),
+            Some((_, Role::Desk | Role::Console))
+        );
+        if whole_machine && flag(args, "items") {
             let kanban = super::kanban::for_board(self.store, self.env.config, self.env.home)?;
             board["columns"] = json!(super::kanban::items(&kanban));
         }
-        if flag(args, "gates") {
+        if whole_machine && flag(args, "gates") {
             board["gate_status"] = serde_json::to_value(super::gate::status(self.env.home))?;
         }
         to_text(&board)

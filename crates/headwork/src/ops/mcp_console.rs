@@ -137,6 +137,77 @@ fn close_schema() -> Value {
 
 const CONSOLE_TOOLS: &[ToolDef] = &[
     ToolDef {
+        name: "board",
+        description: "Tasks by state, queue order, pull requests, slots, machine mode and the dispatch pause.",
+        schema: || {
+            object(
+                json!({
+                    "all": { "type": "boolean", "description": "Include closed tasks." },
+                    "items": { "type": "boolean", "description": "Add the columns with their items, as text." },
+                    "gates": { "type": "boolean", "description": "Add every gate slot with its holders and waiters." },
+                }),
+                &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "migrate_list",
+        description: concat!(
+            "The migration notes of this machine's repositories (`headwork migrate list`): pending, applied, skipped, not ",
+            "applicable. The desk runs `headwork migrate apply <repo>/<id>` when the user asks it to.",
+        ),
+        schema: || {
+            object(
+                json!({
+                    "fetch": { "type": "boolean", "description": "Default true; false reads what was fetched before." },
+                    "note": { "type": "string", "description": "One note in full (`<repo>/<id>`), from what was fetched before." },
+                }),
+                &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "backlog_list",
+        description: concat!(
+            "Find backlog items: one line per item (id, project, title, owner, status, dates, task), open ones by default, ",
+            "and how many `limit` left out. `item_show` gives the whole item. Read only.",
+        ),
+        schema: || {
+            object(
+                json!({
+                    "project": { "type": "string" },
+                    "owner": { "type": "string", "enum": BacklogOwner::WORDS },
+                    "epic": { "type": "integer", "description": "Only the children of this epic." },
+                    "go": { "type": "boolean", "description": "Only the items the user said go to." },
+                    "unread": { "type": "boolean", "description": "Only done items with an unread result; any status." },
+                    "ids": { "type": "array", "items": { "type": "integer" }, "description": "Exactly these, any status." },
+                    "q": { "type": "string", "description": "Only items whose title or text holds this, any case." },
+                    "limit": { "type": "integer", "description": "100 by default." },
+                    "status": {
+                        "type": "string",
+                        "enum": ["open", "backlog", "in_progress", "blocked", "done", "cancelled", "all"],
+                        "description": "open (backlog, in progress and blocked) by default.",
+                    },
+                }),
+                &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "job_forget",
+        description: "Mark a job over without touching any process (it ended unseen, or its pid is reused). Workers: own \
+                      jobs; the desk and console only on the user's words.",
+        schema: || {
+            object(
+                json!({
+                    "id": { "type": "integer" },
+                    "reason": { "type": "string", "description": "Why the job is over; it goes into the log." },
+                }),
+                &["id", "reason"],
+            )
+        },
+    },
+    ToolDef {
         name: "status",
         description: "One line per top-level task, rolled up from its parts. Read only.",
         schema: || {
@@ -976,7 +1047,13 @@ impl Server<'_> {
                 )
             }
             "backlog_list" => self.backlog_list(args),
-            "migrate_list" => self.migrate_list(args),
+            "migrate_list" => {
+                let mut args = args.clone();
+                if args.get("fetch").is_none_or(Value::is_null) {
+                    args["fetch"] = json!(true);
+                }
+                self.migrate_list(&args)
+            }
             "job_status" => self.job_status(session, role),
             "job_forget" => {
                 super::sandbox::refuse_outside(self.env.home, "the `job_forget` tool")?;
