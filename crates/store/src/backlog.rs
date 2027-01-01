@@ -1554,7 +1554,8 @@ pub(crate) fn add_dependency(
 }
 
 /// Makes the open items that wait on `from` wait on `to` instead, so closing `from` blocks none of them. An edge the
-/// dependency guard refuses (a cycle, an item already started, `to` itself) is only removed.
+/// dependency guard refuses (a cycle, an item already started, `to` itself) is only removed. An item that waits on `to`
+/// already keeps the stronger need of the two.
 fn repoint_dependants(
     tx: &Transaction<'_>,
     (from, to): (i64, i64),
@@ -1568,7 +1569,10 @@ fn repoint_dependants(
         .query_map(params![from], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     for (item, needs) in dependants {
-        if let Err(error) = add_dependency(tx, item, to, needs.parse()?, mover.by, mover.actor_task)
+        let needs: DepNeeds = needs.parse()?;
+        let weaker = needs == DepNeeds::Merged && load(tx, item)?.deps.contains(&to);
+        if !weaker
+            && let Err(error) = add_dependency(tx, item, to, needs, mover.by, mover.actor_task)
             && !matches!(error, StoreError::BacklogRefused { .. })
         {
             return Err(error);

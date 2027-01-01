@@ -349,6 +349,13 @@ fn only_a_question_about_the_item_with_park_and_drop_picks() {
             Some(None),
         ),
         ("#77?", &["Fix", "Park", "Drop"], false, "Drop", None),
+        (
+            "#7 overlaps #9: what of #9?",
+            &["Keep", "Park", "Drop"],
+            false,
+            "Drop",
+            None,
+        ),
         ("The flag?", &["Keep", "Park", "Drop"], false, "Drop", None),
         ("#7?", &["Keep", "Drop"], false, "Drop", None),
         ("#7?", &["Fix", "Park", "Drop"], true, "Drop", None),

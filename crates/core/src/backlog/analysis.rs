@@ -201,8 +201,8 @@ impl GoQuestion<'_> {
 
 /// What an answer to a question the analyzer worded itself picks about the item `item`.
 ///
-/// `None` when the question is not about what becomes of the item: single-select, naming `#<item>`, with options that
-/// include `Park` and `Drop`. `Some(None)` for such a question answered otherwise: only an answer that is exactly one of
+/// `None` when the question is not about what becomes of the item: single-select, naming `#<item>` and no other number
+/// written as `#N`, with options that include `Park` and `Drop`. `Some(None)` for such a question answered otherwise: only an answer that is exactly one of
 /// those two options picks, never typed text that holds the word.
 #[must_use]
 pub fn disposition_pick(
@@ -210,12 +210,18 @@ pub fn disposition_pick(
     (question, answer): (&str, &str),
     item: i64,
 ) -> Option<Option<GrillPick>> {
-    let number = format!("#{item}");
-    let names_item = question.match_indices(&number).any(|(at, found)| {
-        question
-            .get(at + found.len()..)
-            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
-    });
+    let number = item.to_string();
+    let mut named = question
+        .split('#')
+        .skip(1)
+        .map(|rest| {
+            rest.split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap_or_default()
+        })
+        .filter(|digits| !digits.is_empty())
+        .peekable();
+    let names_item = named.peek().is_some() && named.all(|digits| digits == number);
     let offers = |pick| {
         asked
             .options

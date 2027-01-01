@@ -8,6 +8,6 @@ stays as it was.
 A duplicate's open dependants move to the other item rather than being unblocked early or left `dep_cancelled`. A reopened
 duplicate does not get them back. The user's Go, Park or Drop and a park request win over a reason.
 
-A Park or Drop also counts from a question the analyzer worded itself, only when it is single-select, names `#<id>`, offers
+A Park or Drop also counts from a question the analyzer worded itself, only when it is single-select, names `#<id>` and no other `#N`, offers
 both `Park` and `Drop`, and is answered with exactly one of them: #1101's `Drop` was stored but not read, because only a
 question headed `Go` picked. Park counts too, so a reason never closes an item the user parked.

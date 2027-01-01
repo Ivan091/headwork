@@ -916,7 +916,7 @@ asks no final `Go` question (backlog #679, `docs/decisions/2026-12-13-analysis-g
 
 The outcome of `analysis_finish`, in order: the user's recorded pick (Go, Park or Drop, from an older analyzer's `Go` ask,
 which the hook still records, or a Park or Drop answered to the analyzer's own question about the item: single-select, naming
-`#<id>`, with `Park` and `Drop` among its options, the answer exactly that option), else a park request, else the analyzer's `park` argument, else Go. A park request is the
+`#<id>` and no other `#N`, with `Park` and `Drop` among its options, the answer exactly that option), else a park request, else the analyzer's `park` argument, else Go. A park request is the
 event `analysis-park-requested` `{item}` on the analyzer's task, logged by the user's `backlog later` on an item under
 analysis with its analyzer live (reply "parked when its analysis finishes") or by `backlog analyze --park` (console
 `backlog_analyze` with `park: true`) right after the analyze move links the analyzer. `park` is the user's words, quoted and
