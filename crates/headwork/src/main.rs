@@ -2597,7 +2597,11 @@ fn eval_run_command(args: EvalRunArgs, out: &mut impl Write) -> Result<ExitCode>
         json_out(out, &report)?;
     } else {
         out.write_all(report.markdown().as_bytes())?;
-        writeln!(out, "\nresults in {}", report.folder)?;
+        writeln!(
+            out,
+            "\nresults in {}",
+            headwork::link::for_stdout(Path::new(&report.folder))
+        )?;
     }
     Ok(if report.ok() {
         ExitCode::SUCCESS
@@ -2635,8 +2639,8 @@ fn eval_baseline_command(args: EvalBaselineArgs, out: &mut impl Write) -> Result
         writeln!(
             out,
             "\nresults in {}\nbaseline stored in {}",
-            report.folder,
-            stored.display()
+            headwork::link::for_stdout(Path::new(&report.folder)),
+            headwork::link::for_stdout(&stored)
         )?;
     }
     Ok(if report.ok() {
@@ -2713,7 +2717,7 @@ fn restart_command(
                 writeln!(
                     out,
                     "restart closes this pane too, so it goes on detached (pid {pid}); its report is in {}",
-                    log.display()
+                    headwork::link::for_stdout(&log)
                 )?;
             }
             return Ok(ExitCode::SUCCESS);
@@ -2884,7 +2888,7 @@ fn snapshot_command(
             &serde_json::json!({ "path": path.display().to_string(), "bytes": bytes }),
         )?;
     } else {
-        writeln!(out, "{} ({bytes} bytes)", path.display())?;
+        writeln!(out, "{} ({bytes} bytes)", headwork::link::for_stdout(&path))?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -5060,8 +5064,9 @@ fn control_session_command(
         })?;
         writeln!(
             out,
-            "{verb} of {} started (process {pid}); its output is in control.log",
-            row.rc_name
+            "{verb} of {} started (process {pid}); its output is in {}",
+            row.rc_name,
+            headwork::link::for_stdout(&home.root().join("control.log"))
         )?;
         return Ok(Some(ExitCode::SUCCESS));
     }
@@ -5113,7 +5118,8 @@ fn control_restart_command(
         })?;
         writeln!(
             out,
-            "control restart started (process {pid}); its output is in control.log"
+            "control restart started (process {pid}); its output is in {}",
+            headwork::link::for_stdout(&home.root().join("control.log"))
         )?;
         return Ok(ExitCode::SUCCESS);
     }

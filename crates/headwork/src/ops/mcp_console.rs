@@ -1061,7 +1061,10 @@ impl Server<'_> {
         )?;
         let path = super::snapshot::target(self.env.home, None);
         let bytes = super::snapshot::write(&path, &text)?;
-        Ok(format!("{} ({bytes} bytes)\n\n{text}", path.display()))
+        Ok(format!(
+            "{} ({bytes} bytes)\n\n{text}",
+            crate::link::autolink(&path)
+        ))
     }
 
     fn console_open_session(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {

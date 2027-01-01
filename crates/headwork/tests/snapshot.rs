@@ -11,7 +11,16 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn headwork(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_headwork"))
+    headwork_linking(home, args, None)
+}
+
+fn headwork_linking(home: &Path, args: &[&str], force: Option<&str>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_headwork"));
+    command.env_remove("FORCE_HYPERLINK");
+    if let Some(force) = force {
+        command.env("FORCE_HYPERLINK", force);
+    }
+    command
         .args(args)
         .env("HEADWORK_HOME", home)
         .env("HEADWORK_CLAUDE_JSON", home.join(".claude.json"))
@@ -50,6 +59,59 @@ fn the_default_path_is_a_stamped_file_in_the_snapshots_folder() {
     assert_eq!(
         reply["bytes"].as_u64().unwrap(),
         u64::try_from(text.len()).unwrap()
+    );
+}
+
+#[test]
+fn the_printed_path_is_a_link_only_when_asked_for_or_on_a_terminal() {
+    let home = home_with_fixture();
+    let file = home.path().join("a b.md");
+    let args = ["snapshot", "--out", file.to_str().unwrap()];
+    let shown = file.to_str().unwrap().replace('\\', "/");
+    for (force, linked) in [(None, false), (Some("0"), false), (Some("1"), true)] {
+        let output = headwork_linking(home.path(), &args, force);
+        let said = String::from_utf8(output.stdout).unwrap();
+        let path = if linked {
+            let url = headwork::link::file_url(&shown);
+            assert!(url.ends_with("/a%20b.md"), "{url}");
+            format!("\x1b]8;;{url}\x1b\\{shown}\x1b]8;;\x1b\\")
+        } else {
+            shown.clone()
+        };
+        let bytes = std::fs::metadata(&file).unwrap().len();
+        assert_eq!(said, format!("{path} ({bytes} bytes)\n"), "{force:?}");
+    }
+}
+
+#[test]
+fn a_relative_path_is_shown_as_given_and_linked_to_its_absolute_target() {
+    let home = home_with_fixture();
+    let output = Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .args(["snapshot", "--out", "a b.md"])
+        .current_dir(home.path())
+        .env("HEADWORK_HOME", home.path())
+        .env("HEADWORK_CLAUDE_JSON", home.path().join(".claude.json"))
+        .env("HEADWORK_CLAUDE_DIR", home.path().join(".claude"))
+        .env("FORCE_HYPERLINK", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    let folder = home.path().file_name().unwrap().to_str().unwrap();
+    assert!(said.starts_with("\x1b]8;;file:///"), "{said:?}");
+    assert!(
+        said.contains(&format!("/{folder}/a%20b.md\x1b\\a b.md\x1b]8;;\x1b\\ (")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn json_carries_no_escape_codes_when_links_are_forced() {
+    let home = home_with_fixture();
+    let output = headwork_linking(home.path(), &["snapshot", "--json"], Some("1"));
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        !said.contains('\x1b') && !said.contains("\\u001b"),
+        "{said:?}"
     );
 }
 
