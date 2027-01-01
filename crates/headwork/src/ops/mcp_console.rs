@@ -6,7 +6,7 @@
 //! and its CLI command, or to a named exclusion; an action added without a mapping does not compile.
 
 use anyhow::{Result, anyhow, bail};
-use headwork_core::backlog::{BacklogItem, BacklogOwner, BacklogStatus};
+use headwork_core::backlog::{BacklogItem, BacklogOwner};
 use headwork_core::{PlannedStart, Role};
 use headwork_store::{EVENT_ITEM_TOOL_CALL, EventFilter};
 use serde_json::{Value, json};
@@ -1013,49 +1013,46 @@ impl Server<'_> {
     }
 
     /// Refuses, before anything is written, `start: analyze` of an item that has to wait where nothing would analyze it
-    /// later: the analysis runner is what starts it then.
+    /// later: the analysis runner is what starts it then, and it takes no epic's child and no `For you` item.
     fn check_analysis_can_wait(&self, request: &AddRequest) -> Result<()> {
-        let runs = self.env.config.dispatch.analysis_runner
-            && super::backlog::planned_item_project(self.env.config, request.project.trim())
-                .is_ok();
-        let waits = request.not_before.is_some()
+        let today = self.store.backlog_today()?;
+        let waits = request.not_before.as_ref().is_some_and(|day| *day > today)
             || !request.shape.installed.is_empty()
             || request.shape.after.iter().any(|dep| {
                 self.store
                     .backlog_item(*dep)
                     .is_ok_and(|dep| dep.draft.status.kind().is_open())
             });
-        if waits && !runs {
+        if !waits {
+            return Ok(());
+        }
+        let taken = self.env.config.dispatch.analysis_runner
+            && request.shape.parent.is_none()
+            && super::backlog::draft_of(self.store, request)?.owner == BacklogOwner::Agent
+            && super::backlog::planned_item_project(self.env.config, request.project.trim())
+                .is_ok();
+        if !taken {
             bail!(
-                "nothing would analyze this item once it stops waiting (`[dispatch] analysis_runner` is off, or headwork \
-                 does not run its project): nothing added; use `start: idea` and `backlog_analyze` later"
+                "nothing would analyze this item once it stops waiting (`[dispatch] analysis_runner` is off, it is an epic's \
+                 child or a `For you` item, or headwork does not run its project): nothing added; use `start: idea` and \
+                 `backlog_analyze` later"
             );
         }
         Ok(())
     }
 
-    /// What a freshly added item waits for before it may be analyzed: its open dependencies or its first day.
+    /// What a freshly added item waits for before it may be analyzed: its dependencies or its first day.
     fn analysis_waits(&self, item: &BacklogItem) -> Result<Option<String>> {
-        let mut open = Vec::new();
-        for dep in &item.deps {
-            if self.store.backlog_item(*dep)?.draft.status.kind().is_open() {
-                open.push(format!("#{dep}"));
-            }
+        let deps = super::backlog::dependency_waits(self.store, item)?;
+        if !deps.is_empty() {
+            return Ok(Some(format!("for {}", deps.join(", "))));
         }
-        if !open.is_empty() || matches!(item.draft.status, BacklogStatus::Blocked(_)) {
-            return Ok(Some(format!("for {}", open.join(", "))));
-        }
-        let idea = item.parent.is_none() && item.draft.owner == BacklogOwner::Agent;
-        let later = idea
-            && item.draft.not_before.is_some()
-            && !self
-                .store
-                .analysis_candidates()?
-                .iter()
-                .any(|candidate| candidate.id == item.id);
-        Ok(later
-            .then_some(item.draft.not_before.as_ref())
-            .flatten()
+        let today = self.store.backlog_today()?;
+        Ok(item
+            .draft
+            .not_before
+            .as_ref()
+            .filter(|day| **day > today)
             .map(|day| format!("not before {day}")))
     }
 

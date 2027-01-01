@@ -843,6 +843,7 @@ const fn leaves_an_idea(refusal: &MoveRefusal) -> bool {
         refusal,
         MoveRefusal::NotTyped
             | MoveRefusal::PlannedEpic
+            | MoveRefusal::PlannedChild
             | MoveRefusal::PlannedForUser
             | MoveRefusal::PlannedMainOnly(_)
             | MoveRefusal::PlannedKindNotListed(_)
@@ -1906,6 +1907,15 @@ pub(crate) fn reparent(
 }
 
 impl Store {
+    /// The done dependencies of item `id` it still waits for because they are not installed yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn uninstalled_backlog_dependencies(&self, id: i64) -> Result<Vec<i64>, StoreError> {
+        uninstalled_dependencies(&self.conn, id)
+    }
+
     /// Today's date on this machine's clock, the day an item is added or done.
     ///
     /// # Errors

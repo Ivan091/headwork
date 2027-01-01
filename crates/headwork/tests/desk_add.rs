@@ -1201,3 +1201,124 @@ fn a_go_for_a_later_day_says_so() {
         "{reply}"
     );
 }
+
+const INSTALL_PROJECT: &str = "[update]\nproject = \"demo\"\n";
+
+#[test]
+fn an_add_installed_after_a_done_item_waits_for_the_install_and_says_so() {
+    for (start, said) in [("go", "waits: waits for"), ("analyze", "waits: for")] {
+        let mut w = world(INSTALL_PROJECT);
+        w.config.dispatch.analysis_runner = true;
+        w.typed();
+        let dep = w.prerequisite();
+        w.finish(dep);
+        let mut arguments = planned("Change the demo");
+        arguments["start"] = json!(start);
+        arguments["installed"] = json!([dep]);
+        let (error, reply) = w.add(&arguments);
+        assert!(!error, "{start}: {reply}");
+        assert!(
+            reply.contains(&format!("{said} #{dep} to be installed")),
+            "{start}: {reply}"
+        );
+        let id = w.newest();
+        waiting_on(&w, id, dep);
+        assert_eq!(
+            w.store.uninstalled_backlog_dependencies(id).unwrap(),
+            vec![dep],
+            "{start}: the edge needs the install"
+        );
+        w.pump_and_analyze();
+        waiting_on(&w, id, dep);
+    }
+}
+
+#[test]
+fn an_add_installed_after_an_item_of_another_project_writes_nothing() {
+    for start in ["go", "analyze", "idea"] {
+        let mut w = world("[update]\nproject = \"headwork\"\n");
+        w.config.dispatch.analysis_runner = true;
+        w.typed();
+        let dep = w.prerequisite();
+        let mut arguments = planned("Change the demo");
+        arguments["start"] = json!(start);
+        arguments["installed"] = json!([dep]);
+        let (error, reply) = w.add(&arguments);
+        assert!(error && reply.contains("installed"), "{start}: {reply}");
+        assert_eq!(w.ids().len(), 1, "{start}: {reply}");
+    }
+}
+
+#[test]
+fn an_analysis_of_a_waiting_item_the_runner_never_takes_refuses_the_add() {
+    let mut w = world("");
+    w.config.dispatch.analysis_runner = true;
+    w.typed();
+    let dep = w.prerequisite();
+    let (error, reply) = w.add(&json!({
+        "project": "demo", "text": "The epic", "start": "idea", "epic": true,
+    }));
+    assert!(!error, "{reply}");
+    let epic = w.newest();
+    for (key, value) in [
+        ("parent", json!(epic)),
+        ("owner", json!("user")),
+        ("project", json!("elsewhere")),
+    ] {
+        let mut arguments = planned("Change the demo");
+        arguments["start"] = json!("analyze");
+        arguments["after"] = json!([dep]);
+        arguments[key] = value;
+        let (error, reply) = w.add(&arguments);
+        assert!(
+            error && reply.contains("nothing would analyze"),
+            "{key}: {reply}"
+        );
+        assert_eq!(w.ids().len(), 2, "{key}: {reply}");
+    }
+}
+
+#[test]
+fn an_analysis_waiting_for_its_day_or_its_install_needs_the_runner() {
+    let mut w = world(INSTALL_PROJECT);
+    w.typed();
+    let dep = w.prerequisite();
+    w.finish(dep);
+    for (key, value) in [
+        ("not_before", json!("2999-01-01")),
+        ("installed", json!([dep])),
+    ] {
+        let mut arguments = planned("Change the demo");
+        arguments["start"] = json!("analyze");
+        arguments[key] = value;
+        let (error, reply) = w.add(&arguments);
+        assert!(
+            error && reply.contains("nothing would analyze"),
+            "{key}: {reply}"
+        );
+        assert_eq!(w.ids().len(), 1, "{key}: {reply}");
+    }
+}
+
+#[test]
+fn an_add_of_an_epics_child_takes_no_go_and_stays_an_idea() {
+    let mut w = world("");
+    w.typed();
+    let (error, reply) = w.add(&json!({
+        "project": "demo", "text": "The epic", "start": "idea", "epic": true,
+    }));
+    assert!(!error, "{reply}");
+    let epic = w.newest();
+    let mut arguments = planned("The child");
+    arguments["parent"] = json!(epic);
+    arguments.as_object_mut().unwrap().remove("start");
+    let (error, reply) = w.add(&arguments);
+    assert!(!error && reply.contains("added as an idea"), "{reply}");
+    let child = w.newest();
+    assert_eq!(
+        w.store.backlog_item(child).unwrap().parent,
+        Some(epic),
+        "{reply}"
+    );
+    is_idea(&w, child);
+}
