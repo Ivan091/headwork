@@ -466,6 +466,99 @@ struct RollupEntry {
     conclusion: Option<String>,
     #[serde(default)]
     state: Option<String>,
+    #[serde(default)]
+    check_suite: Option<RawSuite>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSuite {
+    workflow_run: Option<RawWorkflowRun>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawWorkflowRun {
+    database_id: Option<u64>,
+    event: Option<String>,
+    workflow: Option<RawRunWorkflow>,
+}
+
+#[derive(Deserialize)]
+struct RawRunWorkflow {
+    name: Option<String>,
+}
+
+/// The GitHub Actions run a check belongs to.
+#[derive(Clone, Copy)]
+struct Run<'a> {
+    id: u64,
+    workflow: &'a str,
+    event: &'a str,
+}
+
+impl<'a> Run<'a> {
+    /// `None` unless all three are known.
+    fn of(id: Option<u64>, workflow: Option<&'a str>, event: Option<&'a str>) -> Option<Self> {
+        let known = |text: &&str| !text.is_empty();
+        Some(Self {
+            id: id?,
+            workflow: workflow.filter(known)?,
+            event: event.filter(known)?,
+        })
+    }
+
+    fn replaces(self, older: Run<'_>) -> bool {
+        self.id > older.id && self.workflow == older.workflow && self.event == older.event
+    }
+}
+
+/// A check as [`drop_replaced`] sees it.
+trait RunCheck {
+    /// Whether it failed or was cancelled.
+    fn failed(&self) -> bool;
+    fn run(&self) -> Option<Run<'_>>;
+}
+
+impl RunCheck for RollupEntry {
+    fn failed(&self) -> bool {
+        let word = |text: &Option<String>| text.as_deref().unwrap_or("").to_ascii_uppercase();
+        matches!(
+            word(&self.conclusion).as_str(),
+            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+        ) || matches!(word(&self.state).as_str(), "FAILURE" | "ERROR")
+    }
+
+    fn run(&self) -> Option<Run<'_>> {
+        let run = self.check_suite.as_ref()?.workflow_run.as_ref()?;
+        Run::of(
+            run.database_id,
+            run.workflow.as_ref()?.name.as_deref(),
+            run.event.as_deref(),
+        )
+    }
+}
+
+/// Leaves out each failed or cancelled check of a run that a newer run (a higher id) of the same workflow and event
+/// replaced on the same head; `checks` are all of one head.
+fn drop_replaced<T: RunCheck>(checks: Vec<T>) -> Vec<T> {
+    let keep: Vec<bool> = checks
+        .iter()
+        .map(|check| {
+            !(check.failed()
+                && check.run().is_some_and(|run| {
+                    checks
+                        .iter()
+                        .filter_map(RunCheck::run)
+                        .any(|other| other.replaces(run))
+                }))
+        })
+        .collect();
+    checks
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(check, keep)| keep.then_some(check))
+        .collect()
 }
 
 /// Folds the `statusCheckRollup` of `gh pr view` into one state: failing beats pending beats passing; no entry is none.
@@ -473,16 +566,8 @@ fn checks_state_of(rollup: &[RollupEntry]) -> ChecksState {
     let mut state = ChecksState::None;
     for check in rollup {
         let word = |text: &Option<String>| text.as_deref().unwrap_or("").to_ascii_uppercase();
-        let (status, conclusion, legacy) = (
-            word(&check.status),
-            word(&check.conclusion),
-            word(&check.state),
-        );
-        let this = if matches!(
-            conclusion.as_str(),
-            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
-        ) || matches!(legacy.as_str(), "FAILURE" | "ERROR")
-        {
+        let (status, legacy) = (word(&check.status), word(&check.state));
+        let this = if check.failed() {
             ChecksState::Failing
         } else if (!status.is_empty() && status != "COMPLETED")
             || matches!(legacy.as_str(), "PENDING" | "EXPECTED")
@@ -571,7 +656,7 @@ impl Gh {
     ) -> Result<Vec<CheckInfo>, GitHostError> {
         let mut args = vec!["pr", "checks"];
         args.extend(pr);
-        args.extend(["--json", "name,bucket"]);
+        args.extend(["--json", CHECK_ROW_FIELDS]);
         let shown = args.join(" ");
         let mut command = Command::new(&self.program);
         command.args(args);
@@ -1641,13 +1726,38 @@ pub fn parse_workflows(text: &str) -> Result<bool, serde_json::Error> {
         .any(|workflow| workflow.path.starts_with(".github/workflows/")))
 }
 
+/// What `gh pr checks --json` is asked for: every field of [`RawCheck`].
+const CHECK_ROW_FIELDS: &str = "name,bucket,link,workflow,event";
+
 #[derive(Deserialize)]
 struct RawCheck {
     name: String,
     bucket: String,
+    #[serde(default)]
+    link: Option<String>,
+    #[serde(default)]
+    workflow: Option<String>,
+    #[serde(default)]
+    event: Option<String>,
 }
 
-/// Turns what `gh pr checks --json name,bucket` left into the checks.
+impl RunCheck for RawCheck {
+    fn failed(&self) -> bool {
+        matches!(self.bucket.as_str(), "fail" | "cancel")
+    }
+
+    fn run(&self) -> Option<Run<'_>> {
+        let (_, after) = self.link.as_deref()?.split_once("/actions/runs/")?;
+        Run::of(
+            after.split('/').next()?.parse().ok(),
+            self.workflow.as_deref(),
+            self.event.as_deref(),
+        )
+    }
+}
+
+/// Turns what `gh pr checks --json name,bucket,link,workflow,event` left into the checks, without the failed and
+/// cancelled ones of a run that a newer run of the same workflow and event replaced.
 ///
 /// `gh` exits non-zero while checks are pending or failed, yet still prints the JSON, so the text decides; a run that
 /// printed none and said no checks were reported is an empty list.
@@ -1675,7 +1785,7 @@ pub fn interpret_checks(
             command: shown.to_owned(),
             source,
         })?;
-    Ok(raw
+    Ok(drop_replaced(raw)
         .into_iter()
         .map(|check| CheckInfo {
             bucket: match check.bucket.as_str() {
@@ -1740,7 +1850,8 @@ fn holds_data(text: &str) -> bool {
 
 const TARGET_FIELDS: &str = "number state url createdAt title headRefName headRefOid reviewDecision mergeable mergedAt \
 commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes { __typename \
-... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }";
+... on CheckRun { status conclusion checkSuite { workflowRun { databaseId event workflow { name } } } } \
+... on StatusContext { state } } } } } } }";
 
 fn targets_query(numbers: &[i64]) -> String {
     let pulls = numbers
@@ -1815,7 +1926,7 @@ pub fn parse_targets(
                 let paged = rollup
                     .as_ref()
                     .is_some_and(|rollup| rollup.contexts.next_cursor().is_some());
-                let rollup = rollup.map(|rollup| rollup.contexts.nodes);
+                let rollup = rollup.map(|rollup| drop_replaced(rollup.contexts.nodes));
                 (!paged).then(|| {
                     pr_of(RawPr {
                         number: raw.number,
@@ -2929,6 +3040,159 @@ M #2"
             interpret_checks("pr checks 1", "nope", ""),
             Err(GitHostError::Parse { .. })
         ));
+    }
+
+    /// (name, bucket, run id, workflow, event); a zero id is a check outside GitHub Actions.
+    type Row = (&'static str, &'static str, u64, &'static str, &'static str);
+    type Case = (
+        &'static str,
+        &'static [Row],
+        &'static [(&'static str, CheckBucket)],
+    );
+
+    fn listed(rows: &[Row]) -> Vec<(String, CheckBucket)> {
+        let json: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|&(name, bucket, id, workflow, event)| {
+                let link = match id {
+                    0 => "https://ci.example/build/9".to_owned(),
+                    id => format!("https://github.com/o/r/actions/runs/{id}/job/5"),
+                };
+                serde_json::json!({"name": name, "bucket": bucket, "link": link, "workflow": workflow, "event": event})
+            })
+            .collect();
+        let text = serde_json::Value::Array(json).to_string();
+        interpret_checks("pr checks 1", &text, "")
+            .unwrap()
+            .into_iter()
+            .map(|check| (check.name, check.bucket))
+            .collect()
+    }
+
+    #[test]
+    fn failed_checks_of_a_replaced_run_are_ignored_and_no_others() {
+        use CheckBucket::{Fail, Pass, Pending};
+        const PR: &str = "pull_request";
+        let cases: [Case; 8] = [
+            (
+                "before the new summary job registers",
+                &[
+                    ("test-linux", "cancel", 1, "gate", PR),
+                    ("gate", "fail", 1, "gate", PR),
+                    ("test-linux (1)", "pending", 2, "gate", PR),
+                ],
+                &[("test-linux (1)", Pending)],
+            ),
+            (
+                "after it registers",
+                &[
+                    ("test-linux", "cancel", 1, "gate", PR),
+                    ("test-linux (1)", "pass", 2, "gate", PR),
+                    ("gate", "pass", 2, "gate", PR),
+                ],
+                &[("test-linux (1)", Pass), ("gate", Pass)],
+            ),
+            (
+                "cancelled with no newer run",
+                &[("a", "cancel", 1, "gate", PR), ("b", "pass", 1, "gate", PR)],
+                &[("a", Fail), ("b", Pass)],
+            ),
+            (
+                "a failure of the newest run",
+                &[("a", "pass", 1, "gate", PR), ("b", "fail", 2, "gate", PR)],
+                &[("a", Pass), ("b", Fail)],
+            ),
+            (
+                "another workflow or event replaces nothing",
+                &[
+                    ("a", "fail", 1, "gate", PR),
+                    ("b", "pass", 2, "full", PR),
+                    ("c", "pass", 3, "gate", "push"),
+                ],
+                &[("a", Fail), ("b", Pass), ("c", Pass)],
+            ),
+            (
+                "pending checks of an older run stay",
+                &[
+                    ("a", "pending", 1, "gate", PR),
+                    ("b", "pass", 2, "gate", PR),
+                ],
+                &[("a", Pending), ("b", Pass)],
+            ),
+            (
+                "a check without a run, workflow or event is kept and replaces nothing",
+                &[
+                    ("status", "fail", 0, "gate", PR),
+                    ("no-workflow", "fail", 1, "", PR),
+                    ("no-event", "fail", 1, "gate", ""),
+                    ("old", "fail", 1, "gate", PR),
+                    ("new", "pass", 9, "", PR),
+                ],
+                &[
+                    ("status", Fail),
+                    ("no-workflow", Fail),
+                    ("no-event", Fail),
+                    ("old", Fail),
+                    ("new", Pass),
+                ],
+            ),
+            (
+                "the order is by run id, not by position",
+                &[
+                    ("new", "pass", 2, "gate", PR),
+                    ("late", "cancel", 1, "gate", PR),
+                ],
+                &[("new", Pass)],
+            ),
+        ];
+        for (case, rows, expected) in cases {
+            let expected: Vec<(String, CheckBucket)> = expected
+                .iter()
+                .map(|&(name, bucket)| (name.to_owned(), bucket))
+                .collect();
+            assert_eq!(listed(rows), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn both_readers_ask_for_what_tells_a_run_apart() {
+        let asked: Vec<&str> = CHECK_ROW_FIELDS.split(',').collect();
+        assert_eq!(asked, ["name", "bucket", "link", "workflow", "event"]);
+        assert!(
+            targets_query(&[7]).contains(
+                "... on CheckRun { status conclusion checkSuite { workflowRun { databaseId event workflow { name } } } }"
+            ),
+            "{}",
+            targets_query(&[7])
+        );
+    }
+
+    #[test]
+    fn a_targeted_read_ignores_the_failed_checks_of_a_replaced_run() {
+        let node = |conclusion: &str, id: u64| {
+            format!(
+                r#"{{"__typename":"CheckRun","status":"COMPLETED","conclusion":"{conclusion}",
+                "checkSuite":{{"workflowRun":{{"databaseId":{id},"event":"pull_request","workflow":{{"name":"gate"}}}}}}}}"#
+            )
+        };
+        let checks = |nodes: &[String]| {
+            let text = format!(
+                r#"{{"data":{{"repository":{{"p7":{{"number":7,"state":"OPEN","url":"https://github.com/o/r/pull/7",
+                "commits":{{"nodes":[{{"commit":{{"statusCheckRollup":{{"contexts":{{"nodes":[{}]}}}}}}}}]}}}}}}}}}}"#,
+                nodes.join(",")
+            );
+            parse_targets(&text, &[7]).unwrap()[0]
+                .as_ref()
+                .unwrap()
+                .facts
+                .checks
+        };
+        let replaced = [node("CANCELLED", 1), node("FAILURE", 1), node("SUCCESS", 2)];
+        assert_eq!(checks(&replaced), ChecksState::Passing);
+        assert_eq!(
+            checks(&[node("SUCCESS", 1), node("FAILURE", 2)]),
+            ChecksState::Failing
+        );
     }
 
     #[test]
