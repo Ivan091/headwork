@@ -746,16 +746,29 @@ when the user names that path. The snapshot is the view of the board and the bac
 - Without `--out` the file is `<home>/snapshots/<YYYY-MM-DD-HHMMSS>.md`, the folder created. `--out` takes a file or a
   folder (a folder gets the stamped name). `--stdout` prints it. `--json` prints `{ path, bytes }`. `--all` adds closed
   tasks to the board. It runs over sandbox homes too.
-- `ops::snapshot::collect` reads the typed facts (`Store::board`, `backlog_items`, `backlog_plan`, `backlog_history`, the
-  digest, the gates line) inside one deferred transaction (`Store::read_consistent`), and `core::snapshot::render` turns
-  them into text. The renderer is pure and never sees the board JSON.
-- Sections: header (time, version, machine mode, live and waiting workers, gates, open findings); Needs you (the digest,
-  open asks with options, waiting pull requests); Board (tasks by state, parts under their lead: project, item, kind,
-  model and effort, session, pull request with checks, review, age); Backlog per project (in progress, blocked,
-  backlog; epics with children indented and a done count; deps, dates, block reason and note, go, linked task;
-  a `<details>` block with the plan fields and the brief's goal line); Recently done or cancelled (14 days).
-- It holds no token, no full brief and no recap. Agent-written text is cut to 300 characters, on one line, with `<`
-  escaped.
+- `ops::snapshot::collect` reads the typed facts (`Store::board`, `backlog_items`, `backlog_history` page by page, the
+  digest's queries, `item_pr_urls`, the gates line) inside one deferred transaction (`Store::read_consistent`), and
+  `core::snapshot::render` turns them into text. The renderer is pure: today's date is a field of its input.
+- The file is Markdown with tables, emoji and Mermaid charts, for the VS Code preview and GitHub
+  (`docs/decisions/2026-12-31-snapshot-at-a-glance.md`). In order:
+  - the title with date and time, one summary line (need you, running, next dated item, parked, closed since yesterday),
+    the version, machine mode and gates, and a line when dispatch is paused;
+  - **Needs you**: asks with options, waiting pull requests, unanswered review asks, undelivered comments, migration
+    notes, items blocked on the user (`task_lost`, `partial`, `dep_cancelled`), findings to act on, and the user's open
+    unblocked items. Nothing is cut. Kept worktrees and unread reports are counted below. `core::snapshot::findings`
+    sorts the finding kinds; a kind it does not know is a row;
+  - **Running now**: every task on the board, parts under their lead, with a State column when any is not `working` and a
+    pull request column when any has one;
+  - **Next**: dated items by date, then those that can start with no date;
+  - **Epics**: a bar of done children and the open dependencies, and a `flowchart LR` per epic, not parked, with three or
+    more links between open items;
+  - **Parked**: items blocked by a decision, an event or a pause; a parked epic's row names its children;
+  - **Closed since yesterday**: with pull request links, then one line counting the rest of the 14 days by project.
+- Every open item is listed in at least one section.
+- It holds no token, no full brief and no recap. Agent-written text is cut at a word to 300 characters, on one line, with
+  `<` escaped; table cells escape `|`, chart labels escape quotes and `#`.
+- VS Code shows the raw source on a click; `"workbench.editorAssociations": { "**/.headwork/snapshots/*.md":
+  "vscode.markdown.preview.editor" }` opens snapshots as a preview (Ctrl+Shift+V switches by hand).
 
 ## The dispatch pause
 
