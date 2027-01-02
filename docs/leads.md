@@ -206,8 +206,8 @@ any other, and the slug or full task name only when the lead has no item.
 
 ## 6. Messages between them
 
-The lead's address is its shown name (`sessions.rc_name`, its `-n` name and Remote Control name): `<id> <title>`, or the slug
-or full task name for a task with no item. A part's `SendMessage` to `{parent}`
+The lead's address is its shown name (`sessions.rc_name`, its `-n` name and Remote Control name): `<id> <title>`, or `a<id> <title>` for an
+analysis, or the slug or full task name for a task with no item. A part's `SendMessage` to `{parent}`
 reaches it like any session. The orchestrator gets: `report` rows (store) for every state change, and one `SendMessage`
 line when the task finishes or fails. This is the "task x is finished successfully" line the user hears.
 
@@ -220,7 +220,8 @@ line when the task finishes or fails. This is the "task x is finished successful
 5. A lead's close is refused while a part runs; only the user's forced close ends the parts first.
 6. Parts in another project go through a new task. Superseded since 2026-12-07: a lead proposes it with
    `backlog_add`, and the analysis runner picks it up.
-7. A part's tab shows only the part (`review`), not the full task name; its session address stays the full name.
+7. A part's tab shows only the part (`review`), not the full task name; its session address stays the full name. Superseded
+   since 2027-01-02: the address is the shown name (section 6).
 
 ## 8. Milestones (worker-days, one worker each)
 

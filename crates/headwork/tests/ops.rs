@@ -1864,12 +1864,12 @@ fn the_desk_and_the_console_keep_their_title_as_the_second_line() {
 }
 
 #[test]
-fn an_explore_task_of_an_epics_child_is_an_analysis_only_when_it_is_the_analyzer() {
+fn an_explore_task_that_is_not_its_items_analyzer_is_no_analysis() {
     let mut w = world("builtin");
     let free = w.queued("a1-free", "explore", TaskShape::Plain);
     let id = w.item_of(&free, "Weigh the idea");
-    assert_eq!(w.shown(&free), format!("a{id} Weigh the idea"));
-    assert_eq!(w.sidebar(Some(&free), "free").task, "demo \u{b7} analysis");
+    assert_eq!(w.shown(&free), format!("{id} Weigh the idea"), "no letter");
+    assert_eq!(w.sidebar(Some(&free), "free").task, "demo \u{b7} building");
     let epic = w.child_of_an_epic(id);
     assert_eq!(w.shown(&free), format!("{id} Weigh the idea"), "no letter");
     assert_eq!(

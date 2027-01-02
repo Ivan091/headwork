@@ -122,23 +122,14 @@ fn item_name(store: &Store, task: &Task) -> Result<Option<String>> {
     Ok(Some(item_session_name(item, kind, &title)))
 }
 
-/// Whether a task that is no part is named and shown as an analysis: it explores, and it is an item's analyzer
-/// ([`Analyzer::of`]) or its item belongs to no epic.
+/// Whether a task that is no part is named and shown as an analysis: it explores and is an item's analyzer
+/// ([`Analyzer::of`]). An epic's planner or a research exploration is not.
 ///
 /// # Errors
 ///
-/// Fails when the store cannot read the task's item or its events.
+/// Fails when the store cannot read the task's events.
 pub(super) fn is_analysis(store: &Store, task: &Task) -> Result<bool> {
-    if task.kind != EXPLORE_KIND {
-        return Ok(false);
-    }
-    if Analyzer::of(store, task)?.is_some() {
-        return Ok(true);
-    }
-    Ok(match store.task_items(task.id.0)?.single() {
-        Some(item) => store.backlog_item(item)?.parent.is_none(),
-        None => true,
-    })
+    Ok(task.kind == EXPLORE_KIND && Analyzer::of(store, task)?.is_some())
 }
 
 /// The slug a task shows ([`shown_name`]): what a task with no item is called, and the title of its own workspace when
