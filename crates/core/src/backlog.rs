@@ -27,11 +27,10 @@ mod touches;
 mod unread;
 
 pub use analysis::{
-    ANSWER_SEPARATOR, AnalysisReport, Closing, ClosingRefusal, FIXED_HEADINGS, GRILL_HEADER,
-    GoQuestion, GrillAnswer, GrillPick, MAX_QUESTIONS, PlanView, RECOMMENDED_SUFFIX, ReportRefusal,
-    Verdict, VerdictFacts, VerdictRefusal, check_verdict, disposition_pick, meta_digest, plan_meta,
-    previous_digest, ready_note, render_answers, render_answers_decided, render_answers_how,
-    render_plan, verdict_line,
+    ANSWER_SEPARATOR, AnalysisReport, Closing, ClosingRefusal, FIXED_HEADINGS, GrillAnswer,
+    GrillPick, MAX_QUESTIONS, PlanView, ReportRefusal, Verdict, VerdictFacts, VerdictRefusal,
+    check_verdict, meta_digest, plan_meta, previous_digest, ready_note, render_answers,
+    render_answers_decided, render_answers_how, render_plan, verdict_line,
 };
 pub use dep_action::{
     AWAITING_INSTALL, DepAction, DepFacts, DepParent, DepState, DepWork, dep_action, dep_frontier,

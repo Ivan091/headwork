@@ -3,8 +3,9 @@
 //! `analysis_brief` stores a plain item's plan, `analysis_split` makes it an epic, and `analysis_finish` writes the plan
 //! file's fixed headings, blocks the item for the user's review and carries out the outcome: Go (the default) starts it
 //! (backlog #387), Park moves it back to the backlog, Drop cancels it, and a `reject` with no pick and no park stays in
-//! Review. Park comes from the user's pick, a park request, or the analyzer's `park` words; the answers and a pick come from
-//! the user's own `AskUserQuestion` replies, which the `PostToolUse` hook records ([`record_grill`]).
+//! Review. Park comes from the user's pick, a park request, or the analyzer's `park` words. The user's own `AskUserQuestion`
+//! replies are recorded by the `PostToolUse` hook: a plain question's as answers ([`record_grill`]), a `Proposals` round's
+//! as a pick (`ops::proposals::record`).
 //!
 //! Each tool resolves the calling task as the analyzer of its item ([`Analyzer::of`]) and acts only while the item is under
 //! analysis: in progress and linked to that task.
@@ -12,11 +13,10 @@
 use anyhow::{Result, anyhow, bail};
 use headwork_core::Actor;
 use headwork_core::backlog::{
-    AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, Closing, GRILL_HEADER,
-    GoQuestion, GrillAnswer, GrillPick, ItemKind, ItemStatus, MoveVia, OutputKind, Relation,
-    Target, Verdict, VerdictFacts, check_verdict, disposition_pick, meta_digest, needs_number,
-    number_of, plan_meta, previous_digest, ready_note, render_answers_decided, render_plan,
-    verdict_line,
+    AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, Closing, GrillAnswer,
+    GrillPick, ItemKind, ItemStatus, MoveVia, OutputKind, Relation, Target, Verdict, VerdictFacts,
+    check_verdict, meta_digest, needs_number, number_of, plan_meta, previous_digest, ready_note,
+    render_answers_decided, render_plan, verdict_line,
 };
 use headwork_core::guard::grants::brief_writes;
 use headwork_core::proposals::is_proposals_header;
@@ -280,7 +280,7 @@ fn outcome(
 /// words, else Go.
 ///
 /// Checks, in order: the verdict against the item ([`check_verdict`]); the outcome, in that order: the pick of this analyzer
-/// on its item since it was linked ([`Store::grill_pick`], from the hook, so an analyzer that still asks keeps working),
+/// on its item since it was linked ([`Store::grill_pick`], from a proposals reading, `ops::proposals::record`),
 /// else a park request ([`Store::park_requested`]: `backlog later` during the analysis or `backlog analyze --park`), else
 /// `park` (the user's words, quoted, logged as the analyzer's Park pick), else Go. A `reject` with none of them stays in
 /// Review: the item is blocked `decision` with the note `analysis ready: reject` and nothing moves after the block. A
@@ -288,7 +288,7 @@ fn outcome(
 /// done when the work is there already, cancelled as a duplicate, which also links the two and leaves what this one
 /// reported on the other while it is open. Then it rebuilds the answers output [`ANSWERS_OUTPUT_TITLE`] from
 /// the events, writes the fixed headings into the plan file ([`render_plan`], keeping the analyzer's own sections;
-/// `## Answers` holds the grill's answers but the `Go` question, then how the outcome came about) and stores it as the
+/// `## Answers` holds the grill's answers, then how the outcome came about) and stores it as the
 /// `plan` output. Then, in one transaction ([`Store::finish_analysis`]), it blocks the item `decision` with the note
 /// `analysis ready: <verdict>, <pick>` by a move of kind `analysis`; for Go it unblocks it back to in progress (the start,
 /// which the guard allows the analyzer unless the user parked it); for a Drop of an epic it cancels each child that
@@ -829,94 +829,43 @@ fn names_proposal(question: &str, number: u8) -> bool {
         .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-fn is_go_header(header: &str) -> bool {
-    header.trim().eq_ignore_ascii_case(GRILL_HEADER)
-}
-
-/// The grill's answers as the plan's `## Answers` and the answers output list them: every reply but the `Go` question's.
+/// The grill's answers as the plan's `## Answers` and the answers output list them: every reply but a `Proposals` round's.
 fn grill_answers(replies: &[GrillReply]) -> Vec<GrillAnswer> {
     replies
         .iter()
-        .filter(|reply| !is_go_header(&reply.header) && !is_proposals_header(&reply.header))
+        .filter(|reply| !is_proposals_header(&reply.header))
         .map(|reply| GrillAnswer::new(&reply.question, &reply.answer))
         .collect()
 }
 
-/// What the hook found in an analyzer's answered ask: one reply per question that got an answer, and what the question
-/// headed `Go` said.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrillAsk {
-    /// The answered questions, in the ask's order.
-    pub replies: Vec<GrillReply>,
-    /// The `Go` question's answer: its pick, none, or not asked.
-    pub go: GoAnswer,
-}
-
-/// Reads an answered `AskUserQuestion` of the analyzer of `item`: `asked` is its input, `answers` maps each question's
-/// text to the answer.
+/// The answered questions of an analyzer's `AskUserQuestion`, in the ask's order.
 ///
-/// An answered question headed `Go` picks only when it is the grill's ([`GoQuestion::pick`]: single-select, options
-/// exactly Go, Park and Drop, one of them picked); typed text, two picks or other options answer it with no pick.
-/// Without that question, one about the item itself picks Park or Drop ([`disposition_pick`]).
+/// `asked` is its input and `answers` maps each question's text to the answer; a `Proposals` question is left to its own
+/// reader.
 #[must_use]
-pub fn grill_ask(asked: &Value, answers: Option<&Value>, item: i64) -> GrillAsk {
-    let mut found = GrillAsk {
-        replies: Vec::new(),
-        go: GoAnswer::NotAsked,
-    };
-    let multi = |index: usize| {
-        asked
-            .get("questions")
-            .and_then(|list| list.get(index))
-            .and_then(|question| question.get("multiSelect"))
-            .and_then(Value::as_bool)
-            .unwrap_or_default()
-    };
-    for (index, (question, header, options)) in
-        super::explore::questions(asked).into_iter().enumerate()
-    {
-        if is_proposals_header(&header) {
-            continue;
-        }
-        let Some(answer) = answers
-            .and_then(|answers| answers.get(&question))
-            .and_then(super::explore::answer_text)
-            .filter(|answer| !answer.trim().is_empty())
-        else {
-            continue;
-        };
-        if is_go_header(&header) {
-            let picked = super::explore::named_options(&answer, options.clone());
-            let go = GoQuestion {
-                multi_select: multi(index),
-                options: &options,
-                picked: &picked,
-            };
-            found.go = GoAnswer::Answered(go.pick());
-        } else if found.go == GoAnswer::NotAsked {
-            let asked = GoQuestion {
-                multi_select: multi(index),
-                options: &options,
-                picked: &[],
-            };
-            if let Some(pick) = disposition_pick(&asked, (&question, &answer), item) {
-                found.go = GoAnswer::Answered(pick);
-            }
-        }
-        found.replies.push(GrillReply {
-            header,
-            question,
-            answer,
-        });
-    }
-    found
+pub fn grill_replies(asked: &Value, answers: Option<&Value>) -> Vec<GrillReply> {
+    super::explore::questions(asked)
+        .into_iter()
+        .filter(|(_, header, _)| !is_proposals_header(header))
+        .filter_map(|(question, header, _)| {
+            let answer = answers
+                .and_then(|answers| answers.get(&question))
+                .and_then(super::explore::answer_text)
+                .filter(|answer| !answer.trim().is_empty())?;
+            Some(GrillReply {
+                header,
+                question,
+                answer,
+            })
+        })
+        .collect()
 }
 
 /// Records the user's answers to an analyzer of an item under analysis.
 ///
-/// From the `PostToolUse` hook of an `AskUserQuestion`: the events `analysis-answered` and, for an answered `Go`
-/// question, `analysis-picked` (its pick, or null), in one transaction; then the item's `decision` output
-/// [`ANSWERS_OUTPUT_TITLE`] is rebuilt from the events. Nothing for any other task, or once the item left its analysis.
+/// From the `PostToolUse` hook of an `AskUserQuestion`: the event `analysis-answered`, which picks nothing; then the item's
+/// `decision` output [`ANSWERS_OUTPUT_TITLE`] is rebuilt from the events. Nothing for any other task, or once the item left
+/// its analysis.
 /// The events are the source of truth: when the output fails, the next answered ask or `analysis_finish` rebuilds it.
 ///
 /// # Errors
@@ -936,11 +885,17 @@ pub fn record_grill(
     if !analyzer.analyzing(store)? {
         return Ok(());
     }
-    let ask = grill_ask(asked, response.get("answers"), analyzer.item);
-    if ask.replies.is_empty() {
+    let replies = grill_replies(asked, response.get("answers"));
+    if replies.is_empty() {
         return Ok(());
     }
-    store.record_grill_ask(task.id, Some(session), analyzer.item, &ask.replies, ask.go)?;
+    store.record_grill_ask(
+        task.id,
+        Some(session),
+        analyzer.item,
+        &replies,
+        GoAnswer::NotAsked,
+    )?;
     store_answers(store, env, task, analyzer.item)?;
     Ok(())
 }
@@ -1038,83 +993,25 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn ask(multi_select: bool, options: &[&str]) -> Value {
-        let options: Vec<Value> = options
-            .iter()
-            .map(|label| json!({ "label": label }))
-            .collect();
-        json!({ "questions": [
-            { "question": "Scope?", "header": "Scope", "options": [{ "label": "Small" }, { "label": "Large" }] },
-            { "question": "Go on?", "header": " go ", "multiSelect": multi_select, "options": options }
-        ] })
-    }
-
-    fn grill() -> Value {
-        ask(false, &["Go (Recommended)", "Park", "Drop"])
-    }
-
-    #[test]
-    fn the_go_question_picks_only_one_named_option_and_an_answer_without_one_clears() {
-        let table: &[(&str, GoAnswer)] = &[
-            ("Go (Recommended)", GoAnswer::Answered(Some(GrillPick::Go))),
-            ("Park", GoAnswer::Answered(Some(GrillPick::Park))),
-            ("Drop", GoAnswer::Answered(Some(GrillPick::Drop))),
-            ("Park, Drop", GoAnswer::Answered(None)),
-            ("Go", GoAnswer::Answered(None)),
-            ("park it", GoAnswer::Answered(None)),
-            ("", GoAnswer::NotAsked),
-        ];
-        for (answer, want) in table {
-            let found = grill_ask(&grill(), Some(&json!({ "Go on?": answer })), 1);
-            assert_eq!(found.go, *want, "{answer:?}");
-        }
-    }
-
-    #[test]
-    fn only_a_single_select_go_park_drop_question_picks() {
-        let bare = ask(false, &["Go", "Park", "Drop"]);
-        assert_eq!(
-            grill_ask(&bare, Some(&json!({ "Go on?": "Go" })), 1).go,
-            GoAnswer::Answered(Some(GrillPick::Go))
-        );
-        for (asked, answer) in [
-            (ask(true, &["Go", "Park", "Drop"]), "Park"),
-            (ask(false, &["Go", "Park", "Drop later"]), "Drop later"),
-            (ask(false, &["Go", "Park"]), "Go"),
-        ] {
-            assert_eq!(
-                grill_ask(&asked, Some(&json!({ "Go on?": answer })), 1).go,
-                GoAnswer::Answered(None),
-                "{asked} {answer}"
-            );
-        }
-    }
-
     #[test]
     fn every_answered_question_is_a_reply_in_order() {
-        let found = grill_ask(
-            &grill(),
-            Some(&json!({ "Scope?": "medium, really", "Go on?": ["Park"] })),
-            1,
+        let asked = json!({ "questions": [
+            { "question": "Scope?", "header": "Scope", "options": [{ "label": "Small" }] },
+            { "question": "Unanswered?", "header": "Other", "options": [{ "label": "Yes" }] },
+            { "question": "Go on?", "header": "Go", "options": [{ "label": "Park" }] }
+        ] });
+        let found = grill_replies(
+            &asked,
+            Some(&json!({ "Scope?": "medium, really", "Unanswered?": " ", "Go on?": ["Park"] })),
         );
         let replies: Vec<(&str, &str)> = found
-            .replies
             .iter()
             .map(|reply| (reply.question.as_str(), reply.answer.as_str()))
             .collect();
         assert_eq!(replies, [("Scope?", "medium, really"), ("Go on?", "Park")]);
-        assert_eq!(found.go, GoAnswer::Answered(Some(GrillPick::Park)));
-        let none = grill_ask(&grill(), None, 1);
-        assert!(none.replies.is_empty(), "no answers, no replies");
-        assert_eq!(none.go, GoAnswer::NotAsked);
-        assert_eq!(
-            render_answers_decided(
-                "",
-                &grill_answers(&found.replies),
-                Some(GrillPick::Park),
-                None
-            ),
-            "1. Scope? \u{2014} medium, really\n\nPick: park"
+        assert!(
+            grill_replies(&asked, None).is_empty(),
+            "no answers, no replies"
         );
     }
 }

@@ -7,10 +7,9 @@
 )]
 
 use headwork_core::backlog::{
-    AnalysisReport, Closing, ClosingRefusal, GoQuestion, GrillAnswer, GrillPick, ItemKind,
-    MAX_QUESTIONS, PlanView, ReportRefusal, Verdict, VerdictFacts, VerdictRefusal, check_verdict,
-    disposition_pick, meta_digest, plan_meta, previous_digest, ready_note, render_plan,
-    verdict_line,
+    AnalysisReport, Closing, ClosingRefusal, GrillAnswer, GrillPick, ItemKind, MAX_QUESTIONS,
+    PlanView, ReportRefusal, Verdict, VerdictFacts, VerdictRefusal, check_verdict, meta_digest,
+    plan_meta, previous_digest, ready_note, render_plan, verdict_line,
 };
 use proptest::prelude::*;
 
@@ -314,79 +313,6 @@ fn decided_proposals_come_before_the_plain_answers() {
     let report = report(&[]).with_decisions(decided);
     let meta = plan_meta(&report, "single", &[]);
     assert_eq!(meta["decisions"].as_array().unwrap().len(), 2);
-}
-
-#[test]
-fn only_a_question_about_the_item_with_park_and_drop_picks() {
-    type Row<'a> = (
-        &'a str,
-        &'a [&'a str],
-        bool,
-        &'a str,
-        Option<Option<GrillPick>>,
-    );
-    let table: &[Row<'_>] = &[
-        (
-            "#7?",
-            &["Fix", "Park", "Drop"],
-            false,
-            "Drop",
-            Some(Some(GrillPick::Drop)),
-        ),
-        (
-            "#7?",
-            &["Fix", "Park", "Drop"],
-            false,
-            "Park",
-            Some(Some(GrillPick::Park)),
-        ),
-        ("#7?", &["Fix", "Park", "Drop"], false, "Fix", Some(None)),
-        (
-            "#7?",
-            &["Fix", "Park", "Drop"],
-            false,
-            "Drop the test",
-            Some(None),
-        ),
-        ("#77?", &["Fix", "Park", "Drop"], false, "Drop", None),
-        (
-            "Close PR #7?",
-            &["Fix", "Park", "Drop"],
-            false,
-            "Drop",
-            None,
-        ),
-        (
-            "Merge pull request #7?",
-            &["Fix", "Park", "Drop"],
-            false,
-            "Drop",
-            None,
-        ),
-        (
-            "#7 overlaps #9: what of #9?",
-            &["Keep", "Park", "Drop"],
-            false,
-            "Drop",
-            None,
-        ),
-        ("The flag?", &["Keep", "Park", "Drop"], false, "Drop", None),
-        ("#7?", &["Keep", "Drop"], false, "Drop", None),
-        ("#7?", &["Fix", "Park", "Drop"], true, "Drop", None),
-    ];
-    for (question, options, multi_select, answer, want) in table {
-        let options: Vec<String> = options.iter().map(|label| (*label).to_owned()).collect();
-        let asked = GoQuestion {
-            multi_select: *multi_select,
-            options: &options,
-            picked: &[],
-        };
-        assert_eq!(
-            disposition_pick(&asked, (question, answer), 7),
-            *want,
-            "{question} {answer}"
-        );
-    }
 }
 
 #[test]
