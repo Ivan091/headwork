@@ -1154,7 +1154,7 @@ Migration 0052 adds `backlog_items.go_at`, carries every item the old night flag
 `night_ok` and the `night_switch` table.
 
 An item with a go (`go_at`, the time the user said go) is one the user approved to start without anyone. There is no
-night, window or switch: the go is one stored fact. Only the user sets it: `backlog edit <id> --go on|off` in their own
+night, window or switch: the go is one stored fact. The user sets it with `backlog edit <id> --go on|off` in their own
 terminal. It is refused from workers and over MCP (`backlog_edit` has no go field). There are two other ways. An
 analyzer's Go (`analysis_finish`) records it for an item a dependency holds, and for any item finished under a dispatch
 pause, in the finish transaction (section 15, "The grill"). A typed planned add from the console tier: `backlog_add`
