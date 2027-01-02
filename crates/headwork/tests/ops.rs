@@ -18,14 +18,15 @@ use headwork::ops::launch::{StartMode, claude_command, exited};
 use headwork::ops::place::IDLE_LABEL;
 use headwork::ops::spawn::{Outcome, SpawnRequest, pump, pump_queue, spawn_shaped};
 use headwork_adapters::host::fake::FakeHost;
+use headwork_adapters::host::zellij::session_name;
 use headwork_adapters::host::{PaneId, SurfaceId, Target, TerminalHost, WorkspaceId};
 use headwork_core::backlog::BacklogDraft;
 use headwork_core::config::ZellijSessions;
 use headwork_core::{
-    Actor, Config, Effort, Model, PermissionMode, PlaceKind, ProjectName, SessionState, Slug,
+    Actor, Config, Effort, Model, PermissionMode, PlaceKind, ProjectName, Role, SessionState, Slug,
     TaskRequest, TaskShape, TaskState,
 };
-use headwork_store::{EventFilter, NewTask, Store};
+use headwork_store::{EventFilter, NewSession, NewTask, PrSeen, Store};
 
 const EXE: &str = "S:/bin/headwork.exe";
 
@@ -1472,10 +1473,10 @@ fn a_task_whose_session_shows_the_full_name_asks_for_the_full_name() {
         .unwrap();
     w.store
         .record_session(
-            &headwork_store::NewSession {
+            &NewSession {
                 id: "older-headwork".to_owned(),
                 task_id: Some(task.id),
-                role: headwork_core::Role::Worker,
+                role: Role::Worker,
                 rc_name: task.name.to_string(),
                 host: "zellij".to_owned(),
                 host_workspace: None,
@@ -1761,6 +1762,120 @@ impl World {
     fn shown(&self, task: &headwork_store::Task) -> String {
         headwork::ops::title::shown_for_new(&self.store, task).unwrap()
     }
+
+    fn sql(&self, statement: &str, values: impl rusqlite::Params) {
+        rusqlite::Connection::open(self.home.store_path())
+            .unwrap()
+            .execute(statement, values)
+            .unwrap();
+    }
+
+    /// Records a session of `task`, or of no task, in a surface of its own, and returns what the sidebar shows for it.
+    fn sidebar(
+        &mut self,
+        task: Option<&headwork_store::Task>,
+        rc_name: &str,
+    ) -> headwork_adapters::host::SidebarState {
+        let id = format!("s-{rc_name}");
+        let session = NewSession {
+            id: id.clone(),
+            task_id: task.map(|task| task.id),
+            role: if task.is_some() {
+                Role::Worker
+            } else {
+                Role::Desk
+            },
+            rc_name: rc_name.to_owned(),
+            host: "zellij".to_owned(),
+            host_workspace: None,
+            host_surface: Some(format!("surface:{rc_name}")),
+        };
+        self.store.record_session(&session, Actor::User).unwrap();
+        headwork::ops::sidebar::state_of(&self.store, &id)
+            .unwrap()
+            .unwrap()
+            .1
+    }
+
+    fn pull(&mut self, task: &headwork_store::Task, number: i64) {
+        let url = format!("https://github.com/o/r/pull/{number}");
+        let seen = PrSeen {
+            repo: "o/r",
+            number,
+            url: &url,
+            state: "open",
+        };
+        self.store.record_pr(task.id, &seen, Actor::Tick).unwrap();
+    }
+
+    fn child_of_an_epic(&mut self, item: i64) -> i64 {
+        let epic = self
+            .store
+            .add_backlog_item(&BacklogDraft::from_line("demo", "The epic"), Actor::User)
+            .unwrap()
+            .id;
+        self.sql(
+            "UPDATE backlog_items SET parent_id = ?2 WHERE id = ?1",
+            rusqlite::params![item, epic],
+        );
+        epic
+    }
+}
+
+#[test]
+fn the_second_line_of_a_reviewer_is_the_line_of_the_task_it_reviews() {
+    let mut w = world_with("builtin", LEADS);
+    let lead = w.queued("i1-guard", "task", TaskShape::Lead);
+    let part = TaskShape::Part { parent: lead.id };
+    let reviewer = w.queued("i1-guard-review", "review", part);
+    w.pull(&lead, 7);
+    w.pull(&reviewer, 99);
+    w.sql(
+        "INSERT INTO reviews (task_id, part_id, flow, level, state, round, requested_at)
+         VALUES (?1, ?2, 'default', 1, 'running', 2, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        rusqlite::params![lead.id.0, reviewer.id.0],
+    );
+    let line = "demo \u{b7} review round 2 \u{b7} PR 7";
+    assert_eq!(w.sidebar(Some(&reviewer), "reviewer").task, line);
+    assert_eq!(w.sidebar(Some(&lead), "lead").task, line);
+}
+
+#[test]
+fn the_second_line_names_the_epic_of_the_item_or_the_part() {
+    let mut w = world_with("builtin", LEADS);
+    let lead = w.queued("i1-guard", "task", TaskShape::Lead);
+    let item = w.item_of(&lead, "Enforce six ready guard rules");
+    let epic = w.child_of_an_epic(item);
+    let docs = w.queued("i1-guard-docs", "task", TaskShape::Part { parent: lead.id });
+    assert_eq!(
+        w.sidebar(Some(&lead), "lead").task,
+        format!("demo \u{b7} building \u{b7} epic {epic}")
+    );
+    assert_eq!(w.sidebar(Some(&docs), "docs").task, "demo \u{b7} part docs");
+}
+
+#[test]
+fn the_desk_and_the_console_keep_their_title_as_the_second_line() {
+    let mut w = world("builtin");
+    for name in ["desk", "console-2"] {
+        let state = w.sidebar(None, name);
+        assert_eq!((state.task.as_str(), state.project.as_str()), (name, ""));
+    }
+}
+
+#[test]
+fn an_explore_task_of_an_epics_child_is_an_analysis_only_when_it_is_the_analyzer() {
+    let mut w = world("builtin");
+    let free = w.queued("a1-free", "explore", TaskShape::Plain);
+    let id = w.item_of(&free, "Weigh the idea");
+    assert_eq!(w.shown(&free), format!("a{id} Weigh the idea"));
+    assert_eq!(w.sidebar(Some(&free), "free").task, "demo \u{b7} analysis");
+    let epic = w.child_of_an_epic(id);
+    assert_eq!(w.shown(&free), format!("{id} Weigh the idea"), "no letter");
+    assert_eq!(
+        w.sidebar(Some(&free), "child").task,
+        format!("demo \u{b7} building \u{b7} epic {epic}")
+    );
 }
 
 #[test]
@@ -1824,15 +1939,21 @@ fn a_task_mode_workspace_keeps_the_slug_and_shared_modes_take_the_readable_name(
 
 #[test]
 fn a_resume_finds_a_tab_titled_the_old_way_or_the_new_one() {
-    for old in [
-        None,
-        Some("demo/i1-guard"),
-        Some("i1-guard"),
-        Some("demo-i1-guard"),
-    ] {
-        let (mut w, task, _) = one_item_lead(ZellijSessions::Project);
+    let sanitised = |name: &str| session_name(name);
+    let as_it_is = |_: &str| String::new();
+    let older: [&dyn Fn(&str) -> String; 5] = [
+        &as_it_is,
+        &|_| "demo/i1-guard".to_owned(),
+        &|_| "i1-guard".to_owned(),
+        &|_| "demo-i1-guard".to_owned(),
+        &sanitised,
+    ];
+    for older in older {
+        let (mut w, task, name) = one_item_lead(ZellijSessions::Project);
         let workspace = workspace_of(&w, &task);
-        if let Some(old) = old {
+        let old = Some(older(&name)).filter(|old| !old.is_empty());
+        if let Some(old) = &old {
+            assert_ne!(*old, name, "the title changes");
             w.host
                 .retitle_workspace(&WorkspaceId(workspace.clone()), old);
         }

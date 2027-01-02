@@ -1291,7 +1291,9 @@ Three edits a backlog refinement needs (backlog #318, epic #315), none of which 
 - **Title.** Every item has a `title` of at most 70 characters; `text` stays the description. `backlog add --title`, `backlog edit
   --title` and the `title` argument of `backlog_add`, `backlog_edit` and `plan_add` set it. An item added without one gets the
   first clause of its text (up to an em dash, an en dash, `. `, `; ` or ` (`), cut to 70 characters with an ellipsis; migration
-  0045 backfilled the existing items the same way. The title is not written to `backlog.md`.
+  0045 backfilled the existing items the same way. The title is not written to `backlog.md`. A worker's `title`
+  in `backlog_add`, `plan_add` and `analysis_finish` is refused over 34 characters:
+  the title names the session (`docs/decisions/2027-01-02-readable-session-names.md`). The user's own keep the 70.
 - **Project.** `backlog edit <id> --project P` (`backlog_edit` with `project`) moves an item to another project. It is refused
   for an item whose live task runs in the old project. An epic's children may be in other projects, so moving a child or an epic does not touch the rest.
 - **Related items.** `backlog relate <id> --see-also <other>` writes

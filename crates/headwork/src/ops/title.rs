@@ -19,6 +19,7 @@ use headwork_core::{REVIEW_KIND, TaskShape};
 use headwork_store::{Store, Task, TaskId};
 use serde::Serialize;
 
+use super::analysis::Analyzer;
 use super::{Env, effort};
 
 /// A surface that was given its title.
@@ -100,10 +101,14 @@ fn item_name(store: &Store, task: &Task) -> Result<Option<String>> {
             };
             (parent, kind)
         }
-        TaskShape::Lead | TaskShape::Plain if task.kind == EXPLORE_KIND => {
-            (task.id, ItemSession::Analysis)
+        TaskShape::Lead | TaskShape::Plain => {
+            let kind = if is_analysis(store, task)? {
+                ItemSession::Analysis
+            } else {
+                ItemSession::Build
+            };
+            (task.id, kind)
         }
-        TaskShape::Lead | TaskShape::Plain => (task.id, ItemSession::Build),
     };
     let Some(item) = store.task_items(owner.0)?.single() else {
         return Ok(None);
@@ -115,6 +120,25 @@ fn item_name(store: &Store, task: &Task) -> Result<Option<String>> {
         row.title
     };
     Ok(Some(item_session_name(item, kind, &title)))
+}
+
+/// Whether a task that is no part is named and shown as an analysis: it explores, and it is an item's analyzer
+/// ([`Analyzer::of`]) or its item belongs to no epic.
+///
+/// # Errors
+///
+/// Fails when the store cannot read the task's item or its events.
+pub(super) fn is_analysis(store: &Store, task: &Task) -> Result<bool> {
+    if task.kind != EXPLORE_KIND {
+        return Ok(false);
+    }
+    if Analyzer::of(store, task)?.is_some() {
+        return Ok(true);
+    }
+    Ok(match store.task_items(task.id.0)?.single() {
+        Some(item) => store.backlog_item(item)?.parent.is_none(),
+        None => true,
+    })
 }
 
 /// The slug a task shows ([`shown_name`]): what a task with no item is called, and the title of its own workspace when

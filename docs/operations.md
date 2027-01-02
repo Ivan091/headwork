@@ -972,7 +972,9 @@ run fail, and `Repo::comment` adds a comment.
 init` installs only `gh`): without it a spawn over the home starts the real `claude` found later on `PATH`, with the home's own
 empty Claude folder and no login.
 
-It reads `<home>/scripts/<session name>.toml`, the `-n` name it was started with, else `<home>/scripts/default.toml`. Each
+It reads `<home>/scripts/<session name>.toml`, the `-n` name it was started with, else `<home>/scripts/default.toml`. In the
+name of a script or an answer file (`<home>/answers/<session name>`) spaces and the characters a file name refuses are `-`.
+Each
 `[[session]]` is one launch of that name, in order, counted in `<name>.launches`; a launch past the last plays the last.
 
 ```toml

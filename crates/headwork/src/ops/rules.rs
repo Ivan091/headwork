@@ -11,7 +11,7 @@
 //!
 //! Leads (`docs/leads.md`): a lead's rules are `worker.md` and `lead.md`; a lead's and a part's `worker.md` lose the
 //! "When your brief makes you a lead" section, which is the convention for plain workers. `{parent}` is a part's
-//! lead's address.
+//! lead's address, the lead's shown name.
 //!
 //! Delivery: Claude Code moves a hook string over [`CONTEXT_LIMIT`] characters to a file and shows a preview, and each
 //! hook string is measured on its own. So [`delivery`] sends rules that fit as one string, cuts longer ones at a `## `
@@ -137,7 +137,7 @@ pub struct Card<'a> {
     pub task: &'a Task,
     /// Its folder: the worktree, or the main checkout.
     pub dir: &'a Path,
-    /// For a part, its lead's address (the lead's task name); `None` for a task that is no part.
+    /// For a part, its lead's address (the lead's shown name, `sessions.rc_name`); `None` for a task that is no part.
     pub parent: Option<&'a str>,
     /// Whether the task explores an epic: its explorer rules are the epic section instead of the report one.
     pub epic: bool,

@@ -244,7 +244,8 @@ shows everything in one place (`docs/decisions/2026-12-24-one-session-with-sideb
   `<project> · fixing review · PR <n>` once the findings are delivered; `<project> · merged · PR <n>`; `<project> · part
   <part>` for another part. The desk and the consoles keep their title. zj-radar draws it on the pane row, 40 columns (38
   when the session waits for the user), keeps the old text when a new one is empty and clears it on `idle`, so an idle
-  session has no second line. It draws neither `repo` nor `branch`.
+  session has no second line. It draws neither `repo` nor `branch`. `analysis` (and the `a` before the item number) is a task of kind `explore` that is its item's
+  analyzer or whose item belongs to no epic; any other task on an epic's child shows as a build.
 - **Changed lines.** A stage can change with no hook (a merge the tick sees, a review round), so the line last sent is kept
   in `<home>/zellij/lines/<session>` and the tick's `sidebar` stage sends a session again when it differs. A tick with no
   change makes no call.

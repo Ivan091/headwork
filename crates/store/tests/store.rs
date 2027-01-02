@@ -4003,4 +4003,37 @@ fn find_task_takes_the_name_a_session_shows_and_prefers_the_live_one() {
         matches!(&error, StoreError::AmbiguousSlug { .. }),
         "{error:?}"
     );
+    assert!(
+        error.to_string().starts_with("`7 Enforce"),
+        "no slug claimed: {error}"
+    );
+}
+
+#[test]
+fn find_task_takes_the_newest_closed_task_of_a_shown_name_and_no_dropped_or_failed_one() {
+    let dir = common::tempdir();
+    let (mut store, config, path) = file_store(&dir);
+    let name = "7 Enforce six ready guard rules";
+    let mut shown = Vec::new();
+    for (project, slug) in [
+        ("me-sim", "i7-first"),
+        ("me-studio", "i7-second"),
+        ("me-sim", "i7-third"),
+        ("me-sim", "i7-fourth"),
+    ] {
+        let task = create(&mut store, &config, project, slug);
+        show_as(&mut store, &task, &format!("s-{slug}"), name);
+        show_as(&mut store, &task, &format!("s-{slug}-resumed"), name);
+        set_state(&path, &task, "closed");
+        shown.push(task.id);
+    }
+    let found = |store: &Store| store.find_task(name).unwrap().map(|task| task.id);
+    assert_eq!(found(&store), Some(shown[3]), "the newest closed one");
+    let tasks: Vec<Task> = shown.iter().map(|id| store.task(*id).unwrap()).collect();
+    set_state(&path, &tasks[3], "failed");
+    set_state(&path, &tasks[2], "dropped");
+    assert_eq!(found(&store), Some(shown[1]), "the newest closed one");
+    set_state(&path, &tasks[1], "failed");
+    set_state(&path, &tasks[0], "dropped");
+    assert_eq!(found(&store), None, "as by its slug");
 }

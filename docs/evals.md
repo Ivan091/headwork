@@ -46,7 +46,7 @@ A case is `evals/cases/<case>/` (kebab-case):
 | `ticket.md` | the brief; its first non-empty line, without `#`, is the item's text and title |
 | `answers.toml` | optional `[[answer]]` entries: `question` (a substring, any case), `answer` (an option; else the first option that starts with it, else that holds it, any case), `unexpected` |
 | `script.toml` | the fake claude's script, required in the fake tier: what a session with no script of its own plays |
-| `scripts/<session name>.toml` | optional scripts of single sessions, by the `-n` name, with the characters a file name refuses as `-` |
+| `scripts/<session name>.toml` | optional scripts of single sessions, by the `-n` name, with spaces and the characters a file name refuses as `-` |
 | `hidden/` | copied over a fresh clone of the origin before `check` |
 
 | Field | Meaning |

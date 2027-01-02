@@ -68,9 +68,6 @@ fn build_stage(
         Some(pull) => format!("{stage} \u{b7} PR {}", pull.number),
         None => stage,
     };
-    if state == TaskState::Merged || pull.is_some_and(|pull| pull.merged) {
-        return numbered("merged".to_owned());
-    }
     match review {
         Some((ReviewState::Running | ReviewState::Rechecking | ReviewState::Asking, round)) => {
             return numbered(format!("review round {round}"));
@@ -84,6 +81,9 @@ fn build_stage(
             _,
         ))
         | None => {}
+    }
+    if state == TaskState::Merged || pull.is_some_and(|pull| pull.merged) {
+        return numbered("merged".to_owned());
     }
     match (pull, epic) {
         (Some(pull), _) if pull.open => format!("PR {} open", pull.number),
@@ -202,5 +202,29 @@ mod tests {
             &LineWork::Part("a-very-long-part-name-of-a-lead"),
         );
         assert_eq!(long.chars().count(), LINE_CHARS, "cut: {long}");
+    }
+
+    #[test]
+    fn an_active_review_wins_over_a_merged_pull_request_and_a_finished_one_does_not() {
+        let merged = LinePull {
+            open: false,
+            merged: true,
+            ..OPEN
+        };
+        let cases = [
+            (ReviewState::Running, "review round 2"),
+            (ReviewState::Rechecking, "review round 2"),
+            (ReviewState::Asking, "review round 2"),
+            (ReviewState::Delivered, "fixing review"),
+            (ReviewState::Done, "merged"),
+        ];
+        for (review, stage) in cases {
+            let work = build(TaskState::Working, Some((review, 2)), Some(merged), None);
+            assert_eq!(
+                sidebar_line("headwork", &work),
+                format!("headwork \u{b7} {stage} \u{b7} PR 718"),
+                "{review:?}"
+            );
+        }
     }
 }

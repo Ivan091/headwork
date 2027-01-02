@@ -10,14 +10,13 @@ use anyhow::{Context, Result, bail};
 use headwork_adapters::host::zellij::{SIDEBAR_PLUGIN_FILE, Sidebar};
 use headwork_adapters::host::{SidebarState, SidebarStatus, SidebarTask, SurfaceId, TerminalHost};
 use headwork_adapters::release::ReleaseSource;
-use headwork_core::config::EXPLORE_KIND;
 use headwork_core::lead::part_label;
 use headwork_core::sidebar::{LinePull, LineWork, sidebar_line};
 use headwork_core::{Config, JobState, REVIEW_KIND, SessionState, TaskShape};
 use headwork_store::{Store, Task, TaskId};
 
 use super::update::sha256_file;
-use super::{slashed, stage_file};
+use super::{slashed, stage_file, title};
 
 /// Where the plugin downloads from.
 pub const PLUGIN_URL: &str =
@@ -192,7 +191,7 @@ fn line_of(store: &Store, task: &Task) -> Result<String> {
         let part = part_label(task.slug().as_str(), lead.slug().as_str());
         return Ok(sidebar_line(project, &LineWork::Part(part)));
     }
-    if task.kind == EXPLORE_KIND {
+    if title::is_analysis(store, task)? {
         return Ok(sidebar_line(project, &LineWork::Analysis));
     }
     build_line(store, task)

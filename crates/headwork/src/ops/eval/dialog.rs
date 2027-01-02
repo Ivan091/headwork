@@ -2,7 +2,8 @@
 //!
 //! headwork's own hook runs beside it and records the ask, or refuses the call, and its refusal wins. This one waits for
 //! that ask, writes the call's questions to `<home>/answers/<session name>.asked.json`, waits for `<home>/answers/<session
-//! name>` and returns the call allowed with the answers in it, so Claude Code shows no dialog.
+//! name>` and returns the call allowed with the answers in it, so Claude Code shows no dialog. In both file names spaces and
+//! the characters a file name refuses are `-` ([`file_name_of`]).
 
 use headwork_core::names::file_name_of;
 use std::path::{Path, PathBuf};

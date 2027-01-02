@@ -5473,6 +5473,32 @@ fn an_item_task_is_named_by_its_number_and_a_workers_long_title_is_refused() {
         "backlog_add",
         &json!({ "project": "demo", "text": "The user's own", "title": "y".repeat(70) }),
     );
+    let (is_error, text) = w.worker(
+        &analyzer,
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Found on the way", "title": long }),
+    );
+    assert!(
+        is_error && text.contains("35 characters") && text.contains("at most 34"),
+        "{text}"
+    );
+    let parent = w.add_epic("The epic around it");
+    rusqlite::Connection::open(w.home.root().join("state.db"))
+        .unwrap()
+        .execute(
+            "UPDATE backlog_items SET parent_id = ?2 WHERE id = ?1",
+            rusqlite::params![id, parent],
+        )
+        .unwrap();
+    assert_eq!(
+        headwork::ops::title::shown_for_new(&w.store, &task).unwrap(),
+        format!("a{id} Weigh the idea"),
+        "the analyzer keeps the letter under an epic"
+    );
+    let (_, state) = headwork::ops::sidebar::state_of(&w.store, &session.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.task, "demo \u{b7} analysis");
     let (_, explorer) = w.spin_up("Visible plan");
     let (is_error, text) = w.worker(
         &explorer,

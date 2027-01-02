@@ -4,7 +4,8 @@ A session's name was a slug cut to 4 words and 32 characters, cut again by the s
 sidebar's lines. The user accepted the change on 2027-01-02, with the go for the frozen area Surfaces.
 
 - **Name.** A task that works on one backlog item is shown as `<id> <title>`, at most 40 characters: `a<id>` for an
-  analysis (any task of kind `explore`), `r<id>` for the part `review`, `<id> <part>: <title>` for any other part, on the
+  analysis (a task of kind `explore` that is the item's analyzer, or whose item belongs to no epic; an epic child's own
+  task gets no letter and the line of a build), `r<id>` for the part `review`, `<id> <part>: <title>` for any other part, on the
   lead's item. The title loses quotes, backticks, brackets, `/` and unsafe characters, and is shortened at `; `, `: `,
   `, ` or ` (` that keeps at least 10 characters, else at a word, without trailing filler words, ending in `…`.
 - **Fixed for the session's life.** It is also the `SendMessage` address. It is stored in `sessions.rc_name` at spawn;
