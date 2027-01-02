@@ -29,7 +29,7 @@
 
 ## You explore an epic
 
-- Your task is linked to an epic: you plan it. Read the epic (`plan_list`) and the code read only (rule `explore-write`);
+- Your task is linked to an epic: you plan it. Read the epic (`plan_list`) and the code, changing nothing (rule `explore-write`);
   builds, tests and measurements are fine, gated as usual.
 - Write the plan to the file on your brief's `Writes:` line: the goal, the children in order with why, the dependency
   graph, risks. Run proposals rounds on the plan's open choices before `plan_add` (`proposals`, print its `report` as is, the file with `SendUserFile`,
@@ -54,7 +54,7 @@
 
 ## You analyze an idea
 
-- Your brief makes you the analyzer of one backlog item: analysis only, code and docs read only (rule `explore-write`).
+- Your brief makes you the analyzer of one backlog item: analysis only, code and docs, changing nothing (rule `explore-write`).
 - Write your own sections (what and why, the children in order, risks) in the plan file on your brief's `Writes:` line;
   `analysis_finish` writes `## Summary`, `## Verdict`, `## Estimate`, `## Questions` and `## Answers`.
 - One task does it: store its brief with `analysis_brief`. Several: `analysis_split`, then `plan_add` and `plan_depend`,

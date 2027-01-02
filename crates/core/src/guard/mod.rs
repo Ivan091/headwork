@@ -29,7 +29,7 @@ use serde::Serialize;
 use crate::release::COMMAND as RELEASE;
 use crate::{Role, RuleId};
 use grants::{ForceKind, GrantedGit, PushForm, classify_push, granted_git};
-use line_branch::LineBranches;
+use line_branch::{LineBranches, switch_target};
 pub use merge_ask::{merge_ask, runs_delivery_merge};
 pub use paths::{GuardPath, Places};
 pub use reserved::Reserved;
@@ -758,10 +758,10 @@ fn check_git(
     let GitLine { sub, args, .. } = line;
     let cwd = at.cwd;
     let folder = git_folder(scope, command, cwd.filter(|_| at.followed));
-    let acts_in = git_folder(scope, command, cwd)
-        .filter(|acts_in| !hides_folder(acts_in) && !LineBranches::is_scratch(scope, acts_in));
+    let spared = kind_rules_spare(scope, command, at);
     let refusal = match check_git_outside(scope, command, cwd, &sub, &args) {
-        GitPlace::Own => acts_in.and_then(|_| check_kind_git(scope, &sub, &args)),
+        GitPlace::Own if spared => None,
+        GitPlace::Own => check_kind_git(scope, &sub, &args),
         GitPlace::Granted if scope.reviewer => check_kind_git(scope, &sub, &args),
         GitPlace::Granted => return Decision::Allow,
         GitPlace::Refused(decision) => Some(decision),
@@ -793,16 +793,61 @@ fn check_git(
     }
 }
 
+/// Whether `reviewer-write` and `explore-write` leave a git command alone for where it acts: every folder it names (its
+/// `--git-dir` and `--work-tree`, else its working folder) lies in a repository under the temp folder or comes from an
+/// unread variable, or the working folder cannot be told at all, as after `cd -`. A move the command may not be reached
+/// by ([`moves_are_plain`]) spares nothing: it is judged from the session's folder.
+#[must_use]
+fn kind_rules_spare(scope: &Scope, command: &SimpleCommand, at: AtFolder<'_>) -> bool {
+    let Some(cwd) = at.cwd else {
+        return true;
+    };
+    let mut folder = scope
+        .places
+        .resolve(&scope.cwd, if at.followed { cwd } else { &scope.cwd });
+    let mut named = Vec::new();
+    let mut words = command.args().iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        match word {
+            "-C" => {
+                if let Some(next) = words.next() {
+                    folder = scope.places.resolve(folder.as_str(), next);
+                }
+            }
+            "-c" | "--namespace" => {
+                words.next();
+            }
+            "--git-dir" | "--work-tree" => named.extend(words.next()),
+            flag if flag.starts_with('-') => {
+                named.extend(
+                    flag.strip_prefix("--git-dir=")
+                        .or_else(|| flag.strip_prefix("--work-tree=")),
+                );
+            }
+            _ => break,
+        }
+    }
+    let spared =
+        |folder: &GuardPath| hides_folder(folder) || LineBranches::is_scratch(scope, folder);
+    if named.is_empty() {
+        return spared(&folder);
+    }
+    named
+        .iter()
+        .all(|name| spared(&scope.places.resolve(folder.as_str(), name)))
+}
+
 /// Whether the folder's name comes from a variable or a substitution the line does not spell out.
+#[must_use]
 fn hides_folder(folder: &GuardPath) -> bool {
     folder.as_str().contains(['$', '`'])
 }
 
 /// The git writes a reviewer lead or an explorer may not run outside a repository under the temp folder: an explorer
 /// commits and pushes nothing, a reviewer lead only moves its review worktree.
+#[must_use]
 fn check_kind_git(scope: &Scope, sub: &str, args: &[String]) -> Option<Decision> {
-    let writes = is_git_write(sub, args) || (sub == "fetch" && names_destination(args));
-    if scope.reviewer && writes && !moves_worktree(sub, args) {
+    if scope.reviewer && changes_for_reviewer(sub, args) && !moves_worktree(sub, args) {
         return Some(Decision::deny(
             RuleId::ReviewerWrite,
             format!(
@@ -823,6 +868,21 @@ fn check_kind_git(scope: &Scope, sub: &str, args: &[String]) -> Option<Decision>
     })
 }
 
+/// Whether a git command is a write to a reviewer lead: every [`is_git_write`], and what that leaves to a worker's other
+/// rules: a fetch into a named branch, `update-ref`, a two-argument `symbolic-ref` and an `apply` that patches files.
+#[must_use]
+fn changes_for_reviewer(sub: &str, args: &[String]) -> bool {
+    let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
+    let positional = args.iter().filter(|arg| !arg.starts_with('-')).count();
+    match sub {
+        "fetch" => names_destination(args),
+        "update-ref" => true,
+        "symbolic-ref" => positional > 1 || has(&["-d", "--delete"]),
+        "apply" => has(&["--apply"]) || !has(&["--check", "--stat", "--numstat", "--summary"]),
+        sub => is_git_write(sub, args),
+    }
+}
+
 /// Whether a `git fetch` names where to store what it fetches, which writes a branch or a tag.
 fn names_destination(args: &[String]) -> bool {
     args.iter()
@@ -831,7 +891,9 @@ fn names_destination(args: &[String]) -> bool {
         .any(|refspec| refspec.contains(':'))
 }
 
-/// Whether a git write only moves the worktree it runs in: no new or rewritten branch.
+/// Whether a git write only moves the worktree it runs in: no new branch, and no branch left checked out, where a later
+/// `reset` would rewrite it.
+#[must_use]
 fn moves_worktree(sub: &str, args: &[String]) -> bool {
     let has_letter = |letters: &[char]| {
         args.iter().any(|arg| {
@@ -843,7 +905,12 @@ fn moves_worktree(sub: &str, args: &[String]) -> bool {
             .any(|arg| flags.contains(&arg.split('=').next().unwrap_or(arg)))
     };
     match sub {
-        "checkout" => !has_letter(&['b', 'B', 't']) && !has_long(&["--orphan", "--track"]),
+        "checkout" => {
+            !has_letter(&['b', 'B', 't'])
+                && !has_long(&["--orphan", "--track"])
+                && (has_long(&["--detach"])
+                    || switch_target(sub, args).is_none_or(|target| target.detaches()))
+        }
         "switch" => {
             (has_letter(&['d']) || has_long(&["--detach"]))
                 && !has_letter(&['c', 'C'])
@@ -869,15 +936,21 @@ fn push_decision(
     check_push(scope, args, on_default, known)
 }
 
+/// A pull request write or merge, spelled as run: a `gh pr` write or `headwork wait --merge`.
+#[must_use]
+fn pr_write(command: &SimpleCommand) -> Option<String> {
+    if is_wait_merge(command) {
+        Some("`headwork wait --merge`".to_owned())
+    } else if command.program_name() == "gh" {
+        gh_pr_write(command)
+    } else {
+        None
+    }
+}
+
 /// A reviewer lead's pull request write or merge.
 fn check_reviewer_command(command: &SimpleCommand) -> Option<Decision> {
-    let what = if is_wait_merge(command) {
-        "`headwork wait --merge`".to_owned()
-    } else if command.program_name() == "gh" {
-        gh_pr_write(command)?
-    } else {
-        return None;
-    };
+    let what = pr_write(command)?;
     Some(Decision::deny(
         RuleId::ReviewerWrite,
         format!(
@@ -903,13 +976,7 @@ fn gh_pr_write(command: &SimpleCommand) -> Option<String> {
 
 /// An explorer's `gh pr` write.
 fn check_explorer_pr(command: &SimpleCommand) -> Option<Decision> {
-    let what = if is_wait_merge(command) {
-        "`headwork wait --merge`".to_owned()
-    } else if command.program_name() == "gh" {
-        gh_pr_write(command)?
-    } else {
-        return None;
-    };
+    let what = pr_write(command)?;
     Some(Decision::deny(
         RuleId::ExploreWrite,
         format!(

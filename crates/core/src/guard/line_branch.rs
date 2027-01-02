@@ -26,9 +26,26 @@ const DETACHED: &str = "HEAD";
 
 /// Where a `git switch` or `git checkout` moves to.
 #[derive(Debug)]
-enum Target {
+pub(super) enum Target {
     Named(String),
     Previous,
+}
+
+impl Target {
+    /// Whether the move surely leaves no branch checked out: to `HEAD`, a fetched or remote-tracking commit, an ancestor
+    /// (`~`, `^`) or an abbreviated commit id.
+    #[must_use]
+    pub(super) fn detaches(&self) -> bool {
+        let Self::Named(name) = self else {
+            return false;
+        };
+        let hex = name.len() >= 6 && name.chars().all(|c| c.is_ascii_hexdigit());
+        hex || name.contains(['~', '^'])
+            || name.ends_with("HEAD")
+            || ["origin/", "upstream/", "refs/remotes/", "refs/tags/"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+    }
 }
 
 /// The branches the commands of one line have switched checkouts to.
@@ -145,8 +162,12 @@ impl LineBranches {
     }
 
     /// Whether `folder` lies under the temp folder and in no checkout of the task.
+    #[must_use]
     pub(super) fn is_scratch(scope: &Scope, folder: &GuardPath) -> bool {
-        checkout_root(scope, folder).is_none() && in_temp(scope, folder)
+        let session = GuardPath::new(&scope.cwd);
+        in_temp(scope, folder)
+            && checkout_root(scope, folder)
+                .is_none_or(|root| in_temp(scope, &root) && !session.is_within(&root))
     }
 
     /// Whether a commit in `folder` lands on the default branch. The session's branch speaks for the session's checkout and
@@ -188,7 +209,7 @@ fn checkout_root(scope: &Scope, folder: &GuardPath) -> Option<GuardPath> {
 
 /// Where `git switch` or `git checkout` with these arguments moves to; `None` when it moves to no branch the line names,
 /// such as a checkout of paths. A lone `checkout` word with a dot in it reads as a path, never as a branch.
-fn switch_target(sub: &str, args: &[String]) -> Option<Target> {
+pub(super) fn switch_target(sub: &str, args: &[String]) -> Option<Target> {
     let checkout = match sub {
         "switch" => false,
         "checkout" => true,

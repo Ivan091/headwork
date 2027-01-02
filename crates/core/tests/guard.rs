@@ -3257,6 +3257,41 @@ fn a_branch_deleted_from_the_main_checkout_is_sent_to_the_own_worktree() {
     );
 }
 
+#[test]
+fn a_repository_in_the_scratchpad_is_a_temp_repository() {
+    let pad = "C:/Users/User/AppData/Local/Temp/claude/x/scratchpad";
+    for (reviewer, explorer) in [(true, false), (false, true)] {
+        let mut scope = Scope {
+            reviewer,
+            explorer,
+            ..worker("sand")
+        };
+        scope.writable.push(GuardPath::new(pad));
+        let command = format!("cd {pad}/repo && git init && git add -A && git commit -m x");
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(&command))),
+            None,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_reviewer_lead_commits_in_no_granted_repository() {
+    let scope = Scope {
+        reviewer: true,
+        extra_writable: vec![GuardPath::new("S:/Code/notes/report.md")],
+        ..worker("sand")
+    };
+    assert_eq!(
+        rule(&check_tool(
+            &scope,
+            &bash("git -C S:/Code/notes commit -m x report.md")
+        )),
+        Some(RuleId::ReviewerWrite)
+    );
+}
+
 const SCRATCH_REPO: &str = "C:/Users/User/AppData/Local/Temp/claude/x/repo";
 
 #[test]
@@ -3281,6 +3316,10 @@ fn explore_write_table() {
         "gh pr comment 3 --body x",
         "gh pr review 3 --approve",
         "headwork wait --checks https://github.com/a/b/pull/1 --merge",
+        "git --git-dir=.git commit -am x",
+        "git --git-dir=.git push origin sand",
+        "git --work-tree=. commit -m x",
+        "(cd /tmp/r && git init); git commit -am x",
     ];
     for command in refused {
         assert_eq!(
@@ -3338,6 +3377,50 @@ fn explore_write_table() {
     }
 }
 
+const REVIEWER_REFUSED: &[&str] = &[
+    "git commit -m x",
+    "git push origin x",
+    "git tag v1",
+    "git tag -d v1",
+    "git branch x",
+    "git branch -D x",
+    "git checkout -b x",
+    "git switch -c x",
+    "git switch master",
+    "git fetch origin master:master",
+    "git merge origin/master",
+    "git rebase origin/master",
+    "git cherry-pick abc",
+    "git pull",
+    "git stash",
+    "git checkout topic",
+    "git checkout -",
+    "git checkout -B master HEAD",
+    "git checkout --orphan x",
+    "git checkout -t origin/x",
+    "git checkout --track origin/x",
+    "git switch -d -c x",
+    "git switch --detach -C x",
+    "git switch --detach --create x",
+    "git switch --detach --force-create x",
+    "git switch --detach --orphan x",
+    "git update-ref refs/heads/x HEAD",
+    "git symbolic-ref HEAD refs/heads/x",
+    "git apply x.patch",
+    "git --git-dir=.git commit -m x",
+    "git --work-tree=. commit -am x",
+    "git --git-dir .git branch -D y",
+    "(cd /tmp/r && git init); git commit -m x",
+    "cd /tmp/r | cat; git commit -m x",
+    "gh pr create --title x",
+    "gh pr merge 3",
+    "gh pr edit 3 --title x",
+    "gh pr close 3",
+    "gh pr comment 3 --body x",
+    "gh pr review 3 --approve",
+    "headwork wait --checks https://github.com/a/b/pull/1 --merge",
+];
+
 #[test]
 fn reviewer_write_table() {
     let scope = Scope {
@@ -3345,31 +3428,7 @@ fn reviewer_write_table() {
         own_delivery: false,
         ..worker("HEAD")
     };
-    let refused = [
-        "git commit -m x",
-        "git push origin x",
-        "git tag v1",
-        "git tag -d v1",
-        "git branch x",
-        "git branch -D x",
-        "git checkout -b x",
-        "git switch -c x",
-        "git switch master",
-        "git fetch origin master:master",
-        "git merge origin/master",
-        "git rebase origin/master",
-        "git cherry-pick abc",
-        "git pull",
-        "git stash",
-        "gh pr create --title x",
-        "gh pr merge 3",
-        "gh pr edit 3 --title x",
-        "gh pr close 3",
-        "gh pr comment 3 --body x",
-        "gh pr review 3 --approve",
-        "headwork wait --checks https://github.com/a/b/pull/1 --merge",
-    ];
-    for command in refused {
+    for command in REVIEWER_REFUSED {
         assert_eq!(
             rule(&check_tool(&scope, &bash(command))),
             Some(RuleId::ReviewerWrite),
@@ -3381,6 +3440,16 @@ fn reviewer_write_table() {
         "git fetch origin pull/3/head",
         "git checkout --detach FETCH_HEAD",
         "git checkout abc123",
+        "git checkout origin/master",
+        "git checkout HEAD~2",
+        "git checkout -- src/lib.rs",
+        "git switch -d origin/master",
+        "git apply --check x.patch",
+        "git symbolic-ref HEAD",
+        "git fetch --depth 1 origin",
+        "cd - && git commit -m x",
+        "git --git-dir=/tmp/r/.git commit -m x",
+        "(cd /tmp/r && git init && git commit -qm x)",
         "git switch --detach origin/master",
         "git restore .",
         "git reset --hard",
