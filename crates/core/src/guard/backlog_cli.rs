@@ -20,7 +20,7 @@ use super::{Decision, RuleId};
 
 /// The options `headwork backlog` (and `backlog list`) take a value after, as clap reads them: `--opt value` or
 /// `--opt=value`.
-const VALUE_OPTIONS: &[&str] = &["--project", "--owner", "--status", "--state"];
+const VALUE_OPTIONS: &[&str] = &["--project", "--owner", "--status", "--state", "--epic"];
 
 /// The options of `headwork backlog` and its subcommands that take no value. Any other `--opt` without `=` takes the next
 /// word, so a `--help` there is its value; an option missing here is read as taking one (fail closed).
@@ -31,7 +31,6 @@ const FLAGS: &[&str] = &[
     "--now",
     "--keep",
     "--park",
-    "--epic",
     "--no-parent",
 ];
 
@@ -99,7 +98,7 @@ pub(super) fn check_backlog_cli(args: &[String], items: &[i64]) -> Option<Decisi
         RuleId::WorkerBacklogCli,
         format!(
             "`headwork backlog {sub}` changes the backlog, which is refused here: {}; `list`, `show`, `output list`, \
-             `output show` and `--help` stay open to you",
+             `--help` and `item_output_show` stay open to you",
             instead(sub)
         ),
     ))
@@ -131,7 +130,9 @@ fn instead(sub: &str) -> &'static str {
             "block your own item with `item_block` and take it back with `item_unblock`"
         }
         "output" => "store an output with `item_output_add`",
-        "add" => "add an item with `backlog_add`, a child of your epic with `plan_add`",
+        "add" => {
+            "report what should change; a lead or part proposes with `backlog_add`, a planning session adds with `plan_add`"
+        }
         "cancel" => {
             "a planning session cancels a child of its epic with `plan_cancel`, else report what should change"
         }
