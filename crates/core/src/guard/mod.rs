@@ -12,6 +12,7 @@ pub mod desk;
 pub mod grants;
 mod heavy;
 mod hook_cli;
+mod line_branch;
 mod merge_ask;
 pub mod paths;
 mod pr_comment;
@@ -28,6 +29,7 @@ use serde::Serialize;
 use crate::release::COMMAND as RELEASE;
 use crate::{Role, RuleId};
 use grants::{ForceKind, GrantedGit, PushForm, classify_push, granted_git};
+use line_branch::LineBranches;
 pub use merge_ask::{merge_ask, runs_delivery_merge};
 pub use paths::{GuardPath, Places};
 pub use reserved::Reserved;
@@ -340,7 +342,7 @@ pub enum MergeAsk {
     /// error.
     Unread(String),
     /// The task is on `merge: auto` and this many comments of the user's on its pull requests are not answered with
-    /// `pr_reply`: `gh pr merge` is refused under `merge-auto-comment` until the user answers a `Merge` ask.
+    /// `pr_reply`: `gh pr merge` is refused under `merge-auto-comment` until each is answered.
     Comments(usize),
     /// The unanswered comments of a task on `merge: auto` could not be read: `gh pr merge` is refused under
     /// `merge-auto-comment`, with this error.
@@ -501,6 +503,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str) -> Decision {
         denies.extend(unaccounted_home(&parsed, line, home));
         denies.extend(sandboxed_merge(&parsed, line, home));
     }
+    let mut branches = LineBranches::new(scope);
     for (at, command) in parsed.iter().enumerate() {
         match command.program_name().as_str() {
             "cd" | "pushd" => {
@@ -522,7 +525,14 @@ fn check_bash(scope: &Scope, role: Role, line: &str) -> Decision {
             cwd.as_deref(),
         ));
         let decision = match role {
-            Role::Worker => check_worker_command(scope, command, cwd.as_deref(), substituted, home),
+            Role::Worker => {
+                let followed = moves_are_plain(parsed.get(..at).unwrap_or_default(), command);
+                let at_folder = AtFolder {
+                    cwd: cwd.as_deref(),
+                    followed,
+                };
+                check_worker_command(scope, command, at_folder, &mut branches, substituted, home)
+            }
             Role::Console => console::check_command(scope, command),
             Role::Desk => desk::check_command(
                 scope,
@@ -668,10 +678,18 @@ fn check_reserved(scope: &Scope, role: Role, behind: &[SimpleCommand]) -> Vec<De
         .collect()
 }
 
+/// The folder a worker's command runs in, and whether every folder change before it is one the reader can follow.
+#[derive(Debug, Clone, Copy)]
+struct AtFolder<'a> {
+    cwd: Option<&'a str>,
+    followed: bool,
+}
+
 fn check_worker_command(
     scope: &Scope,
     command: &SimpleCommand,
-    cwd: Option<&str>,
+    at: AtFolder<'_>,
+    branches: &mut LineBranches,
     substituted: bool,
     home: LineHome,
 ) -> Decision {
@@ -726,6 +744,8 @@ fn check_worker_command(
         return decision;
     }
     let GitLine { sub, args, .. } = line;
+    let cwd = at.cwd;
+    let folder = git_folder(scope, command, cwd.filter(|_| at.followed));
     match check_git_outside(scope, command, cwd, &sub, &args) {
         GitPlace::Own if scope.explorer && is_git_write(&sub, &args) => {
             return Decision::deny(
@@ -740,16 +760,19 @@ fn check_worker_command(
         GitPlace::Granted => return Decision::Allow,
         GitPlace::Refused(decision) => return decision,
     }
-    let on_default = scope
-        .branch
-        .as_deref()
-        .is_some_and(|branch| is_default(scope, branch));
+    branches.note(scope, folder.as_ref(), &sub, &args);
     match sub.as_str() {
-        "commit" if on_default => Decision::deny(
-            RuleId::WorkerDefaultBranch,
-            "never commit on the default branch: create a kebab-case branch first",
+        "commit" if branches.commits_on_default(scope, folder.as_ref(), command.follows_or()) => {
+            Decision::deny(
+                RuleId::WorkerDefaultBranch,
+                "never commit on the default branch: create a kebab-case branch first",
+            )
+        }
+        "push" => check_push(
+            scope,
+            &args,
+            branches.pushes_default(scope, folder.as_ref(), command.follows_or()),
         ),
-        "push" => check_push(scope, &args, on_default),
         "reset" => reset_soft::check_reset_soft(&args).unwrap_or(Decision::Allow),
         _ => Decision::Allow,
     }
@@ -1803,7 +1826,8 @@ fn check_agent(
         return Decision::deny(
             RuleId::WorkerFable,
             format!(
-                "{tool} with Fable needs the user's approval for this task; use opus, or ask the user first"
+                "{tool} with Fable needs the user's approval for this task; use opus, or ask with an `AskUserQuestion` headed \
+                 `{ALLOW_HEADER}` that names `Fable` in backticks and offers an option starting with `Allow`"
             ),
         );
     }

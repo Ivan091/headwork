@@ -107,6 +107,9 @@ pub const EVENT_DENY: &str = "deny";
 pub const EVENT_WOULD_DENY: &str = "would-deny";
 /// The event that records a user-only command the user allowed for one task.
 pub const EVENT_USER_ONLY_ALLOWED: &str = "user-only-allowed";
+
+/// The event an `Allow` answer naming Fable records: the task may use Fable.
+pub const EVENT_FABLE_ALLOWED: &str = "fable-allowed";
 /// `headwork release` dispatched the release workflow: who asked (`by`), the commit and the run.
 pub const EVENT_RELEASE_TRIGGERED: &str = "release-triggered";
 
@@ -919,7 +922,30 @@ impl Store {
         Ok(count > 0)
     }
 
-    /// Whether the user allowed Fable for a task: its Fable ask was answered with the allow choice.
+    /// Records that the user allowed Fable for a task in an `Allow` ask, as event [`EVENT_FABLE_ALLOWED`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a write error.
+    pub fn allow_fable(
+        &mut self,
+        task: TaskId,
+        session: &str,
+        actor: Actor,
+    ) -> Result<(), StoreError> {
+        insert_event(
+            &self.conn,
+            actor,
+            Some(task),
+            Some(session),
+            EVENT_FABLE_ALLOWED,
+            &serde_json::json!({}),
+        )?;
+        Ok(())
+    }
+
+    /// Whether the user allowed Fable for a task: its Fable ask was answered with the allow choice, or an `Allow` ask of
+    /// its session recorded it ([`Store::allow_fable`]).
     ///
     /// # Errors
     ///
@@ -927,8 +953,9 @@ impl Store {
     pub fn fable_allowed(&self, task: TaskId) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM tasks t JOIN asks a ON a.id = t.fable_ask
-                 WHERE t.id = ?1 AND a.state = 'answered' AND a.answer = ?2)",
-            params![task.0, crate::FABLE_ALLOW],
+                 WHERE t.id = ?1 AND a.state = 'answered' AND a.answer = ?2)
+                 OR EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND type = ?3)",
+            params![task.0, crate::FABLE_ALLOW, EVENT_FABLE_ALLOWED],
             |row| row.get(0),
         )?)
     }

@@ -1227,6 +1227,16 @@ fn recent_tool_calls_and_open_asks() {
 }
 
 #[test]
+fn allow_fable_opens_fable_for_that_task_only() {
+    let (mut store, config) = store();
+    let opened = create(&mut store, &config, "me-sim", "sand");
+    let other = create(&mut store, &config, "me-sim", "other");
+    store.allow_fable(opened.id, "s-1", Actor::Hook).unwrap();
+    assert!(store.fable_allowed(opened.id).unwrap(), "the asking task");
+    assert!(!store.fable_allowed(other.id).unwrap(), "no other task");
+}
+
+#[test]
 fn a_park_collects_the_recap_a_session_writes_during_it() {
     let (mut store, config) = store();
     let task = create(&mut store, &config, "me-sim", "sand");

@@ -65,18 +65,18 @@ impl RuleId {
     #[must_use]
     pub const fn verdict(self) -> Option<Verdict> {
         match self {
-            Self::WorkerEditOutside
-            | Self::WorkerDefaultBranch
-            | Self::WorkerForcePush
-            | Self::WorkerFable
-            | Self::ResetSoftMoving
+            Self::WorkerForcePush
             | Self::WorkerBacklogCli
             | Self::WorkerGitOutside
             | Self::ReviewerWrite
-            | Self::ExploreWrite
+            | Self::ExploreWrite => Some(Verdict::EXISTING),
+            Self::WorkerEditOutside
+            | Self::WorkerDefaultBranch
+            | Self::WorkerFable
+            | Self::ResetSoftMoving
             | Self::MergeAskUnanswered
-            | Self::MergeAutoComment => Some(Verdict::EXISTING),
-            Self::AskOptionCount
+            | Self::MergeAutoComment
+            | Self::AskOptionCount
             | Self::AskChangesOption
             | Self::AskReviewFile
             | Self::ProposalsUnstored

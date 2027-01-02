@@ -914,11 +914,12 @@ fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
         .filter(|rule| rule.mode() == RuleMode::Enforce)
         .count();
     assert_eq!(
-        enforced, 36,
+        enforced, 42,
         "the rules the machine already enforced, the console and desk rules, the PR comment delivery, the close after done, \
          the proposals ask and options, the merged-not-done stop, the raw PR reply, the claude without its plugin, \
          the Opus subagent without a reason, the session link in a commit or pull request, the raw release dispatch, \
-         a loop's merge past its wait, a worker's PowerShell"
+         a loop's merge past its wait, a worker's PowerShell, and the six of #856: an edit outside, a commit on the default \
+         branch, a soft reset onto a moving ref, the two merge asks, Fable"
     );
 }
 
