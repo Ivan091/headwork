@@ -62,7 +62,7 @@ pub enum DepRefusal {
     SelfDependency,
     /// A dependency that would close a loop; the path runs from the item back to itself.
     #[error(
-        "the dependency would close a cycle: {}; leave out of `after` and `installed` the dependency that closes it",
+        "the dependency would close a cycle: {}; do not add it, or first remove an edge on that path",
         join(.0)
     )]
     Cycle(Vec<i64>),
@@ -682,6 +682,11 @@ mod tests {
         .unwrap_err();
         assert_eq!(refusal, DepRefusal::Cycle(vec![1, 2, 1]));
         assert!(refusal.to_string().contains("#1 -> #2 -> #1"));
+        assert!(
+            refusal
+                .to_string()
+                .ends_with("do not add it, or first remove an edge on that path")
+        );
     }
 
     #[test]

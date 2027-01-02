@@ -8418,6 +8418,111 @@ fn an_explorer_adds_dependencies_and_no_parent_but_its_own_epic() {
     assert!(second.draft.status.block().is_some(), "{second:?}");
 }
 
+fn put_proposals(w: &mut World) -> String {
+    let proposals: Vec<Value> = (1..=5)
+        .map(|n| {
+            json!({
+                "problem": format!("Problem {n}."),
+                "statement": format!("Statement {n}"),
+                "background": format!("Because {n}."),
+                "alternatives": ["One", "Two", "Three"],
+            })
+        })
+        .collect();
+    let identity = worker_identity(w);
+    let (is_error, text) = w.tool(
+        identity,
+        "proposals",
+        &json!({ "problem": "Runs go on.", "proposals": proposals }),
+    );
+    assert!(!is_error, "{text}");
+    let round: Value = serde_json::from_str(&text).unwrap();
+    round["ask_question"].as_str().unwrap().to_owned()
+}
+
+fn reply_proposals(w: &mut World, question: &str, answer: &str) {
+    let input = json!({
+        "tool_name": "AskUserQuestion",
+        "tool_input": { "questions": [{ "question": question, "header": "Proposals", "options": [], "multiSelect": false }] },
+        "tool_response": { "answers": { question: answer } },
+    });
+    w.hook(HookEvent::PostToolUse, &input);
+}
+
+fn add_epic(w: &mut World) -> (bool, String) {
+    let identity = worker_identity(w);
+    w.tool(
+        identity,
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Group.", "epic": true }),
+    )
+}
+
+fn assert_unasked((is_error, text): (bool, String)) {
+    assert!(is_error && text.contains("backlog-unasked"), "{text}");
+}
+
+#[test]
+fn an_accepted_round_with_a_go_lets_an_exploration_file_without_a_pick() {
+    let mut w = explore_world();
+    w.start();
+    let question = put_proposals(&mut w);
+    reply_proposals(&mut w, &question, "implement");
+    let (is_error, text) = add_item(&mut w, "Guard x.");
+    assert!(!is_error, "{text}");
+}
+
+#[test]
+fn a_round_with_nothing_open_but_no_go_still_needs_a_pick() {
+    let mut w = explore_world();
+    w.start();
+    let question = put_proposals(&mut w);
+    reply_proposals(&mut w, &question, "1a 2a 3a 4a 5a");
+    assert_unasked(add_item(&mut w, "Guard x."));
+    assert_unasked(add_epic(&mut w));
+}
+
+#[test]
+fn a_backlog_answer_after_an_accepted_round_wins_over_it() {
+    let mut w = explore_world();
+    w.start();
+    let question = put_proposals(&mut w);
+    reply_proposals(&mut w, &question, "implement");
+    answer_backlog(&mut w, "Guard x");
+    let (is_error, text) = add_item(&mut w, "Guard x.");
+    assert!(!is_error, "{text}");
+    assert_unasked(add_item(&mut w, "Fix y."));
+    answer_backlog(&mut w, "Skip it");
+    assert_unasked(add_item(&mut w, "Fix y."));
+    assert_unasked(add_epic(&mut w));
+}
+
+#[test]
+fn a_child_of_an_explorers_epic_does_not_wait_for_it() {
+    let mut w = explore_world();
+    w.start();
+    answer_backlog(&mut w, "Guard x");
+    let (is_error, text) = add_epic(&mut w);
+    assert!(!is_error, "{text}");
+    let epic = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap()
+        .pop()
+        .unwrap()
+        .id;
+    let identity = worker_identity(&w);
+    for field in ["after", "installed"] {
+        let mut arguments = json!({ "project": "demo", "text": "Guard x.", "parent": epic });
+        arguments[field] = json!([epic]);
+        let (is_error, text) = w.tool(identity.clone(), "backlog_add", &arguments);
+        assert!(
+            is_error && text.contains("cannot wait for its own epic"),
+            "{field}: {text}"
+        );
+    }
+}
+
 #[test]
 fn an_explorer_creates_one_epic_for_its_picks_and_parents_them() {
     let mut w = explore_world();

@@ -68,7 +68,8 @@ refuse what is left with the reason; the store refuses it too.
 
 The user changes items in the console or with `headwork backlog` (the orchestrator's `backlog_*` MCP tools were removed on 2026-12-08). Workers have no `backlog_*` tool, except an explorer (a task of kind `explore`, not a part):
 it has a narrow `backlog_add` that adds only what the user picked in its `Backlog` ask, or, when its newest proposals
-round is accepted in full with nothing open, what that round names, with no pick (`backlog-unasked` otherwise; headwork cannot
+round is accepted with a go (implement) and nothing open, and no later `Backlog` answer, what that round names,
+with no pick (`backlog-unasked` otherwise; headwork cannot
 match an add to a proposal, so the rules say to file only what the round names), logs `backlog-added` with its task and appends ` Source: <report>, task <name>` (`docs/decisions/2026-11-27-explore-kind.md`).
 It may also create one epic for its picks (`epic`, once per pick, not counted against them, related `See also` to its own item;
 an accepted round needs no pick for it either) and

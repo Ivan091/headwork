@@ -2,7 +2,9 @@
 
 Backlog #1190. Supersedes in `2026-12-20-proposals-go-to-analysis.md` two points of "Decisions": that a proposal enters
 the backlog unblocked (it is blocked `depends` while an item it names is not done), and that explorers keep their
-pick-limited path without exception. The rest of that file stands.
+pick-limited path without exception. The rest of that file stands. Also supersedes the pick-only rule of
+`2026-11-27-explore-kind.md` (an explorer adds only what was picked) and `2026-12-08-explorer-creates-epic.md` (its epic
+needs a pick).
 
 ## Evidence
 
@@ -15,9 +17,11 @@ being built. In the same period 9 of 14 `Backlog` questions had the user pick ag
 - The `backlog_add` of a lead, a part and an exploration takes `after` and `installed`, naming any open item of any
   project. An epic, a parent (other than an exploration's own epic) and the owner `user` on a proposal stay refused; so
   does an epic's parent. A cancelled dependency, a cycle and the limits of `installed` stay refused.
-- An exploration whose newest proposals round is accepted in full with nothing open files without a `Backlog` pick, its one
-  epic too. headwork cannot tell whether an add matches an accepted proposal, so the rule is the explorer's: file only what
+- An exploration whose newest proposals round is accepted with a go (implement) and nothing open, and no later `Backlog`
+  answer, files without a `Backlog` pick, its one epic too. headwork cannot tell whether an add
+  matches an accepted proposal, so the rule is the explorer's: file only what
   the accepted round names; anything else still needs the `Backlog` question.
+- A child of the exploration's epic may not name that epic in `after` or `installed`.
 - An item with an open dependency is still not analyzed until the dependency is done.
 
 ## Number

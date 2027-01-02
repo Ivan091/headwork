@@ -196,8 +196,9 @@ pub fn record_backlog_picks(
 
 /// Adds an explorer's item or its one epic; either may wait for other items.
 ///
-/// Refused with `backlog-unasked` when the user's picks are used up and the newest proposals round is not accepted in full
-/// ([`accepted_go`]).
+/// Refused with `backlog-unasked` when the user's picks are used up, unless the newest proposals round is accepted with a go
+/// and nothing open ([`accepted_go`]) and the user answered no `Backlog` ask after that. A child of the exploration's epic
+/// may not wait for that epic.
 ///
 /// The `backlog-added` event carries the task, and ` Source: <report>, task <name>` is appended when the text names no
 /// source. With `epic` the explorer creates the one epic that groups what the user picked: it needs a pick, is not
@@ -233,13 +234,24 @@ pub fn add(
             )
         );
     }
+    if let Some(id) = request.shape.parent
+        && (request.shape.after.contains(&id) || request.shape.installed.contains(&id))
+    {
+        bail!(
+            "a child cannot wait for its own epic #{id}: the epic is done only after its children"
+        );
+    }
     let (picked, added) = store.backlog_pick_counts(task.id)?;
     let no_pick = if makes_epic {
         picked == 0
     } else {
         adds_left(picked, added) == 0
     };
-    if no_pick && !accepted_go(store, task, item_of(store, task)?)? {
+    let accepted = || -> Result<bool> {
+        Ok(accepted_go(store, task, item_of(store, task)?)?
+            && !store.picked_since_proposals_decided(task.id)?)
+    };
+    if no_pick && !accepted()? {
         bail!(
             "{UNASKED}: no pick is left to add. Ask the user with one AskUserQuestion whose `header` is exactly \
              `{BACKLOG_HEADER}` and whose options are the candidates (typed text picks nothing), and add only what they \
