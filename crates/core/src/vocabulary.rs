@@ -887,9 +887,9 @@ impl RuleId {
             | Self::WorkerFable
             | Self::ResetSoftMoving
             | Self::MergeAskUnanswered
-            | Self::MergeAutoComment => RuleMode::Enforce,
-            Self::WorkerForcePush
-            | Self::WorkerBacklogCli
+            | Self::MergeAutoComment
+            | Self::WorkerForcePush => RuleMode::Enforce,
+            Self::WorkerBacklogCli
             | Self::WorkerGitOutside
             | Self::ReviewerWrite
             | Self::ExploreWrite => RuleMode::Log,

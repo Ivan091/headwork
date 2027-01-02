@@ -117,6 +117,7 @@ struct Reader {
     behind: Vec<SimpleCommand>,
     shells: usize,
     quoted: bool,
+    whole: bool,
 }
 
 /// The wider reading of a line that only the commands reserved for the user get (`guard/reserved.rs`): the commands of
@@ -432,6 +433,18 @@ pub fn commands(line: &str) -> Vec<SimpleCommand> {
     Reader::read(line, Escapes::Bash).out
 }
 
+/// [`commands`] with every `$(...)`, backtick pair and `<(...)` left inside the word that holds it, so a command keeps all
+/// its words; the commands inside them come before it.
+pub(super) fn whole_commands(line: &str) -> Vec<SimpleCommand> {
+    let mut reader = Reader {
+        quoted: true,
+        whole: true,
+        ..Reader::default()
+    };
+    reader.line(line, Escapes::Bash, &Inherited::default());
+    reader.out
+}
+
 /// The commands of a Bash line that stand behind reserved words, read past them: `headwork park` for `do headwork park`.
 ///
 /// The words are `if`, `then`, `elif`, `else`, `while`, `until`, `do` and `!`, repeated, and the `do` of `for x do`;
@@ -529,7 +542,11 @@ impl Reader {
 
     fn line(&mut self, line: &str, escapes: Escapes, inherited: &Inherited) {
         let mut numbers: BTreeMap<usize, usize> = BTreeMap::new();
-        for written in split_numbered(line, escapes, 0, self.quoted).0 {
+        let reading = Reading {
+            quoted: self.quoted,
+            whole: self.whole,
+        };
+        for written in split_numbered(line, escapes, 0, reading).0 {
             let mut scope = inherited.scope.clone();
             for local in written.path {
                 let global = *numbers.entry(local).or_insert_with(|| {
@@ -1226,6 +1243,14 @@ impl Shells {
     }
 }
 
+/// How [`split_numbered`] reads substitutions: with `quoted`, the commands of a `$(...)` or backticks inside double quotes
+/// come too, before the command whose word holds them; with `whole`, an unquoted one stays in its word the same way.
+#[derive(Debug, Default, Clone, Copy)]
+struct Reading {
+    quoted: bool,
+    whole: bool,
+}
+
 /// The commands and words [`split_numbered`] has read so far, and the shells they run in.
 #[derive(Debug, Default)]
 struct Builder {
@@ -1235,7 +1260,7 @@ struct Builder {
     in_word: bool,
     redirect_target: bool,
     shells: Shells,
-    quoted: bool,
+    reading: Reading,
 }
 
 impl Builder {
@@ -1317,7 +1342,7 @@ impl Builder {
         let mut base = self.shells.base.clone();
         base.extend(self.shells.element);
         base.push(self.shells.fresh());
-        let (inner, next) = split_numbered(inside, escapes, self.shells.next, self.quoted);
+        let (inner, next) = split_numbered(inside, escapes, self.shells.next, self.reading);
         self.shells.next = next;
         self.commands
             .extend(inner.into_iter().map(|written| Written {
@@ -1345,7 +1370,7 @@ impl Builder {
 
 /// Splits a line into simple commands, each a list of words.
 fn split(line: &str, escapes: Escapes) -> Vec<Vec<String>> {
-    split_numbered(line, escapes, 0, false)
+    split_numbered(line, escapes, 0, Reading::default())
         .0
         .into_iter()
         .map(|written| written.words)
@@ -1353,20 +1378,19 @@ fn split(line: &str, escapes: Escapes) -> Vec<Vec<String>> {
 }
 
 /// Splits a line into simple commands, each a list of words with the path of shells it runs in, numbered after `first`; also
-/// gives the last number used. With `quoted`, the commands of a `$(...)` or backticks inside double quotes come too, before the
-/// command whose word holds them.
+/// gives the last number used. `reading` says how substitutions are read.
 fn split_numbered(
     line: &str,
     escapes: Escapes,
     first: usize,
-    quoted: bool,
+    reading: Reading,
 ) -> (Vec<Written>, usize) {
     let mut out = Builder {
         shells: Shells {
             next: first,
             ..Shells::default()
         },
-        quoted,
+        reading,
         ..Builder::default()
     };
     let mut quote = Quote::None;
@@ -1390,7 +1414,7 @@ fn split_numbered(
                     }
                     _ => out.push(c),
                 },
-                '$' | '`' if out.quoted => {
+                '$' | '`' if out.reading.quoted => {
                     out.push(c);
                     quoted_substitution(c, &mut chars, &mut out, escapes);
                 }
@@ -1429,10 +1453,22 @@ fn split_numbered(
                     out.end_command();
                     skip_heredocs(&mut chars, &mut heredocs);
                 }
+                '<' if out.reading.whole && chars.peek() == Some(&'(') => {
+                    out.push(c);
+                    quoted_substitution('$', &mut chars, &mut out, escapes);
+                }
                 '>' | '<' => out.redirect(&mut chars),
                 '&' if chars.next_if_eq(&'>').is_some() => {
                     out.end_word();
                     out.redirect_target = redirection(&mut chars);
+                }
+                '$' if out.reading.whole && chars.peek() == Some(&'(') => {
+                    out.push(c);
+                    quoted_substitution(c, &mut chars, &mut out, escapes);
+                }
+                '`' if out.reading.whole && escapes == Escapes::Bash => {
+                    out.push(c);
+                    quoted_substitution(c, &mut chars, &mut out, escapes);
                 }
                 '$' => dollar(&mut chars, &mut out, escapes),
                 '{' if out.in_word && gh_placeholder(&chars).is_some() => {

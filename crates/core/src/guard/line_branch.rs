@@ -36,6 +36,7 @@ enum Target {
 pub(super) struct LineBranches {
     session: GuardPath,
     switched: Vec<(GuardPath, String)>,
+    rebased: Vec<GuardPath>,
 }
 
 impl LineBranches {
@@ -45,6 +46,7 @@ impl LineBranches {
         Self {
             session: checkout_root(scope, &cwd).unwrap_or(cwd),
             switched: Vec::new(),
+            rebased: Vec::new(),
         }
     }
 
@@ -64,7 +66,12 @@ impl LineBranches {
             .map(|(_, branch)| branch.as_str())
     }
 
-    /// Remembers the branch a `git switch` or `git checkout` in `folder` leaves checked out.
+    /// Whether the line has run `git rebase --continue` in `folder`'s checkout, which leaves a branch checked out again.
+    pub(super) fn finished_rebase(&self, scope: &Scope, folder: Option<&GuardPath>) -> bool {
+        self.rebased.contains(&self.key(scope, folder))
+    }
+
+    /// Remembers the branch a `git switch` or `git checkout` in `folder` leaves checked out, and a `git rebase --continue`.
     pub(super) fn note(
         &mut self,
         scope: &Scope,
@@ -72,6 +79,10 @@ impl LineBranches {
         sub: &str,
         args: &[String],
     ) {
+        if sub == "rebase" && args.iter().any(|arg| arg == "--continue") {
+            let key = self.key(scope, folder);
+            self.rebased.push(key);
+        }
         let Some(target) = switch_target(sub, args) else {
             return;
         };

@@ -1,5 +1,8 @@
 # 2026-12-03: a lease push may rewrite the branch checked out in the task's own folder
 
+Superseded in part on 2027-01-02 (`2027-01-02-enforce-worker-force-push.md`): a lease may rewrite any branch but a default
+one, and the store's task branch no longer counts.
+
 Pull request #201 made this change and was reverted with the rest of 2026-12-02 (#206); this re-lands only the lease part
 (backlog #395). `shadow-report --since 14d` showed four would-deny of `worker-force-push`, all `--force-with-lease` to the
 branch checked out in the task's own worktree, by tasks that open several pull requests from one worktree.

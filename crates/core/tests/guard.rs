@@ -32,7 +32,6 @@ fn worker(branch: &str) -> Scope {
         own_delivery: true,
         allowed_repos: vec!["Ivan091/me-sim".to_owned()],
         branch: Some(branch.to_owned()),
-        task_branch: None,
         default_branches: DEFAULT_BRANCHES.iter().map(|b| (*b).to_owned()).collect(),
         remotes: vec![
             ("origin".to_owned(), "Ivan091/me-sim".to_owned()),
@@ -89,7 +88,6 @@ fn console() -> Scope {
         own_delivery: false,
         allowed_repos: Vec::new(),
         branch: None,
-        task_branch: None,
         default_branches: DEFAULT_BRANCHES.iter().map(|b| (*b).to_owned()).collect(),
         remotes: Vec::new(),
         fable_allowed: false,
@@ -1183,15 +1181,11 @@ fn worker_force_push_table() {
             "sand",
             None,
         ),
-        (
-            "git push --force-with-lease origin other",
-            "sand",
-            Some(RuleId::WorkerForcePush),
-        ),
+        ("git push --force-with-lease origin other", "sand", None),
         (
             "git push --force-with-lease origin sand other",
             "sand",
-            Some(RuleId::WorkerForcePush),
+            None,
         ),
         (
             "git push --force-with-lease origin master",
@@ -1232,7 +1226,7 @@ fn worker_force_push_table() {
         (
             "git push --force-with-lease origin HEAD:other",
             "sand",
-            Some(RuleId::WorkerForcePush),
+            None,
         ),
         ("git push --force-with-lease origin HEAD:sand", "sand", None),
         (
@@ -1250,11 +1244,7 @@ fn worker_force_push_table() {
             "sand",
             Some(RuleId::WorkerForcePush),
         ),
-        (
-            "git push --force-with-lease origin -y:other",
-            "sand",
-            Some(RuleId::WorkerForcePush),
-        ),
+        ("git push --force-with-lease origin -y:other", "sand", None),
         (
             "git -c alias.p=push p --force origin master:other",
             "sand",
@@ -1275,11 +1265,7 @@ fn worker_force_push_table() {
             "sand",
             Some(RuleId::WorkerForcePush),
         ),
-        (
-            "git push --force-with-lease origin sand sand",
-            "sand",
-            Some(RuleId::WorkerForcePush),
-        ),
+        ("git push --force-with-lease origin sand sand", "sand", None),
         (
             "git push -u --force-with-lease=sand origin HEAD",
             "sand",
@@ -1333,7 +1319,7 @@ fn worker_force_push_table() {
         (
             "git push --force-with-lease=other:origin/other origin HEAD:other",
             "sand",
-            Some(RuleId::WorkerForcePush),
+            None,
         ),
         (
             "git push --force-with-lease=sand:abc origin sand",
@@ -1356,11 +1342,7 @@ fn worker_force_push_table() {
             "sand",
             Some(RuleId::WorkerForcePush),
         ),
-        (
-            "git push --force-w origin other",
-            "sand",
-            Some(RuleId::WorkerForcePush),
-        ),
+        ("git push --force-w origin other", "sand", None),
         (
             "git push --forc origin sand",
             "sand",
@@ -1403,6 +1385,146 @@ fn worker_force_push_table() {
             Some(RuleId::WorkerForcePush),
         ),
         ("git push --force-with-lease origin HEAD", "other", None),
+        (
+            "git push --force-with-lease; sha=$(git rev-parse HEAD)",
+            "sand",
+            None,
+        ),
+        (
+            "GIT_EDITOR=true git rebase --continue && git push --force-with-lease",
+            "HEAD",
+            None,
+        ),
+        (
+            "git rebase --continue && git push --force-with-lease origin HEAD",
+            "HEAD",
+            None,
+        ),
+        (
+            "git push --force-with-lease",
+            "HEAD",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease && git rebase --continue",
+            "HEAD",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git rebase --continue && git push --force-with-lease",
+            "master",
+            Some(RuleId::WorkerDefaultBranch),
+        ),
+        (
+            "git push --force-with-lease origin other-branch",
+            "sand",
+            None,
+        ),
+        (
+            "git push --force-with-lease=b:$(git rev-parse backup-b) origin b",
+            "sand",
+            None,
+        ),
+        (
+            "git push --force-with-lease=b:`git rev-parse backup-b` origin b",
+            "sand",
+            None,
+        ),
+        (
+            "git push --force-with-lease=b:\"$(git rev-parse backup-b)\" origin b",
+            "sand",
+            None,
+        ),
+        (
+            "git push --force-with-lease=b:$(git rev-parse backup-b) origin master",
+            "sand",
+            Some(RuleId::WorkerDefaultBranch),
+        ),
+        (
+            "git push --force-with-lease=$(cat branch) origin b",
+            "sand",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease origin $(cat branch)",
+            "sand",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease $(cat remote) b",
+            "sand",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease origin `cat branch` b",
+            "sand",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease origin <(cat branch) b",
+            "sand",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease origin ${BRANCH}",
+            "sand",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease origin $BRANCH",
+            "sand",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease origin b && echo $(git log -1)",
+            "sand",
+            None,
+        ),
+        (
+            "git push -f origin own-branch",
+            "own-branch",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push origin +own-branch",
+            "own-branch",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease origin heads/master",
+            "sand",
+            Some(RuleId::WorkerDefaultBranch),
+        ),
+        (
+            "git push --force-with-lease origin @",
+            "master",
+            Some(RuleId::WorkerDefaultBranch),
+        ),
+        (
+            "git push --force-with-lease origin :other",
+            "sand",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease origin :",
+            "sand",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease origin 'refs/heads/*:refs/heads/*'",
+            "sand",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease --delete origin other",
+            "sand",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "printf '%s' 'git -c a.b=c push -f' && git push --force-with-lease",
+            "sand",
+            None,
+        ),
     ];
     for (command, branch, expected) in table {
         let call = bash(command);
@@ -1423,50 +1545,6 @@ fn a_worker_adds_an_output_through_the_cli_only_to_its_output_items() {
         let call = bash(&command);
         assert_eq!(rule(&check_tool(&scope, &call)), expected, "{command}");
     }
-}
-
-#[test]
-fn a_lease_push_may_rewrite_the_branch_checked_out_in_the_tasks_own_folder() {
-    let mut scope = worker("second-pr");
-    scope.task_branch = Some("sand".to_owned());
-    let table: &[(&str, Option<RuleId>)] = &[
-        ("git push --force-with-lease", None),
-        ("git push --force-with-lease origin HEAD", None),
-        ("git push --force-with-lease origin second-pr", None),
-        (
-            "git push --force-with-lease=second-pr:a8e8aae50b origin second-pr",
-            None,
-        ),
-        ("git push --force-with-lease origin sand", None),
-        (
-            "git push --force-with-lease origin other",
-            Some(RuleId::WorkerForcePush),
-        ),
-        (
-            "git push --force-with-lease origin HEAD:other",
-            Some(RuleId::WorkerForcePush),
-        ),
-        (
-            "git push --force origin second-pr",
-            Some(RuleId::WorkerForcePush),
-        ),
-    ];
-    for (command, expected) in table {
-        assert_eq!(
-            rule(&check_tool(&scope, &bash(command))),
-            *expected,
-            "{command}"
-        );
-    }
-    let detached = worker("HEAD");
-    assert_eq!(
-        rule(&check_tool(
-            &detached,
-            &bash("git push --force-with-lease origin HEAD")
-        )),
-        Some(RuleId::WorkerForcePush),
-        "a detached HEAD is no branch of the task"
-    );
 }
 
 #[test]
@@ -3373,18 +3451,11 @@ fn a_reviewer_lead_with_work_left_may_not_stop_unless_it_asks() {
     );
 }
 
-type Row<'a> = (
-    Option<&'a str>,
-    Option<&'a str>,
-    &'a [&'a str],
-    &'a str,
-    Option<RuleId>,
-);
+type Row<'a> = (Option<&'a str>, &'a [&'a str], &'a str, Option<RuleId>);
 
-fn lease_scope(branch: Option<&str>, task_branch: Option<&str>, allowed_repos: &[&str]) -> Scope {
+fn lease_scope(branch: Option<&str>, allowed_repos: &[&str]) -> Scope {
     Scope {
         branch: branch.map(str::to_owned),
-        task_branch: task_branch.map(str::to_owned),
         allowed_repos: allowed_repos
             .iter()
             .map(|repo| (*repo).to_owned())
@@ -3394,93 +3465,53 @@ fn lease_scope(branch: Option<&str>, task_branch: Option<&str>, allowed_repos: &
 }
 
 #[test]
-fn worker_force_push_takes_the_recorded_task_branch_and_the_checked_out_one() {
+fn a_lease_push_needs_a_known_branch_only_to_name_its_target() {
     let call = |command| ToolCall::Bash { command };
     let table: &[Row<'_>] = &[
+        (None, &[], "git push --force-with-lease origin sand", None),
         (
-            None,
-            None,
-            &[],
-            "git push --force-with-lease origin sand",
-            Some(RuleId::WorkerForcePush),
-        ),
-        (
-            None,
             None,
             &[],
             "git push --force-with-lease",
             Some(RuleId::WorkerForcePush),
         ),
         (
-            Some("sand"),
-            Some("sand"),
+            Some("HEAD"),
             &[],
-            "git push --force-with-lease",
-            None,
-        ),
-        (
-            Some("other"),
-            Some("sand"),
-            &[],
-            "git push --force-with-lease",
-            None,
-        ),
-        (
-            Some("other"),
-            Some("sand"),
-            &[],
-            "git push --force-with-lease origin other",
-            None,
-        ),
-        (
-            Some("other"),
-            Some("sand"),
-            &[],
-            "git push --force-with-lease origin third",
+            "git push --force-with-lease origin HEAD",
             Some(RuleId::WorkerForcePush),
+        ),
+        (
+            Some("HEAD"),
+            &[],
+            "git push --force-with-lease origin HEAD:sand",
+            None,
         ),
         (
             Some("master"),
-            Some("sand"),
             &[],
             "git push --force-with-lease origin HEAD",
             Some(RuleId::WorkerDefaultBranch),
         ),
         (
-            Some("other"),
             Some("sand"),
-            &[],
-            "git push --force-with-lease origin HEAD",
-            None,
-        ),
-        (
-            Some("other"),
-            Some("sand"),
-            &[],
-            "git push --force-with-lease origin sand",
-            None,
-        ),
-        (
-            Some("sand"),
-            None,
             &["Ivan091/me-sim"],
             "git push --force-with-lease origin sand",
             None,
         ),
         (
             Some("sand"),
-            None,
             &["Ivan091/me-sim"],
             "git push --force-with-lease fork sand",
             Some(RuleId::WorkerPushRepo),
         ),
     ];
-    for (branch, task_branch, repos, command, expected) in table {
-        let scope = lease_scope(*branch, *task_branch, repos);
+    for (branch, repos, command, expected) in table {
+        let scope = lease_scope(*branch, repos);
         assert_eq!(
             rule(&check_tool(&scope, &call(command))),
             *expected,
-            "{command} on {branch:?} for {task_branch:?}"
+            "{command} on {branch:?}"
         );
     }
 }

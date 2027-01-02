@@ -5018,7 +5018,7 @@ fn assert_refused(w: &mut World, tool: &str, input: &Value, rule: &str) {
 }
 
 #[test]
-fn the_six_promoted_rules_refuse_the_call() {
+fn the_seven_promoted_rules_refuse_the_call() {
     let merge = json!({ "command": "gh pr merge 5 --squash" });
     for rule in [
         "worker-edit-outside",
@@ -5027,6 +5027,7 @@ fn the_six_promoted_rules_refuse_the_call() {
         "merge-ask-unanswered",
         "merge-auto-comment",
         "worker-fable",
+        "worker-force-push",
     ] {
         let mut w = world("", false);
         w.start();
@@ -5036,6 +5037,7 @@ fn the_six_promoted_rules_refuse_the_call() {
                 let path = outside.display().to_string();
                 ("Write", json!({ "file_path": path, "content": "x" }))
             }
+            "worker-force-push" => ("Bash", json!({ "command": "git push -f origin sand" })),
             "worker-default-branch" => {
                 w.git = FixedGit::on("master");
                 ("Bash", json!({ "command": "git commit -m x" }))

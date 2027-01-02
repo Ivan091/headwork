@@ -129,6 +129,13 @@ for a Windows-only cmdlet, which the guard reads. The desk's and the console's P
 `2027-01-02-enforce-<rule-id>.md`).
 
 - `worker-edit-outside`: an edit tool writes outside the worker's writable folders.
+- `worker-force-push` (since 2027-01-02, item #1177, `docs/decisions/2027-01-02-enforce-worker-force-push.md`): a plain
+  force (`--force`, `-f`, a `+refspec`, `--mirror`, `--prune`); a push, a force or an alias with `-c`, `--config-env` or
+  `GIT_CONFIG*`; a forced push whose remote, refspec or option comes from a variable or a substitution (the expected commit
+  of `--force-with-lease=<branch>:<commit>` may); a wide lease push (`--all`, `--tags`, `--delete`, a `*`, `:` or `:branch`
+  refspec) or one with an option that changes what is pushed; and a lease push with no refspec or `HEAD` while no branch is
+  known, unless the line ran `git rebase --continue` first. `--force-with-lease` and `--force-if-includes` may rewrite any
+  branch but a default one, which stays with `worker-default-branch`.
 - `worker-default-branch`: a commit on the default branch, and a push that reaches it other than plainly: forced, deleting
   (`:master`, `--delete`), wide from the default branch (`--all`, `--tags`; from a task branch `--all` passes, as before, and
   `--mirror` and `--prune` are `worker-force-push`), with an option that takes a value (`-o`, `--repo`, `--receive-pack`), or to
@@ -188,7 +195,6 @@ word as an argument (`echo do x`) is an argument (`docs/decisions/2026-12-24-def
 | Rule | Note |
 |---|---|
 | `orchestrator-edit`, `orchestrator-git`, `orchestrator-build`, `orchestrator-delivery` | removed on 2026-12-08 with the orchestrator (`docs/decisions/2026-12-08-remove-orchestrator.md`) |
-| `worker-force-push` | |
 | `worker-backlog-cli` | `worker-backlog-cli` lets `headwork backlog list`, `show` and `output list` through for any item, and `output add <id>` only when `<id>` is the one item the worker's task is linked to (no linked item: refused); every other subcommand stays refused (`docs/decisions/2026-12-11-review-preview-pr.md`). It does not fire on a `headwork backlog` command that itself assigns `HEADWORK_HOME` only to literal sandbox homes, on a line whose every `HEADWORK_HOME` write is one (`docs/decisions/2026-12-06-sandbox-tick.md`); a bare `headwork backlog` on the same line still counts. |
 | `reviewer-write`, `explore-write` | `headwork wait --merge` is a merge for them, as `gh pr merge` is |
 | `stop-reported-done` | `Enforce`; a worker that reported `done` and stops: the hook runs the checked close of the `done` tool (`begin_own_close`) and, when it refuses, denies the stop with the refusal (`docs/decisions/2026-12-11-report-done-closes.md`) |
