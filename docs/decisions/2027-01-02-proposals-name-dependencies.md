@@ -22,6 +22,8 @@ being built. In the same period 9 of 14 `Backlog` questions had the user pick ag
   matches an accepted proposal, so the rule is the explorer's: file only what
   the accepted round names; anything else still needs the `Backlog` question.
 - A child of the exploration's epic may not name that epic in `after` or `installed`.
+- Once any round of an exploration was accepted with a go, it has one epic in all: a later `Backlog` answer neither forgets
+  that epic nor allows a second, also when the round never led to one. This narrows "once per pick" for such a task.
 - An item with an open dependency is still not analyzed until the dependency is done.
 
 ## Number
