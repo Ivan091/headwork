@@ -5273,6 +5273,59 @@ fn part_drop_drops_only_the_leads_own_parts() {
 }
 
 #[test]
+fn a_path_only_output_reads_the_tasks_own_worktree_and_nothing_a_link_leads_to() {
+    let mut w = world("", false);
+    w.start();
+    let id = link_item_to_task(&mut w);
+    let tree = w.dir.path().join("demo-sand");
+    let outside = w.dir.path().join("outside");
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(tree.join("report.md"), "from the worktree\n").unwrap();
+    std::fs::write(outside.join("secret.md"), "secret\n").unwrap();
+    let forward = |path: &Path| path.display().to_string().replace('\\', "/");
+    let add = |w: &mut World, path: String| {
+        let identity = worker_identity(w);
+        w.tool(
+            identity,
+            "item_output_add",
+            &json!({ "kind": "report", "title": "Report", "path": path }),
+        )
+    };
+    let inside = forward(&tree.join("report.md"));
+    let (is_error, text) = add(&mut w, inside.clone());
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        w.store.item_outputs(id).unwrap().current[0].body,
+        "from the worktree\n",
+        "the file's text is the body"
+    );
+    assert!(
+        w.store.output_export_hash(&inside).unwrap().is_none(),
+        "the file is only read, not counted as written"
+    );
+    let mut refused = vec![
+        forward(&outside.join("secret.md")),
+        format!("{}/../outside/secret.md", forward(&tree)),
+    ];
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&outside, tree.join("link")).is_ok();
+    #[cfg(windows)]
+    let linked = Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(tree.join("link"))
+        .arg(&outside)
+        .status()
+        .is_ok_and(|status| status.success());
+    assert!(linked, "the link was made");
+    refused.push(forward(&tree.join("link").join("secret.md")));
+    for path in refused {
+        let (is_error, text) = add(&mut w, path.clone());
+        assert!(is_error && text.contains("worktree"), "{path}: {text}");
+    }
+}
+
+#[test]
 fn a_leads_board_lists_only_its_own_project() {
     let mut w = world_in(
         LEADS,

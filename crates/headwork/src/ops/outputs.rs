@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -509,6 +509,30 @@ pub fn file_missing(output: &ItemOutput) -> Option<bool> {
     Some(!Path::new(path).is_file())
 }
 
+/// The file `path` really names, when it lies inside the worktree of the task `task_id`, both with every link and `..`
+/// resolved. `None` for a relative or missing path, no task, a task that works in the main checkout or a file elsewhere.
+fn in_own_worktree(
+    store: &Store,
+    env: &Env<'_>,
+    task_id: Option<i64>,
+    path: &str,
+) -> Result<Option<String>> {
+    let Some(task_id) = task_id else {
+        return Ok(None);
+    };
+    let task = store.task(headwork_store::TaskId(task_id))?;
+    if task.in_main || !Path::new(path).is_absolute() {
+        return Ok(None);
+    }
+    let resolved = |path: &Path| -> Option<PathBuf> { std::fs::canonicalize(path).ok() };
+    let file = resolved(Path::new(path));
+    let root = resolved(&env.task_dir(&task)?);
+    Ok(file
+        .zip(root)
+        .filter(|(file, root)| file.starts_with(root))
+        .map(|(file, _)| file.to_string_lossy().into_owned()))
+}
+
 fn is_symlink(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
 }
@@ -574,7 +598,8 @@ pub fn within_roots(roots: &[GuardPath], path: &str) -> bool {
 ///
 /// A text kind given a path under `[hooks] brief_writable` (or the home's `epics`, `ideas` or `reports` folder) and no body
 /// takes the file's text as its body, and the file counts as written by headwork; a text kind given both a body and a path under
-/// `[hooks] brief_writable` is exported there.
+/// `[hooks] brief_writable` is exported there. A text kind given no body may also name a file in its task's own worktree
+/// (`in_own_worktree`): it is only read, never exported to or counted as written by headwork.
 ///
 /// # Errors
 ///
@@ -586,15 +611,20 @@ pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Res
     if let Some(path) = path {
         super::sandbox::refuse_path(env.home, "an output's file", Path::new(path))?;
     }
+    let mut from_worktree = false;
     let read = match (request.body, path) {
         (None, Some(path)) if carries_text(request.kind) => {
-            if !exportable(env, path) && !home_report(env, path) {
+            if exportable(env, path) || home_report(env, path) {
+                Some(read_text(path)?)
+            } else if let Some(file) = in_own_worktree(store, env, request.task_id, path)? {
+                from_worktree = true;
+                Some(read_text(&file)?)
+            } else {
                 bail!(
-                    "{path} is not under `[hooks] brief_writable` or the home's `epics`, `ideas` or `reports` folder: \
-                     give the text as `body`, or keep the file under a notes folder"
+                    "{path} is not under your task's worktree, `[hooks] brief_writable` or the home's `epics`, `ideas` or \
+                     `reports` folder: give the text as `body`, or keep the file in one of those"
                 );
             }
-            Some(read_text(path)?)
         }
         _ => None,
     };
@@ -625,6 +655,7 @@ pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Res
         export_error: None,
     };
     match path {
+        Some(_) if from_worktree => {}
         Some(path) if read.is_some() => {
             store.record_output_export(path, added.output.id, &content_hash(body))?;
         }
