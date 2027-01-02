@@ -54,6 +54,9 @@ pub struct Next {
     pub nodes: Vec<NodeToRun>,
     /// Nodes still running.
     pub running: usize,
+    /// The findings that wait for a verdict, during a re-check.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<FindingRow>,
     /// What to do next.
     pub next: String,
 }
@@ -352,20 +355,38 @@ fn place(finding: &FindingRow) -> Option<String> {
 ///
 /// # Errors
 ///
-/// Fails when the session runs no review, the review is not running, the flow does not load, or the store fails.
+/// Fails when the session runs no review, the review is neither running nor re-checking, the flow does not load, or the
+/// store fails. During a re-check it changes nothing and lists the findings that wait for a verdict.
 pub fn next(store: &mut Store, env: &Env<'_>, part: &Task) -> Result<Next> {
     let review = open_of_part(store, part)?;
-    if review.state != ReviewState::Running {
-        bail!(
+    match review.state {
+        ReviewState::Running => hand_out(store, env, part, &review),
+        ReviewState::Rechecking => Ok(Next {
+            review: review.id,
+            round: review.round,
+            nodes: Vec::new(),
+            running: 0,
+            waiting: awaiting_verdict(store, &review)?,
+            next: state_hint(review.state).to_owned(),
+        }),
+        ReviewState::Requested
+        | ReviewState::Delivered
+        | ReviewState::Asking
+        | ReviewState::Done
+        | ReviewState::Cancelled
+        | ReviewState::Failed => bail!(
             "review {} is {}: {}",
             review.id,
             review.state,
             state_hint(review.state)
-        );
+        ),
     }
-    let loaded = flow_of(env, part, &review)?;
+}
+
+fn hand_out(store: &mut Store, env: &Env<'_>, part: &Task, review: &ReviewRow) -> Result<Next> {
+    let loaded = flow_of(env, part, review)?;
     let level = review.level;
-    let progress = progress_of(store, env, &loaded, &review)?;
+    let progress = progress_of(store, env, &loaded, review)?;
     let running = progress
         .instances
         .values()
@@ -378,7 +399,7 @@ pub fn next(store: &mut Store, env: &Env<'_>, part: &Task) -> Result<Next> {
         .into_iter()
         .take(room)
         .collect();
-    let target = target_of(env, part, &review, &loaded, progress.active.is_some())?;
+    let target = target_of(env, part, review, &loaded, progress.active.is_some())?;
     let findings = store.review_findings(review.id)?;
     let mut nodes = Vec::with_capacity(take.len());
     for instance in &take {
@@ -402,7 +423,7 @@ pub fn next(store: &mut Store, env: &Env<'_>, part: &Task) -> Result<Next> {
         let ticket = loaded
             .flow
             .shows_ticket(node, &texts)
-            .then(|| ticket_of(store, &review))
+            .then(|| ticket_of(store, review))
             .transpose()?;
         nodes.push(NodeToRun {
             node: node.id.to_string(),
@@ -426,8 +447,8 @@ pub fn next(store: &mut Store, env: &Env<'_>, part: &Task) -> Result<Next> {
             ),
         });
     }
-    store.take_review_nodes(&review, &take)?;
-    let after = progress_of(store, env, &loaded, &review)?;
+    store.take_review_nodes(review, &take)?;
+    let after = progress_of(store, env, &loaded, review)?;
     let now_running = after
         .instances
         .values()
@@ -449,6 +470,7 @@ pub fn next(store: &mut Store, env: &Env<'_>, part: &Task) -> Result<Next> {
         round: review.round,
         nodes,
         running: now_running,
+        waiting: Vec::new(),
         next,
     })
 }
@@ -861,6 +883,20 @@ pub fn resolve(store: &mut Store, env: &Env<'_>, lead: &Task, items: &[Resolve])
     })
 }
 
+/// The findings of `review` that wait for the reviewer lead's re-check: the fixed and the disputed ones.
+fn awaiting_verdict(store: &Store, review: &ReviewRow) -> Result<Vec<FindingRow>> {
+    Ok(store
+        .review_findings(review.id)?
+        .into_iter()
+        .filter(|row| {
+            matches!(
+                row.resolution,
+                Some(Resolution::Fixed | Resolution::Disputed)
+            )
+        })
+        .collect())
+}
+
 /// The reviewer lead's re-check of every fixed or disputed finding.
 ///
 /// # Errors
@@ -879,16 +915,7 @@ pub fn verdict(store: &mut Store, env: &Env<'_>, part: &Task, items: &[Verdict])
     }
     let loaded = flow_of(env, part, &review)?;
     let spec = loaded.flow.level(review.level);
-    let waiting: Vec<FindingRow> = store
-        .review_findings(review.id)?
-        .into_iter()
-        .filter(|row| {
-            matches!(
-                row.resolution,
-                Some(Resolution::Fixed | Resolution::Disputed)
-            )
-        })
-        .collect();
+    let waiting = awaiting_verdict(store, &review)?;
     let missing: Vec<i64> = waiting
         .iter()
         .filter(|row| !items.iter().any(|item| item.id == row.id))

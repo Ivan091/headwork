@@ -5270,6 +5270,98 @@ fn part_drop_drops_only_the_leads_own_parts() {
     let part = part_named(&w, "sand-review");
     assert_eq!(part.state, TaskState::Closed, "the part closed");
     assert_eq!(w.state(), TaskState::Working, "the lead goes on");
+    for state in ["closed", "closing"] {
+        set_task_state(&w, &part, state);
+        let identity = worker_identity(&w);
+        let events = w.events().len();
+        let (is_error, text) = w.tool(identity, "part_drop", &json!({ "name": "review" }));
+        assert!(
+            !is_error && text.contains(&format!("already {state}")),
+            "{text}"
+        );
+        assert_eq!(
+            w.store.task(part.id).unwrap().state.to_string(),
+            state,
+            "the part stays as it was"
+        );
+        assert!(w.events().len() <= events + 1, "nothing is dropped again");
+    }
+}
+
+#[test]
+fn a_path_only_output_reads_the_tasks_own_worktree_and_nothing_a_link_leads_to() {
+    let mut w = world("", false);
+    w.start();
+    let id = link_item_to_task(&mut w);
+    let tree = w.dir.path().join("demo-sand");
+    let outside = w.dir.path().join("outside");
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(tree.join("report.md"), "from the worktree\n").unwrap();
+    std::fs::write(outside.join("secret.md"), "secret\n").unwrap();
+    let forward = |path: &Path| path.display().to_string().replace('\\', "/");
+    let add = |w: &mut World, path: String| {
+        let identity = worker_identity(w);
+        w.tool(
+            identity,
+            "item_output_add",
+            &json!({ "kind": "report", "title": "Report", "path": path }),
+        )
+    };
+    let inside = forward(&tree.join("report.md"));
+    let (is_error, text) = add(&mut w, inside.clone());
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        w.store.item_outputs(id).unwrap().current[0].body,
+        "from the worktree\n",
+        "the file's text is the body"
+    );
+    assert!(
+        w.store.output_export_hash(&inside).unwrap().is_none(),
+        "the file is only read, not counted as written"
+    );
+    let mut refused = vec![
+        forward(&outside.join("secret.md")),
+        format!("{}/../outside/secret.md", forward(&tree)),
+    ];
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&outside, tree.join("link")).is_ok();
+    #[cfg(windows)]
+    let linked = Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(tree.join("link"))
+        .arg(&outside)
+        .status()
+        .is_ok_and(|status| status.success());
+    assert!(linked, "the link was made");
+    refused.push(forward(&tree.join("link").join("secret.md")));
+    for path in refused {
+        let (is_error, text) = add(&mut w, path.clone());
+        assert!(
+            is_error && text.contains("is not under your task's worktree"),
+            "{path}: {text}"
+        );
+    }
+    let (is_error, text) = add(&mut w, forward(&tree.join("reprot.md")));
+    assert!(
+        is_error && text.contains("reading") && !text.contains("is not under"),
+        "a missing file is named as one: {text}"
+    );
+    let main = w.dir.path().join("demo");
+    std::fs::create_dir_all(&main).unwrap();
+    std::fs::write(main.join("report.md"), "from the main checkout\n").unwrap();
+    rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute(
+            "UPDATE tasks SET in_main = 1 WHERE id = ?1",
+            rusqlite::params![w.task.id.0],
+        )
+        .unwrap();
+    let (is_error, text) = add(&mut w, forward(&main.join("report.md")));
+    assert!(
+        is_error && text.contains("is not under"),
+        "a main-only task has no worktree of its own: {text}"
+    );
 }
 
 #[test]
@@ -6477,6 +6569,17 @@ fn level_two_review_with_a_dispute(w: &mut World) -> (Identity, i64) {
 fn a_level_two_dispute_the_reviewer_keeps_stays_a_finding_the_lead_fixes_and_asks_nobody() {
     let mut w = world(REVIEWS, false);
     let (me, id) = level_two_review_with_a_dispute(&mut w);
+    for _ in 0..2 {
+        let (is_error, text) = w.tool(me.clone(), "review_next", &json!({}));
+        assert!(!is_error, "{text}");
+        let listed = json_of(&text);
+        assert_eq!(listed["waiting"].as_array().unwrap().len(), 1, "{text}");
+        assert_eq!(listed["waiting"][0]["id"], id, "{text}");
+        assert!(
+            listed["next"].as_str().unwrap().contains("review_verdict"),
+            "{text}"
+        );
+    }
     let (is_error, text) = w.tool(
         me.clone(),
         "review_verdict",
@@ -6517,6 +6620,11 @@ fn a_level_two_dispute_the_reviewer_keeps_stays_a_finding_the_lead_fixes_and_ask
         json!({ "items": [{ "id": id, "action": "fixed", "note": "fixed in the next commit" }] });
     let (is_error, text) = w.tool(worker_identity(&w), "review_resolve", &fix);
     assert!(!is_error, "{text}");
+    let (is_error, text) = w.tool(me.clone(), "review_next", &json!({}));
+    assert!(!is_error, "{text}");
+    let waiting = json_of(&text)["waiting"].clone();
+    assert_eq!(waiting.as_array().unwrap().len(), 1, "{text}");
+    assert_eq!(waiting[0]["resolution"], "fixed", "{text}");
     let (is_error, text) = w.tool(
         me.clone(),
         "review_verdict",

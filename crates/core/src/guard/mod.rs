@@ -483,6 +483,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str) -> Decision {
     let parsed = commands(line);
     let home = LineHome {
         sandbox: writes_only_sandbox_homes(line, &parsed),
+        plain: is_plain_line(line),
         sessions: 0,
     };
     let home = LineHome {
@@ -662,7 +663,7 @@ fn check_reserved(scope: &Scope, role: Role, behind: &[SimpleCommand]) -> Vec<De
         .iter()
         .filter_map(|command| {
             check_paid(scope, command).or_else(|| match role {
-                Role::Worker => check_admin(scope, command),
+                Role::Worker => check_admin(scope, command, LineHome::default()),
                 Role::Console => console::check_admin(command),
                 Role::Desk => desk::check_admin(scope, command),
             })
@@ -687,7 +688,7 @@ fn check_worker_command(scope: &Scope, command: &SimpleCommand, home: LineHome) 
     if let Some(decision) = check_identity_env(command, home) {
         return decision;
     }
-    if let Some(decision) = check_admin(scope, command) {
+    if let Some(decision) = check_admin(scope, command, home) {
         return decision;
     }
     if !(home.sandbox && assigns_only_sandbox_homes(command))
@@ -883,7 +884,7 @@ fn check_explorer_pr(command: &SimpleCommand) -> Option<Decision> {
 }
 
 /// A worker running an admin command of the headwork CLI, other than closing its own task.
-fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
+fn check_admin(scope: &Scope, command: &SimpleCommand, home: LineHome) -> Option<Decision> {
     let args = headwork_args(command)?;
     if args
         .iter()
@@ -906,6 +907,14 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
         return None;
     }
     if sub == "mcp" && assigns_only_sandbox_homes(command) {
+        return None;
+    }
+    if sub == "tick"
+        && home.sandbox
+        && home.plain
+        && assigns_only_sandbox_homes(command)
+        && plain_tick(args)
+    {
         return None;
     }
     if sub == "install" && scope.may_install {
@@ -935,14 +944,49 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
     ))
 }
 
+/// Whether the line holds none of the characters around which the reader can lose a word the shell keeps: a redirection or
+/// here-document (`<`, `>`), a comment (`#`), an expansion or substitution (`$`, `(`, `)`) or an escape (`\`). Only `2>&1`
+/// standing as a word of its own is let through.
+fn is_plain_line(line: &str) -> bool {
+    let mut rest = line;
+    let mut kept = String::with_capacity(line.len());
+    while let Some((before, after)) = rest.split_once(" 2>&1") {
+        kept.push_str(before);
+        if !(after.is_empty() || after.starts_with([' ', '\t', '\n', '|', ';', '&'])) {
+            kept.push_str(" 2>&1");
+        }
+        rest = after;
+    }
+    kept.push_str(rest);
+    !kept.contains(['<', '>', '#', '$', '(', ')', '\\'])
+}
+
+/// Whether the words of a `headwork tick` are only ones that leave the scheduler alone. A list of what is allowed, not of
+/// `--install` and `--uninstall`: a word the reader cannot resolve (`$FLAG`, `--inst$X`) could become either.
+fn plain_tick(args: &[String]) -> bool {
+    args.iter().all(|arg| {
+        matches!(
+            arg.as_str(),
+            "tick" | "--json" | "--nudge" | "--loop" | "--runs" | "--every-s"
+        ) || arg
+            .strip_prefix("--runs=")
+            .or_else(|| arg.strip_prefix("--every-s="))
+            .unwrap_or(arg)
+            .chars()
+            .all(|c| c.is_ascii_digit())
+    })
+}
+
 /// What a line lets its commands do with `HEADWORK_HOME` ([`check_identity_env`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct LineHome {
     /// Every write of `HEADWORK_HOME` on the line points it at a sandbox home ([`writes_only_sandbox_homes`]).
     sandbox: bool,
     /// How many `HEADWORK_SESSION` writes the line makes in headwork commands that carry a sandbox `HEADWORK_HOME` of their
     /// own ([`sandboxed_session_writes`]); zero unless `sandbox`.
     sessions: usize,
+    /// Whether the words the reader lists for the line are sure to be all the shell passes on ([`is_plain_line`]).
+    plain: bool,
 }
 
 /// A worker's command that changes which session or store the headwork CLI acts for: a headwork command whose line sets

@@ -208,7 +208,7 @@ findings a verify stage rejected stay back), `review_verdict` (fix accepted or r
 `settle_dispute` applies the level: accept, argue back once, keep or cited accept, never ask) and `review_finish`; the lead tool `review_resolve`
 (every waiting finding fixed or disputed, committed, `review-dirty` otherwise; it pins the new HEAD and moves the review
 worktree there). Disputes never ask the user (`docs/review-flows.md`, section 16); the tick settles a review an older build left in `asking`. A lead's `done` is refused while its review is open
-(`review-open`), a reviewer's while its review is not finished (`review-unfinished`), and the stop rule
+(`review-open`). `part_drop` on a part that is `closing` or `closed` says so and changes nothing. A reviewer's `done` is refused while its review is not finished (`review-unfinished`), and the stop rule
 `review-unfinished` holds a reviewer lead with ready nodes (and a free `parallel` slot) or answers to re-check, unless it
 waits on its own background subagents (their hand-back messages and task notices are notices, not new turns:
 `docs/decisions/2026-12-03-subagent-hand-backs-are-notices.md`). A prompt is a notice when, after any leading `<system-reminder>` blocks, it begins with `<agent-message` or `<task-notification`, with or without the `Another Claude session sent a message:` prefix; every `<agent-message from="...">` and every final task id in it ends its background work, and a prompt that starts with `<` and is no notice stores its first 120 characters as `head` on the `prompt` event (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`); closing either task cancels the
