@@ -1144,6 +1144,21 @@ fn an_added_item_takes_the_given_title_or_one_cut_from_its_text() {
 }
 
 #[test]
+fn the_users_own_title_takes_up_to_seventy_characters() {
+    let mut w = world();
+    let env = env!(w);
+    let title = "x".repeat(70);
+    backlog::add(
+        &mut w.store,
+        &env,
+        &titled_request("Mine. In full", Some(&title)),
+    )
+    .unwrap();
+    let items = w.store.backlog_items(&BacklogFilter::default()).unwrap();
+    assert_eq!(items[0].title, title);
+}
+
+#[test]
 fn a_title_over_seventy_characters_adds_nothing() {
     let mut w = world();
     let env = env!(w);

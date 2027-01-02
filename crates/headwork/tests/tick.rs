@@ -13091,3 +13091,51 @@ const fn injection(version: i64) -> headwork_store::Injection<'static> {
         at_start: true,
     }
 }
+
+#[test]
+fn the_tick_sends_a_sidebar_state_again_only_when_its_second_line_changed() {
+    let mut w = world_extra(false, WORKSPACES);
+    w.config.machine.zellij_sidebar = true;
+    let (task, session) = working(&mut w, "sand");
+    w.store
+        .append_event(
+            Actor::Hook,
+            Some(task.id),
+            Some(&session),
+            "prompt",
+            &serde_json::json!({}),
+        )
+        .unwrap();
+    headwork::ops::sidebar::send(&w.store, &w.config, &w.host, w.home.root(), &session);
+    let lines = |w: &World| -> Vec<String> {
+        w.host
+            .shown_states()
+            .into_iter()
+            .map(|(_, state)| state.task)
+            .collect()
+    };
+    let mut cache = TickCache::default();
+    run_pass(&mut w, Pass::Fast, &mut cache);
+    assert_eq!(lines(&w), ["demo \u{b7} building"], "nothing changed");
+    w.store
+        .record_pr(
+            task.id,
+            &PrSeen {
+                repo: "o/r",
+                number: 7,
+                url: "https://github.com/o/r/pull/7",
+                state: "open",
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    for _ in 0..2 {
+        run_pass(&mut w, Pass::Fast, &mut cache);
+        assert_eq!(
+            lines(&w),
+            ["demo \u{b7} building", "demo \u{b7} PR 7 open"],
+            "sent once for the change"
+        );
+    }
+    assert_no_tick_error(&w);
+}

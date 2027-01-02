@@ -10,11 +10,13 @@ use anyhow::{Context, Result, bail};
 use headwork_adapters::host::zellij::{SIDEBAR_PLUGIN_FILE, Sidebar};
 use headwork_adapters::host::{SidebarState, SidebarStatus, SidebarTask, SurfaceId, TerminalHost};
 use headwork_adapters::release::ReleaseSource;
-use headwork_core::{Config, JobState, SessionState};
-use headwork_store::{Store, TaskId};
+use headwork_core::lead::part_label;
+use headwork_core::sidebar::{LinePull, LineWork, sidebar_line};
+use headwork_core::{Config, JobState, REVIEW_KIND, SessionState, TaskShape};
+use headwork_store::{Store, Task, TaskId};
 
 use super::update::sha256_file;
-use super::{slashed, stage_file};
+use super::{slashed, stage_file, title};
 
 /// Where the plugin downloads from.
 pub const PLUGIN_URL: &str =
@@ -32,6 +34,8 @@ const LAYOUT_FILE: &str = "sidebar.kdl";
 const CLIENTS_FILE: &str = "clients.json";
 
 const WAITING_FOLDER: &str = "waiting";
+
+const LINES_FOLDER: &str = "lines";
 
 /// The age in seconds after which background work no longer makes a session look busy: work that never ends by itself,
 /// such as a dev server, stops counting. A registered job has no such limit.
@@ -153,19 +157,69 @@ pub fn state_of(store: &Store, session: &str) -> Result<Option<(SurfaceId, Sideb
         };
         (status, String::new())
     };
-    let project = match task {
-        Some(id) => store.task(id)?.project().as_str().to_owned(),
-        None => String::new(),
+    let (line, project) = match task {
+        Some(id) => {
+            let task = store.task(id)?;
+            (line_of(store, &task)?, task.project().as_str().to_owned())
+        }
+        None => (row.rc_name, String::new()),
     };
     Ok(Some((
         SurfaceId(surface),
         SidebarState {
             status,
             message,
-            task: row.rc_name,
+            task: line,
             project,
         },
     )))
+}
+
+/// The second line of `task`'s session ([`sidebar_line`]); a reviewer's is the line of the task it reviews.
+fn line_of(store: &Store, task: &Task) -> Result<String> {
+    let project = task.project().as_str();
+    if let TaskShape::Part { parent } = task.shape {
+        let reviewed = if task.kind == REVIEW_KIND {
+            store.open_review_of_part(task.id)?
+        } else {
+            None
+        };
+        if let Some(review) = reviewed {
+            return build_line(store, &store.task(review.task_id)?);
+        }
+        let lead = store.task(parent)?;
+        let part = part_label(task.slug().as_str(), lead.slug().as_str());
+        return Ok(sidebar_line(project, &LineWork::Part(part)));
+    }
+    if title::is_analysis(store, task)? {
+        return Ok(sidebar_line(project, &LineWork::Analysis));
+    }
+    build_line(store, task)
+}
+
+fn build_line(store: &Store, task: &Task) -> Result<String> {
+    let review = store
+        .open_review(task.id)?
+        .filter(|review| review.task_id == task.id)
+        .map(|review| (review.state, review.round));
+    let pull = store.recorded_prs(task.id)?.pop().map(|pr| LinePull {
+        number: pr.number,
+        open: pr.state == "open",
+        merged: pr.state == "merged",
+    });
+    let epic = match store.task_items(task.id.0)?.single() {
+        Some(item) => store.backlog_item(item)?.parent,
+        None => None,
+    };
+    Ok(sidebar_line(
+        task.project().as_str(),
+        &LineWork::Build {
+            state: task.state,
+            review,
+            pull,
+            epic,
+        },
+    ))
 }
 
 /// The work `session` waits for: its task's running jobs, then its background work younger than
@@ -205,7 +259,8 @@ fn generic_label(tool: &str) -> &'static str {
 ///
 /// The plugin keeps the lines of work it was told of, even after a snapshot without them; only an idle state drops them.
 /// So the ids shown waiting are kept in a file under the home `root`, and an idle state goes first when one of them is no
-/// longer waited for.
+/// longer waited for. The second line sent is kept the same way, for the tick to send it again when it changes
+/// (`refresh_lines`).
 pub fn send(store: &Store, config: &Config, host: &dyn TerminalHost, root: &Path, session: &str) {
     if !config.machine.zellij_sidebar {
         return;
@@ -235,6 +290,13 @@ pub fn send(store: &Store, config: &Config, host: &dyn TerminalHost, root: &Path
         }
     }
     let sent = host.show_state(&surface, &state).is_ok();
+    let line = line_file(root, session);
+    if matches!(state.status, SidebarStatus::Idle) {
+        drop(std::fs::remove_file(line));
+    } else if sent {
+        drop(std::fs::create_dir_all(folder(root).join(LINES_FOLDER)));
+        drop(std::fs::write(line, &state.task));
+    }
     if !now.is_empty() {
         drop(std::fs::create_dir_all(folder(root).join(WAITING_FOLDER)));
         drop(std::fs::write(&file, now.join("\n")));
@@ -245,6 +307,38 @@ pub fn send(store: &Store, config: &Config, host: &dyn TerminalHost, root: &Path
 
 fn waiting_file(root: &Path, session: &str) -> PathBuf {
     folder(root).join(WAITING_FOLDER).join(session)
+}
+
+fn line_file(root: &Path, session: &str) -> PathBuf {
+    folder(root).join(LINES_FOLDER).join(session)
+}
+
+/// Sends the state again of every session whose second line is no longer the one it was sent, since a stage can change
+/// with no hook: a merge the tick saw, a review round. A session whose line is unchanged costs no call to the host.
+fn refresh_lines(
+    store: &Store,
+    config: &Config,
+    host: &dyn TerminalHost,
+    root: &Path,
+    failed: &mut Vec<(String, anyhow::Error)>,
+) {
+    let Ok(entries) = std::fs::read_dir(folder(root).join(LINES_FOLDER)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(session) = entry.file_name().into_string() else {
+            continue;
+        };
+        match state_of(store, &session) {
+            Ok(Some((_, state))) if !matches!(state.status, SidebarStatus::Idle) => {
+                if std::fs::read_to_string(entry.path()).is_ok_and(|shown| shown != state.task) {
+                    send(store, config, host, root, &session);
+                }
+            }
+            Ok(_) => drop(std::fs::remove_file(entry.path())),
+            Err(error) => failed.push((session, error)),
+        }
+    }
 }
 
 /// Sends the state again of every session shown waiting whose waited-for work changed, since work can end with no hook:
@@ -348,6 +442,7 @@ pub fn resend(
         }
     }
     refresh_waiting(store, config, host, root)?;
+    refresh_lines(store, config, host, root, &mut failed);
     if current != previous {
         drop(std::fs::create_dir_all(folder(root)));
         drop(std::fs::write(&file, serde_json::to_string(&current)?));

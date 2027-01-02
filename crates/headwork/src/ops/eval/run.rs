@@ -1,6 +1,7 @@
 //! One run of one case: a fresh eval home with its forge and project, the case's items started, the tick and the scripted
 //! user until they settle, then the score.
 
+use headwork_core::names::file_name_of;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -376,7 +377,7 @@ fn hand_over(
     let filed = match (delivery.session.as_deref(), dialogs) {
         (None, _) => None,
         (Some(session), None) => Some(write_whole(
-            &home.join(ANSWERS_DIR).join(session),
+            &home.join(ANSWERS_DIR).join(file_name_of(session)),
             &delivery.answer,
         )),
         (Some(session), Some(dialogs)) => {

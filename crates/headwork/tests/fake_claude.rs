@@ -22,6 +22,7 @@ use headwork_adapters::host::process::ProcessHost;
 use headwork_adapters::host::{Key, TerminalHost as _};
 use headwork_adapters::runtime::{ENV_CLAUDE_TOKEN, ENV_EVAL_TOKEN, ENV_ROLE, ENV_SESSION};
 use headwork_adapters::spawn::Logged;
+use headwork_core::names::file_name_of;
 use headwork_core::watch::{PromptState, prompt_state};
 use headwork_core::{Actor, AskKind, SessionState, TaskState};
 use headwork_store::{EventFilter, NewAsk, Store, TaskId, all_models};
@@ -465,14 +466,18 @@ fn a_live_token_stays_out_of_output_and_files() {
         "tool_input": { "questions": [{ "question": "Which unit?" }] },
     });
     let answers = home.join("answers");
-    let asked = answers.join(format!("{}.asked.json", session.rc_name));
+    let asked = answers.join(format!("{}.asked.json", file_name_of(&session.rc_name)));
     let dialog = piped(
         in_session(&["eval", "answer-dialog"]),
         &call.to_string(),
         || {
             wait_for(&home, "questions of the dialog", || asked.is_file());
             let handed = serde_json::json!({ "ask": ask, "answers": { "Which unit?": "minutes" } });
-            std::fs::write(answers.join(&session.rc_name), handed.to_string()).unwrap();
+            std::fs::write(
+                answers.join(file_name_of(&session.rc_name)),
+                handed.to_string(),
+            )
+            .unwrap();
         },
     );
     assert!(

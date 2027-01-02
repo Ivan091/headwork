@@ -886,11 +886,13 @@ impl Store {
 
     /// Finds a task by `<project>-<slug>` or `<project>/<slug>`: the live one, else the newest closed one. A bare slug
     /// (the shown name, `names::shown_name`) names the one live task with it, else the newest closed one when exactly
-    /// one project has it.
+    /// one project has it. Else the name a session of the task shows (`sessions.rc_name`): the one live task that showed
+    /// it, else the newest closed one; a dropped or failed task is not found by it.
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::AmbiguousSlug`] for a bare slug of several projects, or a read error.
+    /// Returns [`StoreError::AmbiguousSlug`] for a bare slug of tasks of several projects, or a shown name of several live
+    /// tasks, or a read error.
     pub fn find_task(&self, name: &str) -> Result<Option<Task>, StoreError> {
         let projects = self.projects()?;
         if let Some(name) = TaskName::resolve(name, projects.iter().map(|project| &project.name))
@@ -908,10 +910,42 @@ impl Store {
         {
             return task.into_task().map(Some);
         }
-        let Ok(slug) = Slug::new(name) else {
-            return Ok(None);
-        };
-        self.find_task_by_slug(slug.as_str())
+        if let Ok(slug) = Slug::new(name)
+            && let Some(task) = self.find_task_by_slug(slug.as_str())?
+        {
+            return Ok(Some(task));
+        }
+        self.find_task_by_shown_name(name)
+    }
+
+    fn find_task_by_shown_name(&self, shown: &str) -> Result<Option<Task>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {TASK_COLUMNS} FROM tasks
+             WHERE id IN (SELECT task_id FROM sessions WHERE rc_name = ?1) ORDER BY id DESC"
+        ))?;
+        let mut tasks = Vec::new();
+        for raw in statement.query_map(params![shown], RawTask::read)? {
+            tasks.push(raw?.into_task()?);
+        }
+        let (live, over): (Vec<Task>, Vec<Task>) = tasks.into_iter().partition(|task| {
+            !matches!(
+                task.state,
+                TaskState::Closed | TaskState::Dropped | TaskState::Failed
+            )
+        });
+        if live.len() > 1 {
+            let mut names: Vec<String> = live.iter().map(|task| task.name.to_string()).collect();
+            names.sort();
+            names.dedup();
+            return Err(StoreError::AmbiguousSlug {
+                slug: shown.to_owned(),
+                candidates: names.join(", "),
+            });
+        }
+        Ok(live.into_iter().next().or_else(|| {
+            over.into_iter()
+                .find(|task| task.state == TaskState::Closed)
+        }))
     }
 
     fn find_task_by_slug(&self, slug: &str) -> Result<Option<Task>, StoreError> {

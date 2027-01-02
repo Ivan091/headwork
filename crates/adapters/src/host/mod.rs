@@ -445,7 +445,7 @@ pub struct SidebarState {
     pub status: SidebarStatus,
     /// The question it waits on; empty otherwise.
     pub message: String,
-    /// The session's shown name.
+    /// The second line: project, stage and pull request or epic; a session of no task has its shown name here.
     pub task: String,
     /// Its project; empty for a session of none.
     pub project: String,

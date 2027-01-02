@@ -123,10 +123,10 @@ pub enum StoreError {
     /// A live task already has the name.
     #[error("a live task `{0}` already exists")]
     NameTaken(String),
-    /// A bare slug names tasks of several projects.
-    #[error("the slug `{slug}` is ambiguous: {candidates}; name one as <project>-<slug>")]
+    /// A bare slug names tasks of several projects, or a shown name several live tasks.
+    #[error("`{slug}` is ambiguous: {candidates}; name one as <project>-<slug>")]
     AmbiguousSlug {
-        /// The slug.
+        /// The slug or shown name.
         slug: String,
         /// The full names it could mean, comma separated.
         candidates: String,

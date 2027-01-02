@@ -632,8 +632,9 @@ pub struct LayoutConfig {
     /// The most panes headwork splits a workspace into before workers stack as tabs; above 4 it acts as 4, since no pane
     /// is cut smaller than a quarter.
     pub panes: NonZeroU32,
-    /// The title of a worker's pane or tab. `{shown}` is the name shown in the Claude app (the slug, or `<project>-<slug>`
-    /// on a clash), `{slug}` the slug, `{name}` is `<project>-<slug>`, `{role}` the kind of session (`lead`, `part`,
+    /// The title of a worker's pane or tab. `{shown}` is the name shown in the Claude app (the item's number and title,
+    /// such as `1176 Enforce six ready guard rules`; for a task with no item the slug, or `<project>-<slug>` on a
+    /// clash), `{slug}` the slug, `{name}` is `<project>-<slug>`, `{role}` the kind of session (`lead`, `part`,
     /// `reviewer` or `worker`), `{model}` the model, `{effort}` the effort word, or `?` when it is unknown, `{title}` the title of the
     /// item the task works on, empty when it has none.
     #[serde(skip_serializing)]
@@ -650,7 +651,7 @@ pub struct TitleFacts<'a> {
     pub name: &'a str,
     /// The task's slug.
     pub slug: &'a str,
-    /// The shown name: the slug, or the full name when another project's live task has the slug.
+    /// The shown name: the item's number and title, or, with no item, the slug (the full name on a clash).
     pub shown: &'a str,
     /// The kind of session.
     pub role: &'a str,

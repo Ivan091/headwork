@@ -107,7 +107,7 @@ with a vertical divider, later workers stack as tabs, and a closed worker's pane
 A larger limit stays rows first because only rows first reaches the grid (`docs/history/decisions.md`, 2026-11-19, two panes
 side by side).
 
-`mode = "workspaces"` gives every worker a workspace of its own, titled with the task's shown name (the slug; `<project>-<slug>` when a live task of another project has the same slug) and
+`mode = "workspaces"` gives every worker a workspace of its own, titled with the task's shown name (the item's number and title; with no item the slug, or `<project>-<slug>` when a live task of another project has the same slug; the slug always with `zellij_sessions = "task"`) and
 holding one full-screen pane: no splits, no stacked tabs, and the workspace closes with its worker. Workers opened
 earlier in a project workspace stay where they are. A worker opens a short-lived helper session of its own (a separate
 program in the terminal host, not an `Agent` subagent) with the `helper_tab` MCP tool: always a new tab in its own workspace, labelled
@@ -168,7 +168,7 @@ The policy comes from the flow audit of 2026-12-02 (section 5, backlog #393).
 
 ## Pane titles
 
-Each worker's pane or tab is titled with its shown name (the slug, `docs/decisions/2026-12-19-short-session-names.md`), from `title` (default `{shown}`; `{name}` (`<project>-<slug>`), `{slug}`, `{role}` (`lead`, `part`, `reviewer` or `worker`), `{model}` and `{effort}` also work), set
+Each worker's pane or tab is titled with its shown name (the item's number and title, else the slug, `docs/decisions/2027-01-02-readable-session-names.md`), from `title` (default `{shown}`; `{name}` (`<project>-<slug>`), `{slug}`, `{role}` (`lead`, `part`, `reviewer` or `worker`), `{model}` and `{effort}` also work), set
 when the pane opens, re-asserted by every tick, and by `headwork retitle [<name>]` on demand. The effort is the stored
 one, else the level Claude's settings give the model (`ops/effort.rs`), else `medium`; spawn stores it. `?` shows only when
 it cannot be told. See `docs/history/decisions.md` (2026-11-14, pane titles).
@@ -972,7 +972,9 @@ run fail, and `Repo::comment` adds a comment.
 init` installs only `gh`): without it a spawn over the home starts the real `claude` found later on `PATH`, with the home's own
 empty Claude folder and no login.
 
-It reads `<home>/scripts/<session name>.toml`, the `-n` name it was started with, else `<home>/scripts/default.toml`. Each
+It reads `<home>/scripts/<session name>.toml`, the `-n` name it was started with, else `<home>/scripts/default.toml`. In the
+name of a script or an answer file (`<home>/answers/<session name>`) spaces and the characters a file name refuses are `-`.
+Each
 `[[session]]` is one launch of that name, in order, counted in `<name>.launches`; a launch past the last plays the last.
 
 ```toml

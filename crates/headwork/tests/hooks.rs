@@ -6146,6 +6146,7 @@ stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nle
         "- `verify`, model sonnet, after",
         "`review_next`",
         "`demo-sand`",
+        "- The implementing lead: `sand` (your `SendMessage` address for it).",
     ] {
         assert!(
             brief.contains(wanted),
@@ -12577,7 +12578,7 @@ fn hooks_send_the_sidebar_each_change_of_the_session() {
     assert_eq!(Some(surface.as_str()), row.host_surface.as_deref());
     assert_eq!(
         (state.task.as_str(), state.project.as_str()),
-        (row.rc_name.as_str(), "demo")
+        ("demo \u{b7} building", "demo")
     );
 }
 

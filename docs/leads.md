@@ -52,12 +52,13 @@ extra. A task the orchestrator spawns gets `lead = 1`; a part gets `lead = 0` an
 ## 2. Placement: one workspace per task, sessions as tabs
 
 The user chose tabs in one workspace over workspace groups (2026-11-21, `docs/history/decisions.md`). Each lead task gets a
-workspace of its own titled with the task's shown name (the slug, `docs/decisions/2026-12-19-short-tab-titles.md`). The lead opens in it full-screen, replacing the
+workspace of its own titled with the task's shown name (`docs/decisions/2027-01-02-readable-session-names.md`). The lead opens in it full-screen, replacing the
 fresh workspace's shell, as `mode = "workspaces"` does today. Every part and every helper opens as a new tab of that
-workspace (`Target::Tab`), with no splits. The workspace and the lead's tab carry the task name; a part's tab shows only
+workspace (`Target::Tab`), with no splits. The workspace and the lead's tab carry the task's shown name (`sessions.rc_name`: `<id> <title>` for a task with an item,
+`a<id> …` for an analysis; the slug or full task name only for a task with no item); a part's tab shows only
 the part (`review`), since the workspace title already names the task: `part_title`, default `{part}`, with
-`{name}`, `{slug}`, `{shown}`, `{role}`, `{model}`, `{effort}` and `{title}` as in `title`. So the workspace `headwork-lead-groups-plan` holds the tabs
-`headwork-lead-groups-plan`, `review`, `render`.
+`{name}`, `{slug}`, `{shown}`, `{role}`, `{model}`, `{effort}` and `{title}` as in `title`. So the workspace `1176 Enforce six ready guard rules` holds the
+tabs `1176 Enforce six ready guard rules`, `review`, `render`.
 
 This placement holds for lead tasks whatever `[layout] mode` says, because a task's sessions must stay together. The
 `panes` grid and `tabs` mode stay for tasks spawned with `lead = 0` (none now that leads are always on).
@@ -184,7 +185,8 @@ before new tasks start. The lead holds its own slot while it waits for its parts
 
 **Names.** A part's slug is `<lead-slug>-<part>` (`lead-groups-plan-review`), so its task name, worktree and branch show
 whose it is, and the live-name uniqueness check stays as it is. Its tab shows only `<part>` (section 2); its address
-(`-n` name, `SendMessage` target) stays the full `<project>-<lead-slug>-<part>`.
+(`-n` name, `SendMessage` target) is its shown name: `r<id> <title>` for the first review part, `<id> <part>: <title>` for
+any other, and the slug or full task name only when the lead has no item.
 
 **Rules and grants.**
 
@@ -204,7 +206,8 @@ whose it is, and the live-name uniqueness check stays as it is. Its tab shows on
 
 ## 6. Messages between them
 
-The lead's address is its task name (its `-n` name and Remote Control name). A part's `SendMessage` to `{parent}`
+The lead's address is its shown name (`sessions.rc_name`, its `-n` name and Remote Control name): `<id> <title>`, or `a<id> <title>` for an
+analysis, or the slug or full task name for a task with no item. A part's `SendMessage` to `{parent}`
 reaches it like any session. The orchestrator gets: `report` rows (store) for every state change, and one `SendMessage`
 line when the task finishes or fails. This is the "task x is finished successfully" line the user hears.
 
@@ -217,7 +220,8 @@ line when the task finishes or fails. This is the "task x is finished successful
 5. A lead's close is refused while a part runs; only the user's forced close ends the parts first.
 6. Parts in another project go through a new task. Superseded since 2026-12-07: a lead proposes it with
    `backlog_add`, and the analysis runner picks it up.
-7. A part's tab shows only the part (`review`), not the full task name; its session address stays the full name.
+7. A part's tab shows only the part (`review`), not the full task name; its session address stays the full name. Superseded
+   since 2027-01-02: the address is the shown name (section 6).
 
 ## 8. Milestones (worker-days, one worker each)
 

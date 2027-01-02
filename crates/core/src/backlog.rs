@@ -99,6 +99,14 @@ pub enum BacklogError {
         /// What is wrong with it.
         problem: &'static str,
     },
+    /// A title a worker session wrote is longer than [`AGENT_TITLE`] characters.
+    #[error(
+        "the title is {length} characters; a title an agent writes is at most {AGENT_TITLE}: shorten it"
+    )]
+    LongAgentTitle {
+        /// How many characters it had.
+        length: usize,
+    },
 }
 
 const fn invalid(field: &'static str, problem: &'static str) -> BacklogError {
@@ -330,6 +338,24 @@ pub fn check_title(title: &str) -> Result<String, BacklogError> {
         Err(invalid("title", "is longer than 70 characters"))
     } else {
         Ok(title.to_owned())
+    }
+}
+
+/// The longest title an agent writes, in characters, so that a session name carries it whole
+/// ([`crate::names::item_session_name`]). The user's own titles take [`MAX_TITLE`].
+pub const AGENT_TITLE: usize = 34;
+
+/// Checks the length of a title a worker session writes, trimmed.
+///
+/// # Errors
+///
+/// Returns [`BacklogError::LongAgentTitle`] for a title longer than [`AGENT_TITLE`] characters.
+pub fn check_agent_title(title: &str) -> Result<(), BacklogError> {
+    let length = title.trim().chars().count();
+    if length > AGENT_TITLE {
+        Err(BacklogError::LongAgentTitle { length })
+    } else {
+        Ok(())
     }
 }
 
@@ -726,6 +752,18 @@ mod tests {
 
     fn one(text: &str) -> BacklogDraft {
         BacklogDraft::from_line("p", text)
+    }
+
+    #[test]
+    fn an_agents_title_is_at_most_34_characters() {
+        assert_eq!(
+            check_agent_title(&format!("  {}  ", "ž".repeat(34))),
+            Ok(())
+        );
+        assert_eq!(
+            check_agent_title(&"x".repeat(35)),
+            Err(BacklogError::LongAgentTitle { length: 35 })
+        );
     }
 
     #[test]
