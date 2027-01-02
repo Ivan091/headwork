@@ -342,6 +342,43 @@ fn finished_items_of_two_days_are_listed_and_all_older_ones_counted() {
     );
 }
 
+/// Whether the item has an entry of its own: a row, an "after" note, or a place in a parked epic's "with" list.
+fn has_own_entry(text: &str, id: i64) -> bool {
+    let number = format!("#{id}");
+    text.contains(&format!("| **{number}**"))
+        || text.contains(&format!("{number} after #"))
+        || text
+            .split("(with ")
+            .skip(1)
+            .filter_map(|rest| rest.split_once(')'))
+            .any(|(folded, _)| folded.split(' ').any(|word| word == number))
+}
+
+#[test]
+fn an_item_listed_only_as_parked_after_a_chart_has_its_own_entry() {
+    let mut input = empty();
+    input.items = (100..=104).map(item).collect();
+    input.items[2].epic = true;
+    input.items[1].parent = Some(102);
+    input.items[1].waits = vec![100];
+    input.items[4].parent = Some(102);
+    input.items[4].waits = vec![100, 100];
+    input.items[3].blocked = Some((BlockReason::Decision, None));
+    let text = render(&input);
+    assert!(text.contains("```mermaid"), "{text}");
+    assert!(
+        section(&text, "⏸️ Parked").contains("| **#103** | item 103 | your decision |"),
+        "{text}"
+    );
+    for line in &input.items {
+        assert!(
+            has_own_entry(&text, line.id),
+            "#{} missing in {text}",
+            line.id
+        );
+    }
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent random facts of one item"
@@ -423,16 +460,7 @@ proptest! {
         let input = built(&seeds);
         let text = render(&input);
         for line in &input.items {
-            let listed = text
-                .split("\n```mermaid")
-                .next()
-                .unwrap()
-                .contains(&format!("#{}", line.id));
-            prop_assert!(listed, "#{} missing in {}", line.id, text);
-            let shown = text.contains(&format!("| **#{}**", line.id))
-                || text.contains(&format!("(with #{}", line.id))
-                || text.contains(&format!(" #{}", line.id));
-            prop_assert!(shown, "#{} missing in {}", line.id, text);
+            prop_assert!(has_own_entry(&text, line.id), "#{} missing in {}", line.id, text);
         }
         for (heading, word) in [
             ("🔴 Needs you", "need you"),
