@@ -332,7 +332,7 @@ pub fn finish(
     refuse_open_proposals(store, analyzer, pick, report)?;
     let accepted = pick.is_none()
         && verdict == Verdict::Reject
-        && super::proposals::accepted_go(store, analyzer.task, item.id)?;
+        && super::proposals::accepted_go(store, analyzer.task, Some(item.id))?;
     let closing = closing.filter(|_| pick.is_none());
     apply_follow_ups(store, env, analyzer, accepted, follow_ups)?;
     if let Some(other) = duplicate.filter(|_| pick.is_none()) {
@@ -506,7 +506,7 @@ fn apply_follow_ups(
     if follow_ups.is_empty() {
         return Ok(());
     }
-    if !closes && !super::proposals::accepted_go(store, analyzer.task, analyzer.item)? {
+    if !closes && !super::proposals::accepted_go(store, analyzer.task, Some(analyzer.item))? {
         bail!(
             "`follow_ups` carry out proposals the user accepted: no accepted round was found, so put them to the user first"
         );

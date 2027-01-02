@@ -298,7 +298,6 @@ fn a_proposal_is_a_plain_item_for_an_agent() {
     for arguments in [
         json!({ "project": "demo", "text": "x", "epic": true }),
         json!({ "project": "demo", "text": "x", "parent": 1 }),
-        json!({ "project": "demo", "text": "x", "after": [1] }),
         json!({ "project": "demo", "text": "x", "owner": "user" }),
     ] {
         let (is_error, text) = w.worker_tool("demo-lead", "backlog_add", &arguments);
@@ -306,6 +305,62 @@ fn a_proposal_is_a_plain_item_for_an_agent() {
     }
     let left = w.store.backlog_items(&BacklogFilter::default()).unwrap();
     assert_eq!(left.len(), 0, "{left:?}");
+}
+
+#[test]
+fn a_lead_and_a_part_propose_items_that_wait_for_others_of_any_project() {
+    let mut w = world();
+    let lead = lead_task(&mut w, "lead", headwork_core::TaskShape::Lead);
+    lead_task(
+        &mut w,
+        "lead-part",
+        headwork_core::TaskShape::Part { parent: lead.id },
+    );
+    let other = w.add_item("other-project", "First");
+    let own = w.add_item("headwork", "Second");
+    for (task, field, dep) in [
+        ("demo-lead", "after", other),
+        ("demo-lead-part", "after", own),
+        ("demo-lead", "installed", own),
+    ] {
+        let mut arguments = json!({ "project": "demo", "text": format!("{task} {field}") });
+        arguments[field] = json!([dep]);
+        let (is_error, text) = w.worker_tool(task, "backlog_add", &arguments);
+        assert!(!is_error, "{text}");
+        let item = w
+            .store
+            .backlog_items(&BacklogFilter::default())
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(item.deps, [dep], "{arguments}");
+        assert_eq!(
+            item.draft.status.block().map(|block| block.reason),
+            Some(BlockReason::Depends),
+            "{arguments}"
+        );
+    }
+}
+
+#[test]
+fn a_proposal_naming_a_cancelled_or_uninstallable_dependency_says_what_to_do() {
+    let mut w = world();
+    lead_task(&mut w, "lead", headwork_core::TaskShape::Lead);
+    let gone = w.add_item("demo", "Gone");
+    let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(gone, &cancel).unwrap();
+    let elsewhere = w.add_item("demo", "Elsewhere");
+    for (field, dep, want) in [
+        ("after", gone, "name the open item that replaces it"),
+        ("installed", elsewhere, "name it in `after` instead"),
+    ] {
+        let mut arguments = json!({ "project": "demo", "text": "Waits" });
+        arguments[field] = json!([dep]);
+        let (is_error, text) = w.worker_tool("demo-lead", "backlog_add", &arguments);
+        assert!(is_error && text.contains(want), "{arguments}: {text}");
+    }
+    let left = w.store.backlog_items(&BacklogFilter::default()).unwrap();
+    assert_eq!(left.len(), 2, "{left:?}");
 }
 
 fn draft(project: &str, text: &str) -> BacklogDraft {

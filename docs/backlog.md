@@ -67,11 +67,13 @@ as a backlog line is read (date groups become the fields, a `For you:` prefix th
 refuse what is left with the reason; the store refuses it too.
 
 The user changes items in the console or with `headwork backlog` (the orchestrator's `backlog_*` MCP tools were removed on 2026-12-08). Workers have no `backlog_*` tool, except an explorer (a task of kind `explore`, not a part):
-it has a narrow `backlog_add` that adds only what the user picked in its `Backlog` ask (`backlog-unasked`
-otherwise), logs `backlog-added` with its task and appends ` Source: <report>, task <name>` (`docs/decisions/2026-11-27-explore-kind.md`).
-It may also create one epic for its picks (`epic`, once per pick, not counted against them, related `See also` to its own item) and
+it has a narrow `backlog_add` that adds only what the user picked in its `Backlog` ask, or, when its newest proposals
+round is accepted in full with nothing open, what that round names, with no pick (`backlog-unasked` otherwise; headwork cannot
+match an add to a proposal, so the rules say to file only what the round names), logs `backlog-added` with its task and appends ` Source: <report>, task <name>` (`docs/decisions/2026-11-27-explore-kind.md`).
+It may also create one epic for its picks (`epic`, once per pick, not counted against them, related `See also` to its own item;
+an accepted round needs no pick for it either) and
 set it as the `parent` of its items (`docs/decisions/2026-12-08-explorer-creates-epic.md`).
-A lead or a part (not one of an exploration) also has `backlog_add`, whose add is a proposal: a plain item for an agent (no epic, parent, `after` or owner `user`), unblocked in the backlog with a note naming the proposing task and its item (a part's lead's), and the event `item-proposed`, with no cap; the analysis runner picks it up and its grill is the user's gate (`docs/decisions/2026-12-20-proposals-go-to-analysis.md`).
+A lead or a part (not one of an exploration) also has `backlog_add`, whose add is a proposal: a plain item for an agent (no epic, parent or owner `user`), in the backlog (blocked `depends` while an item named in `after` or `installed` is not done) with a note naming the proposing task and its item (a part's lead's), and the event `item-proposed`, with no cap; the analysis runner picks it up and its grill is the user's gate (`docs/decisions/2026-12-20-proposals-go-to-analysis.md`).
 An epic explorer (section 12) also has the `plan_*` tools: `plan_add` adds its epic's children with no pick cap, and
 `plan_add` with `after`, `plan_depend` and `plan_undepend` order them. `backlog_analyze` on an epic spawns that explorer
 (section 15).
@@ -437,9 +439,10 @@ user once, naming the waiting items and the `headwork backlog undepend <id> --on
 
 A block that is not `depends`, `dep_cancelled` or `dep_paused` is never lifted by a dependency: a `decision` or `event` block stays until it is lifted by hand, and then the dependencies are settled.
 The user change dependencies (`backlog depend`, `backlog undepend`, `backlog add --after`, and the
-tools `backlog_depend`, `backlog_undepend`, `backlog_add` with `after`); an epic explorer orders its own epic's children
-(`plan_add` with `after`, `plan_depend`, `plan_undepend`, section 12); any other worker is refused, and an exploration's
-`backlog_add` adds plain items, plus one epic for its picks and that epic as `parent`; never a dependency.
+tools `backlog_depend`, `backlog_undepend`, `backlog_add` with `after`). A lead, a part or an exploration names dependencies only
+on the item it adds (`backlog_add` with `after` or `installed`), of any project; an epic explorer orders its own epic's children
+(`plan_add` with `after`, `plan_depend`, `plan_undepend`, section 12); any other worker is refused. An exploration never
+sets an epic's parent.
 
 ### Epics
 

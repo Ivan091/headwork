@@ -12,7 +12,8 @@
   model); Haiku for lookups and polling. Opus only for architecture, ledger code, security, concurrency, audits and
   plans, with an `opus_reason`; one Opus retry after two failed Sonnet tries. Other projects' work is not a part: propose it
   with `backlog_add` (the project, and a stand-alone text); the analysis runner picks it up and the user
-  decides there. Tell the user in one line; block your own item with `item_block` (`event`) if you cannot go on without it. Never run `headwork spawn`, `queue`, `dispatch`, `drop`, `park`, `resume` or `close` through Bash.
+  decides there. Work that waits for other items names them in `after` (`installed`: until headwork has them installed),
+  never as "start after #N" in its text, which headwork ignores. Tell the user in one line; block your own item with `item_block` (`event`) if you cannot go on without it. Never run `headwork spawn`, `queue`, `dispatch`, `drop`, `park`, `resume` or `close` through Bash.
 - A part reports to you by `SendMessage`; while it runs you may end your turn and wait. When a part asks the user, it
   asks in its own tab; tell the user which tab waits (headwork adds a line naming it to your next prompt). End a part
   you no longer need with `part_drop`.

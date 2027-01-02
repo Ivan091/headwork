@@ -8374,7 +8374,7 @@ fn a_quoted_comma_joined_multiselect_answer_counts_as_picks() {
 }
 
 #[test]
-fn an_explorer_adds_no_dependency_and_no_parent_but_its_own_epic() {
+fn an_explorer_adds_dependencies_and_no_parent_but_its_own_epic() {
     let mut w = explore_world();
     w.start();
     let identity = worker_identity(&w);
@@ -8385,7 +8385,7 @@ fn an_explorer_adds_no_dependency_and_no_parent_but_its_own_epic() {
     );
     assert!(is_error && text.contains("backlog-unasked"), "{text}");
     answer_backlog(&mut w, "Guard x, Fix y");
-    for extra in [json!({ "parent": 1 }), json!({ "after": [1] })] {
+    for extra in [json!({ "parent": 1 }), json!({ "after": [999] })] {
         let mut arguments = json!({ "project": "demo", "text": "Guard x." });
         arguments
             .as_object_mut()
@@ -8396,6 +8396,26 @@ fn an_explorer_adds_no_dependency_and_no_parent_but_its_own_epic() {
     }
     let (is_error, text) = add_item(&mut w, "Guard x.");
     assert!(!is_error, "the picks are still unused: {text}");
+    let first = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap()
+        .pop()
+        .unwrap();
+    let (is_error, text) = w.tool(
+        identity,
+        "backlog_add",
+        &json!({ "project": "other-project", "text": "Fix y.", "after": [first.id] }),
+    );
+    assert!(!is_error, "{text}");
+    let second = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(second.deps, [first.id]);
+    assert!(second.draft.status.block().is_some(), "{second:?}");
 }
 
 #[test]
@@ -8493,15 +8513,10 @@ fn an_explorers_epic_is_related_to_its_own_item_and_a_new_pick_allows_a_new_epic
     let identity = worker_identity(&w);
     let epic_args = json!({ "project": "demo", "text": "Group.", "epic": true });
     answer_backlog(&mut w, "Guard x");
-    for extra in [json!({ "parent": source }), json!({ "after": [source] })] {
-        let mut arguments = epic_args.clone();
-        arguments
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        let (is_error, text) = w.tool(identity.clone(), "backlog_add", &arguments);
-        assert!(is_error && text.contains("the user's"), "{extra}: {text}");
-    }
+    let mut arguments = epic_args.clone();
+    arguments["parent"] = json!(source);
+    let (is_error, text) = w.tool(identity.clone(), "backlog_add", &arguments);
+    assert!(is_error && text.contains("the user's"), "{text}");
     let (is_error, text) = w.tool(identity.clone(), "backlog_add", &epic_args);
     assert!(!is_error, "{text}");
     let items = w

@@ -21,6 +21,10 @@
   headwork appends the `Source:` and refuses more adds than the user picked (`backlog-unasked`); it cannot tell which
   candidate an add is, so add exactly the candidates they picked, once each. When the user types changes instead of
   picking, rewrite the candidates and ask again.
+- When your newest proposals round is accepted in full with nothing open, file what it names without a `Backlog` ask (its
+  one epic too): file only what the accepted round names; anything else still needs the `Backlog` question.
+- An item that waits for another (any open item of any project) names it in `after` (`installed`: until headwork has it
+  installed), never as "start after #N" in its text, which headwork ignores.
 - Picks that belong together: add one epic first (`backlog_add` with `epic`, once, no pick used), then each item with
   `parent` set to it; no other epic.
 - Write `Added: #id, ...` and `Declined: ...` into the report (or `No backlog candidates: <why>` and no ask), commit it,
@@ -89,6 +93,9 @@
 - Commit and push the plan file only under a notes root; one in headwork's home (`<home>/ideas/`) is never committed. Send the finished file again with `SendUserFile`, `report` one line
   "finished: analysis <path>, <verdict>, <pick>", then call `done` (refused before `analysis_finish`, rule
   `analysis-unfinished`). No `Backlog` ask, no `Close` ask.
+- Items an accepted round names that are not this item's tasks: file them with `backlog_add` (`after` for their order), before
+  or after `analysis_finish`, with no `Backlog` ask. File only what the accepted round names; anything else still needs the
+  `Backlog` question.
 
 ## You are a part of an exploration
 

@@ -13,6 +13,7 @@ use headwork_store::{EVENT_BACKLOG_PICKED, Store, Task};
 use serde_json::{Value, json};
 
 use super::backlog::{AddRequest, Change, add_item_for, changed};
+use super::proposals::{accepted_go, item_of};
 use super::{Env, slashed};
 
 /// The header of the explorer's ask about which candidates go on the backlog.
@@ -193,7 +194,10 @@ pub fn record_backlog_picks(
     Ok(())
 }
 
-/// Adds an explorer's item or its one epic, refused with `backlog-unasked` when the user's picks are used up.
+/// Adds an explorer's item or its one epic; either may wait for other items.
+///
+/// Refused with `backlog-unasked` when the user's picks are used up and the newest proposals round is not accepted in full
+/// ([`accepted_go`]).
 ///
 /// The `backlog-added` event carries the task, and ` Source: <report>, task <name>` is appended when the text names no
 /// source. With `epic` the explorer creates the one epic that groups what the user picked: it needs a pick, is not
@@ -217,14 +221,8 @@ pub fn add(
     }
     let makes_epic = request.shape.kind == Some(ItemKind::Epic);
     let epic = store.explorer_epic(task.id)?;
-    if !request.shape.after.is_empty()
-        || !request.shape.installed.is_empty()
-        || (makes_epic && request.shape.parent.is_some())
-    {
-        bail!(
-            "an exploration adds plain items and one epic for its picks: a dependency and an epic's parent are \
-             the user's"
-        );
+    if makes_epic && request.shape.parent.is_some() {
+        bail!("an epic's parent is the user's to set: leave `parent` out of your epic");
     }
     if request.shape.parent.is_some() && request.shape.parent != epic {
         bail!(
@@ -236,7 +234,12 @@ pub fn add(
         );
     }
     let (picked, added) = store.backlog_pick_counts(task.id)?;
-    if (makes_epic && picked == 0) || (!makes_epic && adds_left(picked, added) == 0) {
+    let no_pick = if makes_epic {
+        picked == 0
+    } else {
+        adds_left(picked, added) == 0
+    };
+    if no_pick && !accepted_go(store, task, item_of(store, task)?)? {
         bail!(
             "{UNASKED}: no pick is left to add. Ask the user with one AskUserQuestion whose `header` is exactly \
              `{BACKLOG_HEADER}` and whose options are the candidates (typed text picks nothing), and add only what they \

@@ -4282,6 +4282,69 @@ fn analysis_finish_waits_for_open_proposals_until_implement_or_a_park() {
 }
 
 #[test]
+fn an_accepted_round_lets_an_analyzer_file_without_a_pick_before_and_after_analysis_finish() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Accepted follow-ups");
+    let item = |text: &str| json!({ "project": "demo", "text": text });
+    let (is_error, text) = w.worker(&analyzer, "backlog_add", &item("Early."));
+    assert!(
+        is_error && text.contains("backlog-unasked"),
+        "no round: {text}"
+    );
+    let round = w.put_round(&analyzer, &five_proposals());
+    let (is_error, text) = w.worker(&analyzer, "backlog_add", &item("Open."));
+    assert!(
+        is_error && text.contains("backlog-unasked"),
+        "unanswered: {text}"
+    );
+    w.reply(&analyzer, &round, "3b");
+    let (is_error, text) = w.worker(&analyzer, "backlog_add", &item("Partly."));
+    assert!(
+        is_error && text.contains("backlog-unasked"),
+        "still open: {text}"
+    );
+    let next = w.put_round(
+        &analyzer,
+        &json!({ "problem": "Runs go on.", "proposals": [] }),
+    );
+    w.reply(&analyzer, &next, "Accept all and implement (Recommended)");
+    w.worker_ok(
+        &analyzer,
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Group.", "epic": true }),
+    );
+    let epic = w.last_item();
+    let (is_error, text) = w.worker(
+        &analyzer,
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Group two.", "epic": true }),
+    );
+    assert!(is_error && text.contains("one epic"), "{text}");
+    w.worker_ok(
+        &analyzer,
+        "backlog_add",
+        &json!({ "project": "beta", "text": "Before finish.", "parent": epic, "after": [id] }),
+    );
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: do it\n" }),
+    );
+    w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &json!({ "summary": "Small.", "verdict": "single", "estimate": "S" }),
+    );
+    w.worker_ok(
+        &analyzer,
+        "backlog_add",
+        &json!({ "project": "demo", "text": "After finish.", "after": [id] }),
+    );
+    let filed = w.last_item();
+    assert_eq!(w.store.backlog_item(filed).unwrap().deps, [id]);
+}
+
+#[test]
 fn a_typed_park_on_an_analyzer_is_the_users_pick_and_open_questions_pass_on() {
     let mut w = world();
     let (id, analyzer) = w.analyze_plain("Park by typing");
