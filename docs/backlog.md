@@ -1155,11 +1155,13 @@ Migration 0052 adds `backlog_items.go_at`, carries every item the old night flag
 
 An item with a go (`go_at`, the time the user said go) is one the user approved to start without anyone. There is no
 night, window or switch: the go is one stored fact. Only the user sets it: `backlog edit <id> --go on|off` in their own
-terminal. It is refused from workers and over MCP (`backlog_edit` has no
-go field). The one other way is a typed planned add from the console tier: `backlog_add` with `start` `go` (the default of
-`[dispatch] planned_start`) sets `go_at` with the plan in one transaction, only on a turn the user typed. Setting it on an item never analyzed is refused, naming `backlog analyze`: such an item can never start, and
-its analysis would clear the go anyway. `backlog list --go` (the `go` filter of `backlog_list`) shows only items with a
-go, a list line carries the fact `go`, and the JSON carries `go_at`. It is never exported to `backlog.md`.
+terminal. It is refused from workers and over MCP (`backlog_edit` has no go field). There are two other ways. An
+analyzer's Go (`analysis_finish`) records it for an item a dependency holds, and for any item finished under a dispatch
+pause, in the finish transaction (section 15, "The grill"). A typed planned add from the console tier: `backlog_add`
+with `start` `go` (the default of `[dispatch] planned_start`) sets `go_at` with the plan in one transaction, only on a
+turn the user typed. Setting it on an item never analyzed is refused, naming `backlog analyze`: such an item can never
+start, and its analysis would clear the go anyway. `backlog list --go` (the `go` filter of `backlog_list`) shows only
+items with a go, a list line carries the fact `go`, and the JSON carries `go_at`. It is never exported to `backlog.md`.
 
 ### What starts
 

@@ -5357,6 +5357,9 @@ fn a_refused_dependency_writes_nothing_and_leaves_the_analysis_open() {
         .add_backlog_dependency(waiter, id, Actor::User, None)
         .unwrap();
     let open = add_item(&mut w, "Open");
+    let plan = format!("{}/ideas/{id}-second.md", w.home_dir());
+    let before = std::fs::read_to_string(&plan).unwrap();
+    let title = w.store.backlog_item(id).unwrap().title;
     for (key, ids, why) in [
         ("after", vec![open, id], "itself"),
         ("after", vec![9999], "9999"),
@@ -5366,11 +5369,27 @@ fn a_refused_dependency_writes_nothing_and_leaves_the_analysis_open() {
     ] {
         let mut report = single_report();
         report[key] = json!(ids);
+        report["title"] = json!("Renamed by a refused call");
         let (is_error, text) = w.worker(&analyzer, "analysis_finish", &report);
         assert!(is_error && text.contains(why), "{key} {why}: {text}");
         assert_eq!(w.status(id), BacklogStatus::InProgress, "{why}");
         assert!(w.store.backlog_item(id).unwrap().deps.is_empty(), "{why}");
     }
+    assert_eq!(
+        std::fs::read_to_string(&plan).unwrap(),
+        before,
+        "not rewritten"
+    );
+    assert_eq!(
+        w.store.backlog_item(id).unwrap().title,
+        title,
+        "not renamed"
+    );
+    assert_eq!(
+        w.store.item_outputs(id).unwrap().current,
+        Vec::new(),
+        "nothing stored"
+    );
     for (verdict, why) in [("epic", "plan_depend"), ("reject", "builds nothing")] {
         let mut report = single_after(&[open]);
         report["verdict"] = json!(verdict);
@@ -5400,4 +5419,29 @@ fn a_go_of_a_waiting_item_under_a_dispatch_pause_starts_after_the_dependency_and
     w.store.resume_dispatch(Actor::User).unwrap();
     run_items(&mut w);
     assert_eq!(w.status(id), BacklogStatus::InProgress);
+}
+
+#[test]
+fn a_go_waits_for_an_installed_dependency_that_is_done_but_not_installed() {
+    let mut w = world();
+    w.config.update.project = "demo".parse().unwrap();
+    let first = add_item(&mut w, "First");
+    w.ok("backlog_done", &json!({ "id": first, "note": "by hand" }));
+    let (id, analyzer) = analyzed_with_brief(&mut w, "Second", "second");
+    let mut report = single_report();
+    report["installed"] = json!([first]);
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &report);
+    assert_eq!(
+        finished["waits_for"],
+        json!(format!("#{first} (merged, not installed)"))
+    );
+    assert_eq!(block_of(&w, id).0, BlockReason::Depends);
+    let item = w.store.backlog_item(id).unwrap();
+    assert!(item.go_at.is_some(), "the go is kept");
+    assert_eq!(item.uninstalled_deps, vec![first]);
+    assert_eq!(
+        w.store.board(true).unwrap().tasks.len(),
+        1,
+        "only the analyzer"
+    );
 }

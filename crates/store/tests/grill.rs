@@ -10,13 +10,13 @@
 use std::path::Path;
 
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogStatus, BlockReason, GrillPick, ItemKind, MoveVia,
+    BacklogActor, BacklogDraft, BacklogStatus, BlockReason, DepNeeds, GrillPick, ItemKind, MoveVia,
     OutputKind, Target,
 };
 use headwork_core::{Actor, Config, PermissionMode, ProjectName, Slug, TaskRequest};
 use headwork_store::{
-    AnalysisFinish, BacklogMove, GoAnswer, GrillReply, ItemShape, NewOutput, NewTask, Replaces,
-    Store, Task, TaskId,
+    AnalysisFinish, AnalysisGo, BacklogMove, GoAnswer, GrillReply, ItemShape, NewOutput, NewTask,
+    Replaces, Store, Task, TaskId,
 };
 
 fn store() -> (Store, Config) {
@@ -683,4 +683,30 @@ mod proposals_events {
             "another session sees none"
         );
     }
+}
+
+#[test]
+fn a_park_request_refuses_a_held_go_and_rolls_its_dependencies_back() {
+    let (mut store, config) = store();
+    let first = item(&mut store, "First");
+    let id = item(&mut store, "Second");
+    let analyzer = analyze(&mut store, &config, id, "idea-held");
+    store.request_park(Actor::User, analyzer.id, id).unwrap();
+    let waits_for = [(first, DepNeeds::Merged)];
+    let held = AnalysisFinish {
+        waits_for: &waits_for,
+        go: Some(AnalysisGo {
+            held: grill_move(analyzer.id, Target::Backlog, None),
+            paused: false,
+        }),
+        ..finish(
+            analyzer.id,
+            Some(grill_move(analyzer.id, Target::Unblock, None)),
+        )
+    };
+    assert!(store.finish_analysis(id, &held).is_err());
+    let item = store.backlog_item(id).unwrap();
+    assert_eq!(item.draft.status, BacklogStatus::InProgress);
+    assert_eq!(item.deps, Vec::<i64>::new());
+    assert_eq!(item.go_at, None);
 }
