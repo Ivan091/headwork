@@ -783,18 +783,25 @@ fn the_shadow_report_marks_the_rules_that_enforce() {
         .collect();
     assert_eq!(
         enforced,
-        [("stop-unfinished", true), ("worker-backlog-cli", false)],
-        "only the mode in code enforces; the retired list changes nothing"
+        [("stop-unfinished", true), ("worker-backlog-cli", true)],
+        "the mode in code enforces"
     );
     assert!(
         report.enforce_rules.contains(&"stop-unfinished".to_owned()),
         "by mode"
     );
     assert!(
-        !report
+        report
             .enforce_rules
             .contains(&"worker-backlog-cli".to_owned()),
-        "not by the retired list"
+        "by mode"
+    );
+    assert!(
+        report
+            .deadlines
+            .iter()
+            .all(|deadline| deadline.kind != "rule"),
+        "no rule is log-only"
     );
     for rule in [
         "worker-edit-outside",

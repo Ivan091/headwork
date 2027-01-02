@@ -152,7 +152,7 @@ fn read_only(sub: &str, rest: &[&str], args: &[String]) -> bool {
     match sub {
         "help" | "board" | "status" | "log" | "digest" | "jobs" | "shadow-report" | "doctor"
         | "snapshot" | "release-notes" | "wait" => true,
-        "backlog" | "todo" => backlog_read(args),
+        "backlog" | "todo" => super::backlog_cli::check_backlog_cli(args, &[]).is_none(),
         "recap" => !flag("--write"),
         "review" => next == Some("show"),
         "config" => matches!(next, Some("check" | "show" | "reference")),
@@ -170,22 +170,6 @@ fn read_only(sub: &str, rest: &[&str], args: &[String]) -> bool {
         "reap" | "clean" | "release" => flag("--dry-run"),
         _ => false,
     }
-}
-
-/// `headwork backlog` that only reads: a listing, `show` and `output list`.
-fn backlog_read(args: &[String]) -> bool {
-    if super::backlog_cli::check_backlog_cli(args, &[]).is_none() {
-        return true;
-    }
-    let words: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .filter(|arg| !arg.starts_with('-'))
-        .collect();
-    matches!(
-        words.get(1..).unwrap_or_default(),
-        ["show", ..] | ["output", "list", ..]
-    )
 }
 
 /// The console edits only inside its writable roots: the scratchpad and the headwork `config.toml`.

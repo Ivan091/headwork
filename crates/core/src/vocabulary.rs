@@ -893,8 +893,8 @@ impl RuleId {
             | Self::WorkerForcePush
             | Self::WorkerGitOutside
             | Self::ReviewerWrite
-            | Self::ExploreWrite => RuleMode::Enforce,
-            Self::WorkerBacklogCli => RuleMode::Log,
+            | Self::ExploreWrite
+            | Self::WorkerBacklogCli => RuleMode::Enforce,
         }
     }
 }

@@ -694,20 +694,32 @@ fn changed_rules_reach_a_running_session_on_its_next_prompt_once() {
 }
 
 #[test]
-fn shadow_mode_logs_what_it_would_deny_and_allows() {
+fn the_backlog_cli_rule_blocks_a_write_and_lets_reads_and_help_through() {
     let mut w = world("", false);
     w.start();
     w.git = FixedGit::on("master");
     let edit = "headwork backlog done 1";
     let reply = w.pre("Bash", &json!({ "command": edit }));
-    assert_eq!(reply, HookReply::default(), "allowed in shadow mode");
-    let inside = w.worktree().join("src.rs").display().to_string();
-    w.pre("Edit", &json!({ "file_path": inside }));
-    w.pre("Bash", &json!({ "command": "git status" }));
+    assert_eq!(reply.exit, 2, "blocked");
+    let reason = reply.stderr.unwrap();
+    assert!(
+        reason.starts_with("headwork rule worker-backlog-cli: "),
+        "{reason}"
+    );
+    for read in [
+        "headwork backlog output show 1",
+        "headwork backlog done --help",
+    ] {
+        assert_eq!(
+            w.pre("Bash", &json!({ "command": read })),
+            HookReply::default(),
+            "{read}"
+        );
+    }
     assert_eq!(
         w.denies(),
-        [("would-deny".to_owned(), "worker-backlog-cli".to_owned())],
-        "the log-only rule logged once, allows silent"
+        [("deny".to_owned(), "worker-backlog-cli".to_owned())],
+        "one deny, reads silent"
     );
 }
 
@@ -3808,13 +3820,6 @@ fn the_retired_enforce_rules_key_changes_no_rule_mode() {
         listed.exit, 2,
         "worker-hook-cli blocks by its mode in code, listed or not"
     );
-    let add = "headwork backlog done 1";
-    let logged = w.pre("Bash", &json!({ "command": add }));
-    assert_eq!(
-        logged,
-        HookReply::default(),
-        "a rule logging in code only logs"
-    );
     let blocked = w.pre("Skill", &json!({ "skill": "ship" }));
     assert_eq!(
         blocked.exit, 2,
@@ -3824,7 +3829,6 @@ fn the_retired_enforce_rules_key_changes_no_rule_mode() {
         w.denies(),
         [
             ("deny".to_owned(), "worker-hook-cli".to_owned()),
-            ("would-deny".to_owned(), "worker-backlog-cli".to_owned()),
             ("deny".to_owned(), "worker-global-skill".to_owned())
         ],
         "events"

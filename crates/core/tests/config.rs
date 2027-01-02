@@ -512,10 +512,6 @@ fn retired_enforce_rules_and_enforce_are_ignored_and_reported() {
         "a listed rule keeps its mode in code"
     );
     assert!(
-        !config.hooks.enforces(RuleId::WorkerBacklogCli),
-        "an unlisted rule keeps its mode in code"
-    );
-    assert!(
         config.hooks.enforces(RuleId::UserOnly),
         "enforced by its mode in code"
     );
@@ -525,11 +521,7 @@ fn retired_enforce_rules_and_enforce_are_ignored_and_reported() {
         vec!["hooks.enforce".to_owned()],
         "reported once"
     );
-    let all = Config::parse(all, "t").unwrap();
-    assert!(
-        !all.hooks.enforces(RuleId::WorkerBacklogCli),
-        "the retired switch forces no rule"
-    );
+    assert!(Config::parse(all, "t").is_ok(), "the retired switch loads");
 }
 
 #[test]
@@ -901,25 +893,21 @@ fn a_remote_url_names_its_repository() {
 }
 
 #[test]
-fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
+fn every_rule_enforces_by_its_mode_in_code() {
     use headwork_core::RuleId;
     use headwork_core::vocabulary::RuleMode;
-    assert_eq!(
-        RuleId::WorkerBacklogCli.mode(),
-        RuleMode::Log,
-        "the user has not decided"
-    );
     let enforced = RuleId::ALL
         .iter()
         .filter(|rule| rule.mode() == RuleMode::Enforce)
         .count();
     assert_eq!(
-        enforced, 46,
+        enforced, 47,
         "the rules the machine already enforced, the console and desk rules, the PR comment delivery, the close after done, \
          the proposals ask and options, the merged-not-done stop, the raw PR reply, the claude without its plugin, \
          the Opus subagent without a reason, the session link in a commit or pull request, the raw release dispatch, \
          a loop's merge past its wait, a worker's PowerShell, and the six of #856: an edit outside, a commit on the default \
-         branch, a soft reset onto a moving ref, the two merge asks, Fable, the force push, and the three folder write rules"
+         branch, a soft reset onto a moving ref, the two merge asks, Fable, the force push, the three folder write rules \
+         and the backlog CLI"
     );
 }
 

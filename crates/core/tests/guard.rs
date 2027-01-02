@@ -3947,6 +3947,45 @@ fn a_worker_or_an_explorer_never_writes_the_backlog_through_the_cli() {
 }
 
 #[test]
+fn the_backlog_cli_rule_opens_help_and_output_show_and_no_write() {
+    let denied = Some(RuleId::WorkerBacklogCli);
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("headwork backlog done --help", None),
+        ("headwork backlog edit 3 -h", None),
+        ("headwork backlog --help", None),
+        ("headwork backlog frobnicate --help", None),
+        ("headwork backlog edit 3 --json --help", None),
+        ("headwork backlog edit 3 --append x --help", None),
+        ("headwork backlog edit 3 --append=x --help", None),
+        ("headwork backlog help", None),
+        ("headwork backlog help edit", None),
+        ("headwork todo help done", None),
+        ("headwork backlog output show 7", None),
+        ("headwork backlog output --json show 7", None),
+        ("headwork backlog output add --help", None),
+        ("headwork backlog output remove 7", denied),
+        ("headwork backlog edit 5 --append \"see --help\"", denied),
+        ("headwork backlog edit 5 --append --help", denied),
+        ("headwork backlog edit 5 --text -h", denied),
+        ("headwork backlog done 3 -- --help", denied),
+        ("headwork backlog done 3 # --help", denied),
+        (
+            "headwork backlog done 3 && headwork backlog done --help",
+            denied,
+        ),
+        ("headwork backlog --project help done 3", denied),
+        ("headwork backlog edit 3 --text help", denied),
+    ];
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&worker("sand"), &bash(command))),
+            *expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn the_backlog_cli_rule_stays_quiet_on_a_command_over_a_sandbox_home_only() {
     let denied = Some(RuleId::WorkerBacklogCli);
     let table: &[(&str, Option<RuleId>)] = &[

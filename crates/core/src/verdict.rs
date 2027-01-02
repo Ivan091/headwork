@@ -65,8 +65,8 @@ impl RuleId {
     #[must_use]
     pub const fn verdict(self) -> Option<Verdict> {
         match self {
-            Self::WorkerBacklogCli => Some(Verdict::EXISTING),
-            Self::WorkerEditOutside
+            Self::WorkerBacklogCli
+            | Self::WorkerEditOutside
             | Self::WorkerDefaultBranch
             | Self::WorkerFable
             | Self::ResetSoftMoving
