@@ -803,6 +803,7 @@ fn the_shadow_report_marks_the_rules_that_enforce() {
         "merge-ask-unanswered",
         "merge-auto-comment",
         "worker-fable",
+        "worker-force-push",
     ] {
         assert!(
             report.enforce_rules.contains(&rule.to_owned()),

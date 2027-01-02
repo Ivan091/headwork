@@ -731,7 +731,9 @@ text_enum!(
         WorkerDefaultBranch => "worker-default-branch",
         /// A worker pushes to a repository its project does not allow.
         WorkerPushRepo => "worker-push-repo",
-        /// A worker force pushes without a lease, or leases a branch that is not its own task branch.
+        /// A worker force pushes without a lease; makes a lease push that is wide, changes what is pushed, hides its target
+        /// or, with no refspec or `HEAD`, runs while no branch is known to be checked out; or sets configuration on a push, a
+        /// force or an alias.
         WorkerForcePush => "worker-force-push",
         /// A worker uses a global delivery skill where its project names its own delivery command.
         WorkerGlobalSkill => "worker-global-skill",
@@ -887,9 +889,9 @@ impl RuleId {
             | Self::WorkerFable
             | Self::ResetSoftMoving
             | Self::MergeAskUnanswered
-            | Self::MergeAutoComment => RuleMode::Enforce,
-            Self::WorkerForcePush
-            | Self::WorkerBacklogCli
+            | Self::MergeAutoComment
+            | Self::WorkerForcePush => RuleMode::Enforce,
+            Self::WorkerBacklogCli
             | Self::WorkerGitOutside
             | Self::ReviewerWrite
             | Self::ExploreWrite => RuleMode::Log,

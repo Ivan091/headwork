@@ -83,9 +83,8 @@ holds work stays and is logged). A worktree a worker makes itself with `git work
 a linked worktree no row holds), so edits and git there pass `worker-edit-outside` and `worker-git-outside`
 (`docs/decisions/2026-11-27-self-made-worktrees.md`). Workers may also write `<main>/.claude/worktrees` (subagent
 worktrees), fast-forward the main checkout with `git pull --ff-only` or `git merge --ff-only origin/<branch>` and run `git worktree add` and `git worktree prune`
-there; the guard rule `worker-force-push` refuses a plain force, `-f` or `+refspec`
-and allows `--force-with-lease` only to the task's own recorded branch or the branch checked out in its folder (never a default branch or a detached `HEAD`), one branch at a time (`--all`, `--branches`,
-`--mirror`, `--tags`, `--prune`, `--delete` are refused); `install = true` on a project lets its workers run
+there; the guard rule `worker-force-push` refuses a plain force and an unreadable or wide lease push, and lets a lease
+rewrite any branch but a default one (`docs/headwork-guard-rules.md`, "Enforce"); `install = true` on a project lets its workers run
 `headwork install` and a plain `headwork update` (`--dry-run`, `--wait`, `--json`, never `--to`). The project keys
 `heavy_slots` and `heavy_gate` were retired and are now unknown-key errors; `[gates]` sets the machine-wide slots. Later retired
 keys are stripped by the `RETIRED_KEYS` table in `core/src/config.rs` and reported once per config hash (see "Retired config keys"

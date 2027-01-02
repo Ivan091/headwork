@@ -55,6 +55,15 @@ pub fn dirs(dir: &Path) -> Option<GitDirs> {
     Some(GitDirs { git_dir, common })
 }
 
+/// The branch a stopped rebase returns to, in the checkout `dir` lies in; `None` when there is none or it cannot be read.
+#[must_use]
+pub fn rebasing(dir: &Path) -> Option<String> {
+    let checkout = dir
+        .ancestors()
+        .find(|folder| folder.join(".git").exists())?;
+    dirs(checkout)?.rebasing()
+}
+
 /// The files do not settle the question: ask git.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NeedsGit;
@@ -81,6 +90,15 @@ impl GitDirs {
         }
         (text.len() >= 40 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
             .then(|| Head::Detached(text.to_owned()))
+    }
+
+    /// The branch a stopped rebase of this checkout returns to.
+    #[must_use]
+    pub fn rebasing(&self) -> Option<String> {
+        ["rebase-merge", "rebase-apply"].iter().find_map(|state| {
+            let text = std::fs::read_to_string(self.git_dir.join(state).join("head-name")).ok()?;
+            text.trim().strip_prefix("refs/heads/").map(str::to_owned)
+        })
     }
 
     /// The branch `git rev-parse --abbrev-ref HEAD` names: the checked-out branch when it has commits, `HEAD` when
@@ -205,6 +223,34 @@ mod tests {
             "url"
         );
         assert_eq!(found.remote_url("other"), Ok(None), "no such remote");
+    }
+
+    #[test]
+    fn a_stopped_rebase_names_the_branch_it_returns_to() {
+        let (root, dirs) = plain();
+        assert_eq!(dirs.rebasing(), None, "no rebase");
+        write(
+            &dirs.git_dir.join("rebase-merge").join("head-name"),
+            "refs/heads/master\n",
+        );
+        assert_eq!(dirs.rebasing(), Some("master".to_owned()));
+        let below = root.path().join("crates").join("core");
+        std::fs::create_dir_all(&below).unwrap();
+        assert_eq!(
+            rebasing(&below),
+            Some("master".to_owned()),
+            "from a subfolder"
+        );
+        std::fs::remove_dir_all(dirs.git_dir.join("rebase-merge")).unwrap();
+        write(
+            &dirs.git_dir.join("rebase-apply").join("head-name"),
+            "detached HEAD\n",
+        );
+        assert_eq!(
+            dirs.rebasing(),
+            None,
+            "a detached rebase returns to no branch"
+        );
     }
 
     #[test]

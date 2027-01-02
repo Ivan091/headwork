@@ -64,7 +64,17 @@ impl LineBranches {
             .map(|(_, branch)| branch.as_str())
     }
 
-    /// Remembers the branch a `git switch` or `git checkout` in `folder` leaves checked out.
+    /// What `folder`'s checkout has checked out: by the line's last move there, else, in the session's checkout, the
+    /// session's branch; `None` when neither tells.
+    pub(super) fn checked_out(&self, scope: &Scope, folder: Option<&GuardPath>) -> Option<String> {
+        let key = self.key(scope, folder);
+        self.switches(&key)
+            .next_back()
+            .map(str::to_owned)
+            .or_else(|| scope.branch.clone().filter(|_| key == self.session))
+    }
+
+    /// Remembers the branch a `git switch` or `git checkout` in `folder` leaves checked out, and a `git rebase --continue`.
     pub(super) fn note(
         &mut self,
         scope: &Scope,
@@ -72,6 +82,18 @@ impl LineBranches {
         sub: &str,
         args: &[String],
     ) {
+        if sub == "rebase"
+            && args.iter().any(|arg| arg == "--continue")
+            && self.checked_out(scope, folder).as_deref() == Some(DETACHED)
+        {
+            let key = self.key(scope, folder);
+            if key == self.session
+                && let Some(returned) = scope.rebasing.clone()
+            {
+                self.switched.push((key, returned));
+            }
+            return;
+        }
         let Some(target) = switch_target(sub, args) else {
             return;
         };
