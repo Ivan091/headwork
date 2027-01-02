@@ -5270,6 +5270,22 @@ fn part_drop_drops_only_the_leads_own_parts() {
     let part = part_named(&w, "sand-review");
     assert_eq!(part.state, TaskState::Closed, "the part closed");
     assert_eq!(w.state(), TaskState::Working, "the lead goes on");
+    for state in ["closed", "closing"] {
+        set_task_state(&w, &part, state);
+        let identity = worker_identity(&w);
+        let events = w.events().len();
+        let (is_error, text) = w.tool(identity, "part_drop", &json!({ "name": "review" }));
+        assert!(
+            !is_error && text.contains(&format!("already {state}")),
+            "{text}"
+        );
+        assert_eq!(
+            w.store.task(part.id).unwrap().state.to_string(),
+            state,
+            "the part stays as it was"
+        );
+        assert!(w.events().len() <= events + 1, "nothing is dropped again");
+    }
 }
 
 #[test]

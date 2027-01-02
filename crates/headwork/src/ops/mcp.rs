@@ -2444,6 +2444,12 @@ impl<'a> Server<'a> {
 
     fn part_drop(&mut self, lead: &Task, args: &Value) -> Result<String> {
         let part = self.part_of(lead, &text(args, "name")?)?;
+        if matches!(part.state, TaskState::Closing | TaskState::Closed) {
+            return Ok(format!(
+                "`{}` is already {}; nothing changed",
+                part.name, part.state
+            ));
+        }
         let reason = args
             .get("reason")
             .and_then(Value::as_str)
