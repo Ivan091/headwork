@@ -2420,6 +2420,9 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             for pattern in allowed_patterns(call.env.config, asked, &response) {
                 store.allow_user_only(task.id, &call.session.id, &pattern, Actor::Hook)?;
             }
+            if allows_fable(asked, &response) {
+                store.allow_fable(task.id, &call.session.id, Actor::Hook)?;
+            }
             if task.kind == EXPLORE_KIND {
                 super::explore::record_backlog_picks(
                     store,
@@ -2580,18 +2583,10 @@ fn close_go(asked: &Value, response: &Value) -> bool {
         })
 }
 
-/// The user-only patterns an answered `Allow` ask grants: for each question headed `Allow` whose chosen answer starts
-/// with `Allow`, the patterns ([`Config::all_allowable`]) that a command in backticks in the question runs. A form
-/// any session may run (`user_only_except`, `--help`, `--dry-run`) grants nothing.
-fn allowed_patterns(config: &Config, asked: &Value, response: &Value) -> Vec<String> {
+/// The questions headed `Allow` whose chosen answer starts with `Allow`.
+fn allow_granted(asked: &Value, response: &Value) -> Vec<String> {
     let answers = response.get("answers");
-    let user_only = config.all_allowable();
-    let except = config.all_user_only_except();
-    let reserved = Reserved {
-        patterns: &user_only,
-        except: &except,
-    };
-    let mut allowed: Vec<String> = questions(asked)
+    questions(asked)
         .into_iter()
         .filter(|(_, header, _)| header.trim().eq_ignore_ascii_case(ALLOW_HEADER))
         .filter(|(question, _, _)| {
@@ -2600,11 +2595,40 @@ fn allowed_patterns(config: &Config, asked: &Value, response: &Value) -> Vec<Str
                 .and_then(Value::as_str)
                 .is_some_and(|answer| answer.trim_start().to_lowercase().starts_with("allow"))
         })
-        .flat_map(|(question, _, _)| {
-            question
-                .split('`')
-                .skip(1)
-                .step_by(2)
+        .map(|(question, _, _)| question)
+        .collect()
+}
+
+/// The text between the backticks of a question.
+fn backticked(question: &str) -> impl Iterator<Item = &str> {
+    question.split('`').skip(1).step_by(2)
+}
+
+/// Whether an answered `Allow` ask opens Fable: a granted question with the word `Fable` in backticks.
+fn allows_fable(asked: &Value, response: &Value) -> bool {
+    allow_granted(asked, response).iter().any(|question| {
+        backticked(question).any(|quoted| {
+            quoted
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word.eq_ignore_ascii_case("fable"))
+        })
+    })
+}
+
+/// The user-only patterns an answered `Allow` ask grants: for each question headed `Allow` whose chosen answer starts
+/// with `Allow`, the patterns ([`Config::all_allowable`]) that a command in backticks in the question runs. A form
+/// any session may run (`user_only_except`, `--help`, `--dry-run`) grants nothing.
+fn allowed_patterns(config: &Config, asked: &Value, response: &Value) -> Vec<String> {
+    let user_only = config.all_allowable();
+    let except = config.all_user_only_except();
+    let reserved = Reserved {
+        patterns: &user_only,
+        except: &except,
+    };
+    let mut allowed: Vec<String> = allow_granted(asked, response)
+        .iter()
+        .flat_map(|question| {
+            backticked(question)
                 .flat_map(|quoted| reserved.named_in(quoted))
                 .map(str::to_owned)
                 .collect::<Vec<_>>()

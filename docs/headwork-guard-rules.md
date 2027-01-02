@@ -124,6 +124,34 @@ or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
 PowerShell tool, so one reader sees all of them. The way out is Bash, and `powershell -NoProfile -Command '...'` from Bash
 for a Windows-only cmdlet, which the guard reads. The desk's and the console's PowerShell keep their rules.
 
+`worker-edit-outside`, `worker-default-branch`, `reset-soft-moving`, `merge-ask-unanswered`, `merge-auto-comment` and
+`worker-fable` are enforced since 2027-01-02 (#856, item #1176; one file each in `docs/decisions/`, named
+`2027-01-02-enforce-<rule-id>.md`).
+
+- `worker-edit-outside`: an edit tool writes outside the worker's writable folders.
+- `worker-default-branch`: a commit on the default branch, and a push that reaches it other than plainly: forced, deleting
+  (`:master`, `--delete`), wide from the default branch (`--all`, `--tags`; from a task branch `--all` passes, as before, and
+  `--mirror` and `--prune` are `worker-force-push`), with an option that takes a value (`-o`, `--repo`, `--receive-pack`), or to
+  a remote other than `origin` whose repository the guard cannot tell, with or without a list of allowed repositories. A plain
+  push (`git push origin master`, `git push origin HEAD:master`) is allowed in every project since 2026-12-24; branch, pull
+  request and merge stay the way to deliver (`docs/decisions/2026-12-24-default-branch-pushes-and-loops.md`). A `git switch` or
+  `git checkout` earlier on the same line counts: `git switch -c a-b && git commit` passes on the default branch, and a switch to
+  the default branch before a commit is refused. A checkout of paths (`--`, `-p`, or a lone word with a dot) switches nothing.
+- The same rule judges a commit by the folder it runs in (followed through `cd` and `git -C`). The session's branch speaks for
+  the session's folder and for a folder the guard cannot tell; elsewhere a commit is refused only after the line switched that
+  folder to a default branch, and never under the temp folder, so a throwaway repository is free. Other checkouts, the main one
+  included, stay with `worker-git-outside`.
+- `reset-soft-moving`: `git reset --soft` onto a remote-tracking ref (`origin/...`, `upstream/...`, `refs/remotes/...`,
+  `@{u}`, `@{upstream}`); the squash target is the fork point, `git reset --soft "$(git merge-base HEAD origin/master)"`
+  (`docs/decisions/2026-12-17-rollback-guard.md`).
+- `merge-ask-unanswered`: `gh pr merge`, `headwork wait --merge` or the project's delivery command without `--no-merge` of a
+  task on `merge: ask` with no answered `Merge` ask. A fact that cannot be read refuses.
+- `merge-auto-comment`: the same merges of a task on `merge: auto` while a comment of the user's on its pull requests has no
+  `pr_reply`; an earlier `Merge` answer does not release it (epic #501, `docs/internals.md`, "PR comments").
+- `worker-fable`: an `Agent`, `Task` or `Workflow` call of a worker on Fable. It opens for the task when the user picks an
+  option starting with `Allow` in an `AskUserQuestion` headed `Allow` whose question names `Fable` in backticks (event
+  `fable-allowed`), or answers the task's own Fable ask with the allow choice. A part asks for itself.
+
 ### Reserved commands
 
 `user-only` refuses the commands of every project's `user_only`, for a session of any project, and gives them a reading of
@@ -158,13 +186,10 @@ word as an argument (`echo do x`) is an argument (`docs/decisions/2026-12-24-def
 | Rule | Note |
 |---|---|
 | `orchestrator-edit`, `orchestrator-git`, `orchestrator-build`, `orchestrator-delivery` | removed on 2026-12-08 with the orchestrator (`docs/decisions/2026-12-08-remove-orchestrator.md`) |
-| `worker-edit-outside`, `worker-force-push`, `worker-fable` | |
-| `worker-default-branch` | a commit on the default branch, and a push that reaches it other than plainly: forced, deleting (`:master`, `--delete`), wide from the default branch (`--all`, `--tags`; from a task branch `--all` passes, as before, and `--mirror` and `--prune` are `worker-force-push`), with an option that takes a value (`-o`, `--repo`, `--receive-pack`), or to a remote other than `origin` whose repository the guard cannot tell, with or without a list of allowed repositories. A plain push (`git push origin master`, `git push origin HEAD:master`) is allowed in every project since 2026-12-24; branch, pull request and merge stay the way to deliver (`docs/decisions/2026-12-24-default-branch-pushes-and-loops.md`) |
-| `reset-soft-moving` | refuses `git reset --soft` onto a remote-tracking ref (`origin/...`, `upstream/...`, `refs/remotes/...`, `@{u}`, `@{upstream}`); the squash target is the fork point, `git reset --soft "$(git merge-base HEAD origin/master)"` (`docs/decisions/2026-12-17-rollback-guard.md`) |
+| `worker-force-push` | |
 | `worker-backlog-cli` | `worker-backlog-cli` lets `headwork backlog list`, `show` and `output list` through for any item, and `output add <id>` only when `<id>` is the one item the worker's task is linked to (no linked item: refused); every other subcommand stays refused (`docs/decisions/2026-12-11-review-preview-pr.md`). It does not fire on a `headwork backlog` command that itself assigns `HEADWORK_HOME` only to literal sandbox homes, on a line whose every `HEADWORK_HOME` write is one (`docs/decisions/2026-12-06-sandbox-tick.md`); a bare `headwork backlog` on the same line still counts. |
-| `reviewer-write`, `explore-write`, `merge-ask-unanswered` | `headwork wait --merge` is a merge for them, as `gh pr merge` is |
+| `reviewer-write`, `explore-write` | `headwork wait --merge` is a merge for them, as `gh pr merge` is |
 | `stop-reported-done` | `Enforce`; a worker that reported `done` and stops: the hook runs the checked close of the `done` tool (`begin_own_close`) and, when it refuses, denies the stop with the refusal (`docs/decisions/2026-12-11-report-done-closes.md`) |
-| `merge-auto-comment` | `gh pr merge` or `headwork wait --merge` of a task on `merge: auto` while a comment of the user's on its pull requests has no `pr_reply`; a `Merge` answer releases it (epic #501, `docs/internals.md`, "PR comments") |
 | `session-link-attribution` | `Enforce` from the start: a `git commit`, `gh pr create` or `gh pr edit` on a line (here-document bodies included) that carries `claude.ai/code/session_` or a `Claude-Session:` trailer; the harness reminder asks for it, the user's rules forbid attribution, and auto mode refuses the push as a sensitive leak. `-F` and `--body-file` contents are not read (backlog #915) |
 | `pr-comment-raw` | `Enforce` since 2026-12-17: a worker's `gh pr comment`, `gh pr review`, or `gh api` call that posts a comment or resolves a review thread; `pr_reply` is the way (epic #501) |
 | `release-raw` | `Enforce` from the start, for workers, the desk and the console: `gh workflow run` of `release.yml` or `release`, or the same dispatch through `gh api`, and since 2026-12-29 `gh release create` (or its alias `new`), `upload`, `edit`, `delete` and `delete-asset`, in the repository of `[update] project`; the `release` tool is the way. The repository is the one the line names (`-R`, `--repo`, `GH_REPO`), else the folder's: only a folder of another configured project clears it. `gh run watch`, `view` and `rerun` and `gh release list`, `view` and `download` stay open (`docs/decisions/2026-12-22-release-on-the-users-word.md`) |

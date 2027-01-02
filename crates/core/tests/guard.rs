@@ -4756,7 +4756,7 @@ fn reset_soft_moving_table() {
     }
     assert_eq!(
         RuleId::ResetSoftMoving.mode(),
-        headwork_core::vocabulary::RuleMode::Log
+        headwork_core::vocabulary::RuleMode::Enforce
     );
 }
 
@@ -5890,4 +5890,65 @@ fn a_release_of_headwork_is_never_written_by_hand() {
         None,
         "in another project's folder"
     );
+}
+
+#[test]
+fn a_commit_is_judged_by_the_branch_and_folder_the_line_leaves_it_in() {
+    let refused = Some(RuleId::WorkerDefaultBranch);
+    let temp_cd = format!("cd {TEMP}/x && git commit -m x");
+    let temp_dash_c = format!("git -C {TEMP}/x commit -m x");
+    let temp_subshell = format!("(cd {TEMP}/x) && git commit -m x");
+    let table: &[(&str, &str, Option<RuleId>)] = &[
+        ("git switch -c a-b && git commit -m x", "master", None),
+        ("git checkout -b a-b && git commit -m x", "master", None),
+        ("git checkout a-b && git commit -m x", "master", None),
+        ("git switch a-b && git commit -m x", "master", None),
+        ("git switch master && git commit -m x", "sand", refused),
+        ("git switch main && git commit -m x", "sand", refused),
+        ("git checkout master && git commit -m x", "sand", refused),
+        (
+            "git checkout Cargo.toml && git commit -m x",
+            "master",
+            refused,
+        ),
+        ("git checkout -- x && git commit -m x", "master", refused),
+        (&temp_cd, "master", None),
+        (&temp_dash_c, "master", None),
+        (&temp_subshell, "master", refused),
+    ];
+    for (command, branch, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&worker(branch), &bash(command))),
+            *expected,
+            "{command} on {branch}"
+        );
+    }
+}
+
+#[test]
+fn a_push_after_a_switch_is_judged_by_the_new_branch() {
+    let table: &[(&str, &str, Option<RuleId>)] = &[
+        (
+            "git switch master && git push --force",
+            "sand",
+            Some(RuleId::WorkerDefaultBranch),
+        ),
+        (
+            "git switch master && git push --force-with-lease",
+            "sand",
+            Some(RuleId::WorkerDefaultBranch),
+        ),
+        (
+            "git switch -c a-b && git push --force",
+            "master",
+            Some(RuleId::WorkerForcePush),
+        ),
+    ];
+    for (command, branch, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&worker(branch), &bash(command))),
+            *expected,
+            "{command} on {branch}"
+        );
+    }
 }

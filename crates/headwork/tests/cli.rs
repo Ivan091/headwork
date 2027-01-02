@@ -317,7 +317,7 @@ fn rule_test_decides_a_command_without_a_task() {
     );
     assert_eq!(output.status.code(), Some(1), "an edit outside the home");
     assert!(
-        stdout(&output).starts_with("deny worker-edit-outside (worker, shadow): "),
+        stdout(&output).starts_with("deny worker-edit-outside (worker, enforced): "),
         "{}",
         stdout(&output)
     );

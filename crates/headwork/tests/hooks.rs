@@ -698,19 +698,18 @@ fn shadow_mode_logs_what_it_would_deny_and_allows() {
     let mut w = world("", false);
     w.start();
     w.git = FixedGit::on("master");
-    let reply = w.pre("Bash", &json!({ "command": "git commit -m x" }));
+    let main = w.dir.path().join("demo").display().to_string();
+    let read = format!("git -C {main} add a.rs");
+    let reply = w.pre("Bash", &json!({ "command": read }));
     assert_eq!(reply, HookReply::default(), "allowed in shadow mode");
-    let outside = w.dir.path().join("demo").join("src.rs");
-    let path = outside.display().to_string();
-    w.pre("Write", &json!({ "file_path": path, "content": "x" }));
     let inside = w.worktree().join("src.rs").display().to_string();
     w.pre("Edit", &json!({ "file_path": inside }));
     w.pre("Bash", &json!({ "command": "git status" }));
-    let rules: Vec<(String, String)> = ["worker-default-branch", "worker-edit-outside"]
-        .iter()
-        .map(|rule| ("would-deny".to_owned(), (*rule).to_owned()))
-        .collect();
-    assert_eq!(w.denies(), rules, "every rule logged once, allows silent");
+    assert_eq!(
+        w.denies(),
+        [("would-deny".to_owned(), "worker-git-outside".to_owned())],
+        "the log-only rule logged once, allows silent"
+    );
 }
 
 #[test]
@@ -745,7 +744,7 @@ fn a_worker_writes_its_helper_worktrees_and_subagent_worktrees_but_not_others() 
     );
     assert_eq!(
         w.denies(),
-        [("would-deny".to_owned(), "worker-edit-outside".to_owned())],
+        [("deny".to_owned(), "worker-edit-outside".to_owned())],
         "another folder of the project is not"
     );
 }
@@ -3810,7 +3809,9 @@ fn the_retired_enforce_rules_key_changes_no_rule_mode() {
         listed.exit, 2,
         "worker-hook-cli blocks by its mode in code, listed or not"
     );
-    let logged = w.pre("Bash", &json!({ "command": "git commit -m x" }));
+    let main = w.dir.path().join("demo").display().to_string();
+    let add = format!("git -C {main} add a.rs");
+    let logged = w.pre("Bash", &json!({ "command": add }));
     assert_eq!(
         logged,
         HookReply::default(),
@@ -3825,7 +3826,7 @@ fn the_retired_enforce_rules_key_changes_no_rule_mode() {
         w.denies(),
         [
             ("deny".to_owned(), "worker-hook-cli".to_owned()),
-            ("would-deny".to_owned(), "worker-default-branch".to_owned()),
+            ("would-deny".to_owned(), "worker-git-outside".to_owned()),
             ("deny".to_owned(), "worker-global-skill".to_owned())
         ],
         "events"
@@ -3908,7 +3909,7 @@ fn extra_writable_paths_follow_the_project_the_kind_and_the_brief() {
     let logged = w
         .events()
         .into_iter()
-        .filter(|event| event.kind == "would-deny")
+        .filter(|event| event.kind == "deny" || event.kind == "would-deny")
         .all(|event| {
             event.data["cwd"]
                 .as_str()
@@ -3916,7 +3917,7 @@ fn extra_writable_paths_follow_the_project_the_kind_and_the_brief() {
         });
     assert!(
         logged,
-        "each would-deny records the session's folder for a replay"
+        "each deny records the session's folder for a replay"
     );
 }
 
@@ -4963,6 +4964,212 @@ fn part_spawn_on_fable_waits_for_the_users_approval() {
     );
     assert_eq!(part.state, TaskState::Queued, "and waits for it");
     assert!(text.contains("approval"), "{text}");
+}
+
+fn answered(w: &mut World, header: &str, question: &str, options: &[&str], answer: &str) {
+    let options: Vec<Value> = options
+        .iter()
+        .map(|label| json!({ "label": label, "description": "d" }))
+        .collect();
+    let asked = json!({ "questions": [{
+        "question": question, "header": header, "options": options, "multiSelect": false,
+    }] });
+    w.post("PushNotification", &json!({}));
+    w.post("SendUserFile", &json!({}));
+    let reply = w.pre("AskUserQuestion", &asked);
+    assert_eq!(reply.exit, 0, "the ask passes: {:?}", reply.stderr);
+    w.hook(
+        HookEvent::PostToolUse,
+        &json!({
+            "tool_name": "AskUserQuestion",
+            "tool_input": asked,
+            "tool_response": { "answers": { question: answer } },
+        }),
+    );
+}
+
+fn answer_fable(w: &mut World, named: &str) {
+    answered(
+        w,
+        "Allow",
+        &format!("May this task use `{named}`?"),
+        &["Allow it for this task (Recommended)", "Keep it mine"],
+        "Allow it for this task (Recommended)",
+    );
+}
+
+fn fable_agent() -> Value {
+    json!({ "model": "fable", "prompt": "Audit the store." })
+}
+
+fn assert_refused(w: &mut World, tool: &str, input: &Value, rule: &str) {
+    let reply = w.pre(tool, input);
+    assert_eq!(reply.exit, 2, "{rule}: refused, not only logged");
+    let reason = reply.stderr.unwrap_or_default();
+    assert!(
+        reason.starts_with(&format!("headwork rule {rule}: ")),
+        "{reason}"
+    );
+    assert_eq!(
+        w.denies().first(),
+        Some(&("deny".to_owned(), rule.to_owned())),
+        "logged as a deny"
+    );
+}
+
+#[test]
+fn the_six_promoted_rules_refuse_the_call() {
+    let merge = json!({ "command": "gh pr merge 5 --squash" });
+    for rule in [
+        "worker-edit-outside",
+        "worker-default-branch",
+        "reset-soft-moving",
+        "merge-ask-unanswered",
+        "merge-auto-comment",
+        "worker-fable",
+    ] {
+        let mut w = world("", false);
+        w.start();
+        let (tool, input) = match rule {
+            "worker-edit-outside" => {
+                let outside = w.dir.path().join("demo").join("src.rs");
+                let path = outside.display().to_string();
+                ("Write", json!({ "file_path": path, "content": "x" }))
+            }
+            "worker-default-branch" => {
+                w.git = FixedGit::on("master");
+                ("Bash", json!({ "command": "git commit -m x" }))
+            }
+            "reset-soft-moving" => (
+                "Bash",
+                json!({ "command": "git reset --soft origin/master" }),
+            ),
+            "merge-ask-unanswered" => ("Bash", merge.clone()),
+            "merge-auto-comment" => {
+                w.store
+                    .set_task_merge(
+                        w.task.id,
+                        MergeMode::Auto,
+                        headwork_core::DecidedBy::User,
+                        Actor::User,
+                    )
+                    .unwrap();
+                user_comment(&mut w, "IC_1", None);
+                ("Bash", merge.clone())
+            }
+            _ => ("Agent", fable_agent()),
+        };
+        assert_refused(&mut w, tool, &input, rule);
+    }
+}
+
+#[test]
+fn a_session_on_master_commits_on_a_new_branch_or_in_a_temp_repository() {
+    let mut w = world("", false);
+    w.start();
+    w.git = FixedGit::on("master");
+    let repo = w.dir.path().join("temp").join("probe");
+    std::fs::create_dir_all(&repo).unwrap();
+    common::new_repo(&repo);
+    let repo = repo.display().to_string().replace('\\', "/");
+    for command in [
+        "git switch -c a-b && git commit -m x".to_owned(),
+        format!("cd {repo} && git commit -m x"),
+        format!("git -C {repo} commit -m x"),
+    ] {
+        let reply = w.pre("Bash", &json!({ "command": command }));
+        assert_eq!(reply, HookReply::default(), "{command}");
+    }
+    assert!(w.denies().is_empty(), "{:?}", w.denies());
+}
+
+#[test]
+fn a_merge_ask_task_merges_after_the_users_merge_answer() {
+    let mut w = world("", false);
+    w.start();
+    let merge = json!({ "command": "gh pr merge 5 --squash" });
+    assert_eq!(w.pre("Bash", &merge).exit, 2, "not asked yet");
+    answered(
+        &mut w,
+        "Merge",
+        "Merge the pull request?",
+        &["Merge (Recommended)", "Drop it"],
+        "Merge (Recommended)",
+    );
+    assert_eq!(w.pre("Bash", &merge), HookReply::default(), "answered");
+}
+
+#[test]
+fn an_auto_task_merges_once_every_comment_has_its_reply() {
+    let mut w = world("", false);
+    w.start();
+    w.store
+        .set_task_merge(
+            w.task.id,
+            MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let ids = [
+        user_comment(&mut w, "IC_1", None),
+        user_comment(&mut w, "PRRC_2", Some("PRRT_2")),
+    ];
+    let merge = json!({ "command": "gh pr merge 5 --squash" });
+    for id in ids {
+        assert_eq!(w.pre("Bash", &merge).exit, 2, "comment {id} waits");
+        let identity = worker_identity(&w);
+        let (is_error, text) = w.tool(
+            identity,
+            "pr_reply",
+            &json!({ "comment_id": id, "body": "Done." }),
+        );
+        assert!(!is_error, "{text}");
+    }
+    assert_eq!(w.pre("Bash", &merge), HookReply::default(), "all answered");
+}
+
+#[test]
+fn a_fable_subagent_goes_after_an_allow_answer_that_names_fable() {
+    let mut w = world("", false);
+    w.start();
+    answer_fable(&mut w, "opus");
+    assert_eq!(
+        w.pre("Agent", &fable_agent()).exit,
+        2,
+        "an answer naming something else opens nothing"
+    );
+    answered(
+        &mut w,
+        "Allow",
+        "May this task use `Fable`?",
+        &["Allow it for this task (Recommended)", "Keep it mine"],
+        "Keep it mine",
+    );
+    assert_eq!(w.pre("Agent", &fable_agent()).exit, 2, "kept");
+    answer_fable(&mut w, "Fable");
+    assert_eq!(
+        w.pre("Agent", &fable_agent()),
+        HookReply::default(),
+        "allowed for this task"
+    );
+}
+
+#[test]
+fn a_fable_part_keeps_its_own_approval_after_its_lead_was_allowed() {
+    let mut w = world(LEADS, false);
+    w.start();
+    answer_fable(&mut w, "Fable");
+    assert!(w.store.fable_allowed(w.task.id).unwrap(), "the lead");
+    let (is_error, text) = part_spawn(
+        &mut w,
+        &json!({ "slug": "render", "brief": "Render it.", "model": "fable" }),
+    );
+    assert!(!is_error, "{text}");
+    let part = part_named(&w, "sand-render");
+    assert!(part.fable_ask.is_some(), "the part raises its own ask");
+    assert_eq!(part.state, TaskState::Queued, "and waits for it");
+    assert!(!w.store.fable_allowed(part.id).unwrap(), "not opened");
 }
 
 #[test]
@@ -9565,7 +9772,7 @@ fn a_merge_ask_task_may_not_merge_without_a_review_answer_and_an_auto_task_may()
     w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
     assert_eq!(
         w.denies(),
-        [("would-deny".to_owned(), "merge-ask-unanswered".to_owned())]
+        [("deny".to_owned(), "merge-ask-unanswered".to_owned())]
     );
     w.pre("Bash", &json!({ "command": "gh pr view 5" }));
     assert_eq!(w.denies().len(), 1, "reading a pull request is allowed");
@@ -9593,7 +9800,7 @@ fn a_merge_ask_task_may_not_merge_with_the_waiting_command_either() {
     );
     assert_eq!(
         w.denies(),
-        [("would-deny".to_owned(), "merge-ask-unanswered".to_owned())]
+        [("deny".to_owned(), "merge-ask-unanswered".to_owned())]
     );
 }
 
@@ -9620,7 +9827,7 @@ fn an_ask_task_may_not_run_the_delivery_script_without_no_merge() {
     w.pre("Bash", &json!({ "command": "scripts/ship.sh \"feat: x\"" }));
     assert_eq!(
         w.denies(),
-        [("would-deny".to_owned(), "merge-ask-unanswered".to_owned())]
+        [("deny".to_owned(), "merge-ask-unanswered".to_owned())]
     );
     w.pre(
         "Bash",
@@ -9647,7 +9854,7 @@ fn the_delivery_script_merge_follows_the_ask_mode_through_bash() {
     w.pre("Bash", &merging);
     assert_eq!(
         w.denies(),
-        [("would-deny".to_owned(), "merge-ask-unanswered".to_owned())],
+        [("deny".to_owned(), "merge-ask-unanswered".to_owned())],
         "an ask task's delivery merges"
     );
     w.pre(
@@ -10321,7 +10528,7 @@ fn an_unanswered_comment_turns_merge_auto_into_a_review_ask_until_the_user_answe
     w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
     assert_eq!(
         w.denies(),
-        [("would-deny".to_owned(), "merge-auto-comment".to_owned())]
+        [("deny".to_owned(), "merge-auto-comment".to_owned())]
     );
     let comment = w.store.pr_comment(id).unwrap().unwrap();
     w.store

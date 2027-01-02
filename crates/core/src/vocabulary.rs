@@ -842,7 +842,7 @@ pub enum RuleMode {
 impl RuleId {
     /// The rule's mode, set here and promoted by a reviewed change once `headwork shadow-report` shows it fires only on real
     /// breaches. `ask-push` and `review-unfinished` became `Enforce` on 2026-12-18
-    /// (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`); `worker-git-outside` stays `Log` until the user decides (backlog #354).
+    /// (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`); the rules still on `Log` get their verdict under #856.
     #[must_use]
     pub const fn mode(self) -> RuleMode {
         match self {
@@ -881,18 +881,18 @@ impl RuleId {
             | Self::SubagentOpus
             | Self::PrCommentRaw
             | Self::ReleaseRaw
-            | Self::SessionLinkAttribution => RuleMode::Enforce,
-            Self::WorkerEditOutside
+            | Self::SessionLinkAttribution
+            | Self::WorkerEditOutside
             | Self::WorkerDefaultBranch
-            | Self::WorkerForcePush
             | Self::WorkerFable
             | Self::ResetSoftMoving
+            | Self::MergeAskUnanswered
+            | Self::MergeAutoComment => RuleMode::Enforce,
+            Self::WorkerForcePush
             | Self::WorkerBacklogCli
             | Self::WorkerGitOutside
             | Self::ReviewerWrite
-            | Self::ExploreWrite
-            | Self::MergeAskUnanswered
-            | Self::MergeAutoComment => RuleMode::Log,
+            | Self::ExploreWrite => RuleMode::Log,
         }
     }
 }

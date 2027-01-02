@@ -93,10 +93,10 @@ pub use grill::{
 pub use history::{HISTORY_LIMIT_MAX, HistoryCursor, HistoryFilter, HistoryPage, HistoryRow};
 pub use holds::EVENT_ITEM_HELD;
 pub use hooks::{
-    BACKGROUND_MAX_AGE, BackgroundWork, EVENT_DENY, EVENT_PROMPT, EVENT_RELEASE_TRIGGERED,
-    EVENT_RULES_INJECTED, EVENT_SESSION_END, EVENT_STOP, EVENT_TOOL, EVENT_TOOL_PRE,
-    EVENT_USER_ONLY_ALLOWED, EVENT_WOULD_DENY, HookSession, Injection, RulesSent, RulesVersion,
-    SupersedeReason, TurnSoFar,
+    BACKGROUND_MAX_AGE, BackgroundWork, EVENT_DENY, EVENT_FABLE_ALLOWED, EVENT_PROMPT,
+    EVENT_RELEASE_TRIGGERED, EVENT_RULES_INJECTED, EVENT_SESSION_END, EVENT_STOP, EVENT_TOOL,
+    EVENT_TOOL_PRE, EVENT_USER_ONLY_ALLOWED, EVENT_WOULD_DENY, HookSession, Injection, RulesSent,
+    RulesVersion, SupersedeReason, TurnSoFar,
 };
 pub use items::{EVENT_ITEM_RUNNER_ERROR, EVENT_ITEM_RUNNER_OK, ITEM_CLAIM_REASON, ItemClaim};
 pub use loop_cycles::{
