@@ -13,16 +13,16 @@
 use anyhow::{Result, anyhow, bail};
 use headwork_core::Actor;
 use headwork_core::backlog::{
-    AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, Closing, GrillAnswer,
-    GrillPick, ItemKind, ItemStatus, MoveVia, OutputKind, Relation, Target, Verdict, VerdictFacts,
-    check_verdict, meta_digest, needs_number, number_of, plan_meta, previous_digest, ready_note,
-    render_answers_decided, render_plan, verdict_line,
+    AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, Closing, DepNeeds,
+    GrillAnswer, GrillPick, ItemKind, ItemStatus, MoveVia, OutputKind, Relation, Target, Verdict,
+    VerdictFacts, check_verdict, meta_digest, needs_number, number_of, plan_meta, previous_digest,
+    ready_note, render_answers_decided, render_plan, verdict_line,
 };
 use headwork_core::guard::grants::brief_writes;
 use headwork_core::proposals::is_proposals_header;
 use headwork_store::{
-    AnalysisFinish, BacklogEdit, BacklogFilter, BacklogMove, GoAnswer, GrillReply, Replaces, Store,
-    Task, TaskId,
+    AnalysisFinish, AnalysisGo, BacklogEdit, BacklogFilter, BacklogMove, GoAnswer, GrillReply,
+    Replaces, Store, Task, TaskId,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -209,6 +209,9 @@ pub struct Finished {
     /// Where the item stands now.
     #[serde(flatten)]
     pub status: BacklogStatus,
+    /// The items it waits for, with what holds each, after a Go or a Park.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<String>,
     /// The change and its export.
     #[serde(flatten)]
     pub change: Change,
@@ -276,8 +279,58 @@ fn outcome(
     })
 }
 
+/// The items an analyzed plain item waits for, as `analysis_finish` names them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Waits {
+    /// Waited for until done.
+    pub after: Vec<i64>,
+    /// Waited for until done and installed in headwork.
+    pub installed: Vec<i64>,
+}
+
+impl Waits {
+    const fn is_empty(&self) -> bool {
+        self.after.is_empty() && self.installed.is_empty()
+    }
+
+    /// Refuses, writing nothing, a verdict that takes no dependencies and an item `item` cannot wait for.
+    fn check(&self, store: &Store, env: &Env<'_>, item: i64, verdict: Verdict) -> Result<()> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        match verdict {
+            Verdict::Single => {}
+            Verdict::Epic => bail!(
+                "`after` and `installed` come with verdict `single`: order an epic's children with `plan_depend`"
+            ),
+            Verdict::Reject => {
+                bail!(
+                    "`after` and `installed` come with verdict `single`: a `reject` builds nothing"
+                )
+            }
+        }
+        let ids = [self.after.as_slice(), &self.installed].concat();
+        store.check_analysis_dependencies(item, &ids)?;
+        super::backlog::check_installable(store, env, &self.installed)
+    }
+
+    /// The edges to store for `pick`: none for a Drop.
+    fn edges(&self, pick: Option<GrillPick>) -> Vec<(i64, DepNeeds)> {
+        if pick == Some(GrillPick::Drop) {
+            return Vec::new();
+        }
+        let after = self.after.iter().map(|id| (*id, DepNeeds::Merged));
+        let installed = self.installed.iter().map(|id| (*id, DepNeeds::Installed));
+        after.chain(installed).collect()
+    }
+}
+
 /// Finishes the analysis and carries out its outcome: the user's pick, else a park request, else the analyzer's `park`
 /// words, else Go.
+///
+/// A plain item may wait for others ([`Waits`], verdict `single` only, checked before anything is written): a Go of one a
+/// dependency holds leaves it blocked for it with the go recorded, and the item runner starts it once the last one is done;
+/// a Park stores them and parks; a Drop ignores them.
 ///
 /// Checks, in order: the verdict against the item ([`check_verdict`]); the outcome, in that order: the pick of this analyzer
 /// on its item since it was linked ([`Store::grill_pick`], from a proposals reading, `ops::proposals::record`),
@@ -314,10 +367,11 @@ pub fn finish(
     analyzer: &Analyzer<'_>,
     report: &AnalysisReport,
     (verdict, park, title, closing): (Verdict, Option<&str>, Option<&str>, Option<&Closing>),
-    follow_ups: &[FollowUp],
+    (follow_ups, waits): (&[FollowUp], &Waits),
 ) -> Result<Finished> {
     let title = title.map(headwork_core::backlog::check_title).transpose()?;
     let item = analyzer.item(store)?;
+    waits.check(store, env, item.id, verdict)?;
     let (children, open_children) = checked_verdict(store, &item, verdict)?;
     let duplicate = duplicate_of(store, closing)?;
     let Outcome { pick, how } = outcome(store, analyzer, verdict, park)?;
@@ -363,25 +417,30 @@ pub fn finish(
         (None, None) => ready_note(&line),
         (None, Some(pick)) => format!("{}, {pick}", ready_note(&line)),
     };
+    let edges = waits.edges(pick);
     let finish = finish_moves(
         (analyzer, env),
         (pick, closes.as_ref(), paused),
         (note, item.kind == ItemKind::Epic),
+        &edges,
     );
     let finished = store.finish_analysis(item.id, &finish)?;
     let status = finished.item.draft.status.clone();
+    let waits_for = finished.waiting.any().then(|| finished.waiting.describe());
+    let waits_for = waits_for.filter(|_| matches!(pick, Some(GrillPick::Go | GrillPick::Park)));
     let cancelled = finished.cancelled.len();
     let left_open = finished.kept_open.len();
     let mut items = vec![finished.item];
     items.extend(finished.cancelled);
     let mut change = changed(&items);
-    if paused {
-        record_go(store, item.id)?;
-    } else if pick == Some(GrillPick::Go) {
+    let held = waits_for.as_deref().filter(|_| pick == Some(GrillPick::Go));
+    if pick == Some(GrillPick::Go) && held.is_none() && !paused {
         start_on_go(store, env, item.id, &mut change)?;
     }
     let next = if let Some(closes) = &closes {
         closes.next(item.id)
+    } else if let Some(waits_for) = held {
+        held_next(waits_for, exported)
     } else if paused {
         paused_next(exported)
     } else {
@@ -400,6 +459,7 @@ pub fn finish(
         pick,
         pick_how: how,
         status,
+        waits_for,
         change,
         next,
     })
@@ -562,6 +622,7 @@ fn finish_moves<'a>(
     (analyzer, env): (&Analyzer<'_>, &Env<'_>),
     (pick, closes, paused): (Option<GrillPick>, Option<&'a Closes<'a>>, bool),
     (note, is_epic): (String, bool),
+    waits_for: &'a [(i64, DepNeeds)],
 ) -> AnalysisFinish<'a> {
     let block = BacklogMove {
         actor_task: Some(analyzer.task.id),
@@ -590,7 +651,6 @@ fn finish_moves<'a>(
                     grill(Target::Cancelled).with_reason(Some(why))
                 }
             }),
-            Some(GrillPick::Go) if paused => None,
             Some(GrillPick::Go) => Some(grill(Target::Unblock)),
             Some(GrillPick::Park) => Some(grill(Target::Backlog)),
             Some(GrillPick::Drop) => Some(grill(Target::Cancelled).with_reason(Some(DROP_REASON))),
@@ -605,6 +665,11 @@ fn finish_moves<'a>(
             Some(Closes::Reason(closing, _)) => Some(closing),
             Some(Closes::Accepted) | None => None,
         },
+        waits_for,
+        go: (pick == Some(GrillPick::Go)).then(|| AnalysisGo {
+            held: grill(Target::Backlog),
+            paused,
+        }),
     }
 }
 
@@ -623,19 +688,6 @@ fn retitled(store: &mut Store, item: BacklogItem, title: Option<String>) -> Resu
     )?)
 }
 
-/// Records the user's go on item `id` while dispatch is paused, as headwork, so the item runner starts it after the resume.
-fn record_go(store: &mut Store, id: i64) -> Result<()> {
-    store.edit_backlog_item(
-        id,
-        &BacklogEdit {
-            go: Some(true),
-            ..BacklogEdit::default()
-        },
-        Actor::Hook,
-    )?;
-    Ok(())
-}
-
 /// What the analyzer does after a Go recorded under a dispatch pause.
 fn paused_next(exported: bool) -> String {
     let after = if exported {
@@ -645,6 +697,18 @@ fn paused_next(exported: bool) -> String {
     };
     format!(
         "dispatch is paused: the go is recorded and nothing was spawned; the item starts when `headwork dispatch resume` runs: {after}"
+    )
+}
+
+/// What the analyzer does after a Go of an item that waits for `waits_for`.
+fn held_next(waits_for: &str, exported: bool) -> String {
+    let after = if exported {
+        NEXT_AFTER_FINISH
+    } else {
+        NEXT_AFTER_FINISH_HOME
+    };
+    format!(
+        "the go is recorded and nothing was spawned: the item waits for {waits_for} and starts by itself once the last is done: {after}"
     )
 }
 

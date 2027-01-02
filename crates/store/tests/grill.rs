@@ -127,6 +127,8 @@ fn finish(task: TaskId, then: Option<BacklogMove<'static>>) -> AnalysisFinish<'s
         then,
         cancel_children: None,
         closing: None,
+        waits_for: &[],
+        go: None,
     }
 }
 
@@ -548,6 +550,8 @@ fn drop_epic(task: TaskId, then_by: TaskId) -> AnalysisFinish<'static> {
             Some("dropped at the grill"),
         )),
         closing: None,
+        waits_for: &[],
+        go: None,
     }
 }
 
