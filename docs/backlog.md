@@ -221,13 +221,14 @@ Each item's status is stored. Every move goes through one pure guard, `transitio
 Actors: the user (the CLI with no `HEADWORK_SESSION`; the role is the store's row of the session `HEADWORK_SESSION` names,
 never `HEADWORK_ROLE`; an unknown session acts as a worker; the stored word `orchestrator` reads as the user),
 an explorer (an epic explorer's `plan_*` tools, section 12: its epic's children, and its epic itself only for `plan_finish`;
-an exploration adding its picks with `backlog_add` adds plain items), a worker (its own linked item only; an item's
+an exploration adds its picks with `backlog_add`, and a lead, a part or an exploration may give an item an open `after`
+or `installed`, with an accepted proposals round standing in for the picks), a worker (its own linked item only; an item's
 analyzer also blocks its item for review with `analysis_finish`, section 15) and headwork (close, tick, hooks).
 
 | From | To | Who |
 |---|---|---|
 | (new) | `backlog` | user, explorer (`plan_add` for its epic's children, `backlog_add` for picks), headwork |
-| (new) | `blocked` (`depends`) | explorer, on its epic's children (a `plan_add` with an open dependency is added, then settled to `depends`) |
+| (new) | `blocked` (`depends`) | explorer, on its epic's children (`plan_add`); a lead, a part or an exploration (`backlog_add` with an open `after` or `installed`). The item is added, then settled to `depends` |
 | `backlog` | `in_progress` | user (`backlog start`), headwork; refused for an item whose project headwork does not run; a bare start (`via plain`) by the user of an item never analyzed is refused (`NotAnalyzed`), a spawn (`via spawn`) and headwork pass (section 15) |
 | `backlog`, `blocked` (`decision`, `task_lost`, `partial`) | `in_progress` | user: `backlog analyze` (`via analyze`, move kind `analyze`, section 15); headwork, the analysis runner, only from `backlog` and only for an item never analyzed (section 17a) |
 | `in_progress` | `blocked` (`decision`) | headwork at the end of the item's analyzer, a worker on its own item (`via analysis`, move kind `analysis`, the link ended, section 15) |
