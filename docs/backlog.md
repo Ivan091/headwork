@@ -221,13 +221,14 @@ Each item's status is stored. Every move goes through one pure guard, `transitio
 Actors: the user (the CLI with no `HEADWORK_SESSION`; the role is the store's row of the session `HEADWORK_SESSION` names,
 never `HEADWORK_ROLE`; an unknown session acts as a worker; the stored word `orchestrator` reads as the user),
 an explorer (an epic explorer's `plan_*` tools, section 12: its epic's children, and its epic itself only for `plan_finish`;
-an exploration adding its picks with `backlog_add` adds plain items), a worker (its own linked item only; an item's
+an exploration adds its picks with `backlog_add`, and a lead, a part or an exploration may give an item an open `after`
+or `installed`, with an accepted proposals round standing in for the picks), a worker (its own linked item only; an item's
 analyzer also blocks its item for review with `analysis_finish`, section 15) and headwork (close, tick, hooks).
 
 | From | To | Who |
 |---|---|---|
 | (new) | `backlog` | user, explorer (`plan_add` for its epic's children, `backlog_add` for picks), headwork |
-| (new) | `blocked` (`depends`) | explorer, on its epic's children (a `plan_add` with an open dependency is added, then settled to `depends`) |
+| (new) | `blocked` (`depends`) | explorer, on its epic's children (`plan_add`); a lead, a part or an exploration (`backlog_add` with an open `after` or `installed`). The item is added, then settled to `depends` |
 | `backlog` | `in_progress` | user (`backlog start`), headwork; refused for an item whose project headwork does not run; a bare start (`via plain`) by the user of an item never analyzed is refused (`NotAnalyzed`), a spawn (`via spawn`) and headwork pass (section 15) |
 | `backlog`, `blocked` (`decision`, `task_lost`, `partial`) | `in_progress` | user: `backlog analyze` (`via analyze`, move kind `analyze`, section 15); headwork, the analysis runner, only from `backlog` and only for an item never analyzed (section 17a) |
 | `in_progress` | `blocked` (`decision`) | headwork at the end of the item's analyzer, a worker on its own item (`via analysis`, move kind `analysis`, the link ended, section 15) |
@@ -951,8 +952,8 @@ written, and a refusal leaves the analysis open: the item itself, an unknown or 
 id that is an epic or of another project than the one headwork installs from. They are stored in the finish transaction,
 for a Go and a Park; a Drop ignores them. A Go of an item a dependency still holds (not done, or not installed) starts
 nothing: the item moves to the `backlog` by a `later` move `via grill`, is blocked `depends` there, and keeps the go
-(`go_at`), so the item runner starts it from its stored plan once the last one is done, with no new question or analysis. A
-dependency cancelled meanwhile shows as `dep_cancelled`. With every dependency done the Go starts at once as below. The
+(`go_at`), so the item runner starts it from its stored plan once they are all met and dispatch is not paused, with no new question
+or analysis. A dependency cancelled meanwhile shows as `dep_cancelled` and never starts it until removed. With every dependency done the Go starts at once as below. The
 answer's `waits_for` names what holds the item.
 
 The answers are stored from the hook, the user's real picks, never the agent's claim. The `PostToolUse` hook of an
@@ -1374,7 +1375,7 @@ Who stores what:
   naming the allowed ids and the epic that takes a note. The console and desk have
   the tool too, with `id` required; the user names any `id` in the CLI. An export that fails after the row
   is stored comes back as `export_error`. A path alone (no `body`) on a text kind is read when the file lies under a
-  `[hooks] brief_writable` root or in `<home>/epics`, `<home>/ideas` or `<home>/reports`; only the roots are ever exported. It is also read from the calling task's own worktree (not the main checkout), with links and `..` resolved first; such a file is only read, never exported to or counted as written. A session's scratchpad is not read. A file read by its path holds at most 512 KiB, wherever it is, and a path in none of these places is refused. A text
+  `[hooks] brief_writable` root or in `<home>/epics`, `<home>/ideas` or `<home>/reports`; only the roots are ever exported. It is also read from the calling task's own worktree (not the main checkout), with links and `..` resolved first; such a file is only read, never exported to or counted as written. And from the scratchpad: a `.md` or `.txt` file the calling task itself wrote with `Write` or `Edit` in a folder named `scratchpad` below the system temp folder (or `/tmp` on Unix), which the `PostToolUse` hook records as the event `scratch-text` (the path only, once per session); it must still resolve to a place inside that folder and is also only read. Another task's file and one made by a shell command are not read. A file read by its path holds at most 512 KiB, wherever it is, and a path in none of these places is refused. A text
   kind given only a `path` under `[hooks] brief_writable` or those home folders counts the file as written; `link`
   only points at its path or URL. A body given with a path under `[hooks] brief_writable` is exported there.
 - A `preview` or `render` points at a file by path (see "Previews and renders" below).

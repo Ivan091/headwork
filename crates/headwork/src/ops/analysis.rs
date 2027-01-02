@@ -708,7 +708,8 @@ fn held_next(waits_for: &str, exported: bool) -> String {
         NEXT_AFTER_FINISH_HOME
     };
     format!(
-        "the go is recorded and nothing was spawned: the item waits for {waits_for} and starts by itself once the last is done: {after}"
+        "the go is recorded and nothing was spawned: the item waits for {waits_for}; it starts by itself when all are met, \
+         unless dispatch is paused, and never while one is cancelled: {after}"
     )
 }
 

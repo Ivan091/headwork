@@ -5264,6 +5264,18 @@ fn block_of(w: &World, id: i64) -> (BlockReason, Option<String>) {
 }
 
 #[test]
+fn a_held_go_says_a_cancelled_dependency_never_starts_the_item() {
+    let mut w = world();
+    let first = add_item(&mut w, "First");
+    let (id, analyzer) = analyzed_with_brief(&mut w, "Second", "second");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &single_after(&[first]));
+    let next = finished["next"].as_str().unwrap();
+    assert!(next.contains("never while one is cancelled"), "{next}");
+    user_moves(&mut w, first, headwork_core::backlog::Target::Cancelled);
+    assert_eq!(block_of(&w, id).0, BlockReason::DepCancelled);
+}
+
+#[test]
 fn a_go_of_an_item_that_waits_keeps_the_go_and_starts_once_the_dependency_is_done() {
     let mut w = world();
     let first = add_item(&mut w, "First");

@@ -393,6 +393,20 @@ mod tests {
     }
 
     #[test]
+    fn a_write_or_edit_reaches_the_post_tool_hook_that_records_scratchpad_files() {
+        let hooks: serde_json::Value = serde_json::from_str(HOOKS).unwrap();
+        let named: Vec<&str> = hooks["hooks"]["PostToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|entry| entry["matcher"].as_str().unwrap().split('|'))
+            .collect();
+        for tool in ["Edit", "Write", "MultiEdit"] {
+            assert!(named.contains(&tool), "{tool} in {named:?}");
+        }
+    }
+
+    #[test]
     fn merge_settings_joins_arrays_and_lets_the_pins_win_scalars() {
         let layer = r#"{"permissions":{"allow":["a","b"]}}"#;
         let pins = r#"{"model":"m","permissions":{"defaultMode":"auto","allow":["b","c"]}}"#;

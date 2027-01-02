@@ -539,6 +539,81 @@ fn in_own_worktree(
     }
 }
 
+/// The name of the folder Claude Code keeps a session's scratch files in.
+const SCRATCHPAD_DIR: &str = "scratchpad";
+
+/// The nearest folder above `path` that is a scratchpad.
+fn scratchpad_of(path: &Path) -> Option<&Path> {
+    path.ancestors().skip(1).find(|folder| {
+        folder
+            .file_name()
+            .is_some_and(|name| name == SCRATCHPAD_DIR)
+    })
+}
+
+/// The folders Claude Code may keep a scratchpad below: `temp`, and `/tmp` on Unix, where macOS puts it although the
+/// temp folder of a process is elsewhere.
+fn temp_roots(temp: &Path) -> impl Iterator<Item = &Path> {
+    [Some(temp), cfg!(unix).then(|| Path::new("/tmp"))]
+        .into_iter()
+        .flatten()
+}
+
+/// The path to record for a file a session wrote at `path`, as given with forward slashes, when it is a Markdown or text
+/// file that, links resolved, lies inside a scratchpad below `temp`.
+#[must_use]
+pub fn scratch_text(temp: &Path, path: &str) -> Option<String> {
+    let written = Path::new(path);
+    let text = written.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("txt")
+    });
+    if !text
+        || !written.is_absolute()
+        || written
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    let file = std::fs::canonicalize(written).ok()?;
+    let below_temp = temp_roots(temp)
+        .any(|root| std::fs::canonicalize(root).is_ok_and(|root| file.starts_with(root)));
+    (below_temp && scratchpad_of(&file).is_some() && scratchpad_of(written).is_some())
+        .then(|| slashed(written))
+}
+
+/// The file `path` really names, when the task `task_id` wrote it in its scratchpad ([`scratch_text`]) and it still
+/// resolves to a place inside that folder. `None` for no task or any other file; a recorded file that cannot be resolved
+/// fails with the reason.
+fn in_own_scratchpad(store: &Store, task_id: Option<i64>, path: &str) -> Result<Option<String>> {
+    let Some(task_id) = task_id else {
+        return Ok(None);
+    };
+    let written = store.scratch_texts(headwork_store::TaskId(task_id))?;
+    let file = match std::fs::canonicalize(path) {
+        Ok(file) => file,
+        Err(error) => {
+            let named = GuardPath::absolute(path);
+            return if written
+                .iter()
+                .any(|known| named.is_some() && GuardPath::absolute(known) == named)
+            {
+                Err(error).with_context(|| format!("reading {path} in your task's scratchpad"))
+            } else {
+                Ok(None)
+            };
+        }
+    };
+    let found = written.iter().any(|known| {
+        std::fs::canonicalize(known).is_ok_and(|known_file| known_file == file)
+            && scratchpad_of(Path::new(known)).is_some_and(|folder| {
+                !is_symlink(folder)
+                    && std::fs::canonicalize(folder).is_ok_and(|folder| file.starts_with(folder))
+            })
+    });
+    Ok(found.then(|| file.to_string_lossy().into_owned()))
+}
+
 fn is_symlink(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
 }
@@ -605,7 +680,8 @@ pub fn within_roots(roots: &[GuardPath], path: &str) -> bool {
 /// A text kind given a path under `[hooks] brief_writable` (or the home's `epics`, `ideas` or `reports` folder) and no body
 /// takes the file's text as its body, and the file counts as written by headwork; a text kind given both a body and a path under
 /// `[hooks] brief_writable` is exported there. A text kind given no body may also name a file in its task's own worktree
-/// (`in_own_worktree`): it is only read, never exported to or counted as written by headwork.
+/// (`in_own_worktree`) or one the task wrote in its scratchpad (`in_own_scratchpad`): such a file is only read, never
+/// exported to or counted as written by headwork.
 ///
 /// # Errors
 ///
@@ -617,18 +693,23 @@ pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Res
     if let Some(path) = path {
         super::sandbox::refuse_path(env.home, "an output's file", Path::new(path))?;
     }
-    let mut from_worktree = false;
+    let mut read_only = false;
     let read = match (request.body, path) {
         (None, Some(path)) if carries_text(request.kind) => {
             if exportable(env, path) || home_report(env, path) {
                 Some(read_text(path)?)
-            } else if let Some(file) = in_own_worktree(store, env, request.task_id, path)? {
-                from_worktree = true;
+            } else if let Some(file) = match in_own_worktree(store, env, request.task_id, path)? {
+                Some(file) => Some(file),
+                None => in_own_scratchpad(store, request.task_id, path)?,
+            } {
+                read_only = true;
                 Some(read_text(&file)?)
             } else {
                 bail!(
                     "{path} is not under your task's worktree, `[hooks] brief_writable` or the home's `epics`, `ideas` or \
-                     `reports` folder: give the text as `body`, or keep the file in one of those"
+                     `reports` folder, \
+                     nor a `.md` or `.txt` scratchpad file your task wrote with the Write tool: give the text as `body`, or \
+                     keep the file in one of those"
                 );
             }
         }
@@ -661,7 +742,7 @@ pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Res
         export_error: None,
     };
     match path {
-        Some(_) if from_worktree => {}
+        Some(_) if read_only => {}
         Some(path) if read.is_some() => {
             store.record_output_export(path, added.output.id, &content_hash(body))?;
         }

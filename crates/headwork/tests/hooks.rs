@@ -5286,6 +5286,20 @@ fn part_drop_drops_only_the_leads_own_parts() {
     }
 }
 
+/// Makes `link` a symlink (a junction on Windows) to the folder `target`.
+fn link_folder(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    let linked = Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .status()
+        .is_ok_and(|status| status.success());
+    assert!(linked, "the link was made");
+}
+
 #[test]
 fn a_path_only_output_reads_the_tasks_own_worktree_and_nothing_a_link_leads_to() {
     let mut w = world("", false);
@@ -5322,16 +5336,7 @@ fn a_path_only_output_reads_the_tasks_own_worktree_and_nothing_a_link_leads_to()
         forward(&outside.join("secret.md")),
         format!("{}/../outside/secret.md", forward(&tree)),
     ];
-    #[cfg(unix)]
-    let linked = std::os::unix::fs::symlink(&outside, tree.join("link")).is_ok();
-    #[cfg(windows)]
-    let linked = Command::new("cmd")
-        .args(["/c", "mklink", "/J"])
-        .arg(tree.join("link"))
-        .arg(&outside)
-        .status()
-        .is_ok_and(|status| status.success());
-    assert!(linked, "the link was made");
+    link_folder(&outside, &tree.join("link"));
     refused.push(forward(&tree.join("link").join("secret.md")));
     for path in refused {
         let (is_error, text) = add(&mut w, path.clone());
@@ -9017,6 +9022,149 @@ const fn injection(version: i64) -> headwork_store::Injection<'static> {
         strings: &[0],
         at_start: true,
     }
+}
+
+#[test]
+fn a_path_only_output_reads_a_scratchpad_file_the_task_itself_wrote() {
+    let mut w = world(LEADS, false);
+    w.start();
+    let id = link_item_to_task(&mut w);
+    let (is_error, text) = part_spawn(&mut w, &json!({ "slug": "review", "brief": "Review it." }));
+    assert!(!is_error, "{text}");
+    let part = part_named(&w, "sand-review");
+    let part_session = w.store.session_of(part.id).unwrap().unwrap().id;
+    let temp = w.dir.path().join("temp");
+    let pad = temp.join("claude").join("scratchpad");
+    let other = temp.join("claude-2").join("scratchpad");
+    let loose = temp.join("loose");
+    for folder in [&pad, &other, &loose] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let forward = |path: &Path| path.display().to_string().replace('\\', "/");
+    let file = |folder: &Path, name: &str, text: &str| {
+        let path = folder.join(name);
+        std::fs::write(&path, text).unwrap();
+        forward(&path)
+    };
+    let wrote = |w: &mut World, tool: &str, path: &str| {
+        let input =
+            json!({ "tool_name": tool, "tool_input": { "file_path": path }, "tool_response": {} });
+        w.hook(HookEvent::PostToolUse, &input);
+    };
+    let add = |w: &mut World, path: &str| {
+        let identity = worker_identity(w);
+        w.tool(
+            identity,
+            "item_output_add",
+            &json!({ "kind": "report", "title": "Report", "path": path }),
+        )
+    };
+    let own = file(&pad, "report.md", "first\n");
+    wrote(&mut w, "Write", &own);
+    wrote(&mut w, "Edit", &own);
+    assert_eq!(
+        w.store.scratch_texts(w.task.id).unwrap(),
+        std::slice::from_ref(&own),
+        "one record of the path"
+    );
+    std::fs::write(pad.join("report.md"), "current\n").unwrap();
+    let (is_error, text) = add(&mut w, &own);
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        w.store.item_outputs(id).unwrap().current[0].body,
+        "current\n",
+        "the file's current text"
+    );
+    assert!(
+        w.store.output_export_hash(&own).unwrap().is_none(),
+        "the file is only read"
+    );
+
+    let theirs = file(&other, "theirs.md", "theirs\n");
+    let lead = std::mem::replace(&mut w.session, part_session);
+    wrote(&mut w, "Write", &theirs);
+    w.session = lead;
+    assert_eq!(
+        w.store.scratch_texts(part.id).unwrap(),
+        std::slice::from_ref(&theirs),
+        "the part's own record"
+    );
+
+    let shell = file(&pad, "shell.md", "made by a shell command\n");
+    let outside_pad = file(&loose, "loose.md", "loose\n");
+    wrote(&mut w, "Write", &outside_pad);
+    let binary = file(&pad, "data.json", "{}");
+    wrote(&mut w, "Write", &binary);
+    assert_eq!(
+        w.store.scratch_texts(w.task.id).unwrap(),
+        std::slice::from_ref(&own),
+        "nothing else is recorded"
+    );
+
+    let swapped = file(&pad, "swapped.md", "mine\n");
+    let sub = pad.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let linked_file = file(&sub, "theirs.md", "mine\n");
+    wrote(&mut w, "Write", &swapped);
+    wrote(&mut w, "Write", &linked_file);
+    std::fs::remove_dir_all(&sub).unwrap();
+    link_folder(&other, &sub);
+
+    for path in [theirs, shell, outside_pad, binary, linked_file] {
+        let (is_error, text) = add(&mut w, &path);
+        assert!(
+            is_error && text.contains("wrote with the Write tool"),
+            "{path}: {text}"
+        );
+    }
+    std::fs::remove_file(pad.join("swapped.md")).unwrap();
+    let (is_error, text) = add(&mut w, &swapped);
+    assert!(
+        is_error && text.contains("reading") && !text.contains("is not under"),
+        "a missing file is named as one: {text}"
+    );
+}
+
+#[test]
+fn a_scratchpad_outside_the_temp_folder_or_turned_into_a_link_is_not_read() {
+    let mut w = world("", false);
+    w.start();
+    link_item_to_task(&mut w);
+    let pad = w.dir.path().join("temp").join("claude").join("scratchpad");
+    let outside = w.dir.path().join("elsewhere").join("scratchpad");
+    let other = w.dir.path().join("temp").join("other");
+    for folder in [&pad, &outside, &other] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("report.md"), "text\n").unwrap();
+    }
+    let forward = |path: &Path| path.display().to_string().replace('\\', "/");
+    let wrote = |w: &mut World, path: &str| {
+        let input = json!({ "tool_name": "Write", "tool_input": { "file_path": path }, "tool_response": {} });
+        w.hook(HookEvent::PostToolUse, &input);
+    };
+    wrote(&mut w, &forward(&outside.join("report.md")));
+    assert!(
+        w.store.scratch_texts(w.task.id).unwrap().is_empty(),
+        "outside the temp folder"
+    );
+    let own = forward(&pad.join("report.md"));
+    wrote(&mut w, &own);
+    assert_eq!(
+        w.store.scratch_texts(w.task.id).unwrap(),
+        std::slice::from_ref(&own)
+    );
+    std::fs::remove_dir_all(&pad).unwrap();
+    link_folder(&other, &pad);
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(
+        identity,
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Report", "path": own }),
+    );
+    assert!(
+        is_error && text.contains("wrote with the Write tool"),
+        "{text}"
+    );
 }
 
 fn link_item_to_task(w: &mut World) -> i64 {

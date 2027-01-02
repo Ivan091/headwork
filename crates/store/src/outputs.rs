@@ -14,6 +14,9 @@ use crate::{NOW, Store, StoreError};
 /// The event of an output stored on an item (`item`, `output`, `kind`, `title`, `supersedes`).
 pub const EVENT_OUTPUT_ADDED: &str = "item-output-added";
 
+/// The event of a Markdown or text file a task's session wrote in its scratchpad (`path`).
+pub const EVENT_SCRATCH_TEXT: &str = "scratch-text";
+
 /// An output about to be stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewOutput<'a> {
@@ -322,6 +325,53 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// Records that task `task` wrote the scratchpad text file `path` in session `session`, once per session and path;
+    /// only the path is kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read or write error.
+    pub fn record_scratch_text(
+        &self,
+        actor: Actor,
+        task: crate::TaskId,
+        session: &str,
+        path: &str,
+    ) -> Result<(), StoreError> {
+        let known: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE session_id = ?1 AND type = ?2 AND task_id = ?3
+                 AND json_extract(data, '$.path') = ?4)",
+            params![session, EVENT_SCRATCH_TEXT, task.0, path],
+            |row| row.get(0),
+        )?;
+        if !known {
+            self.append_event(
+                actor,
+                Some(task),
+                Some(session),
+                EVENT_SCRATCH_TEXT,
+                &serde_json::json!({ "path": path }),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The scratchpad text files task `task` wrote, in any of its sessions, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn scratch_texts(&self, task: crate::TaskId) -> Result<Vec<String>, StoreError> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT json_extract(data, '$.path') FROM events
+                 WHERE task_id = ?1 AND type = ?2 ORDER BY id",
+            )?
+            .query_map(params![task.0, EVENT_SCRATCH_TEXT], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
     }
 
     /// The current outputs of any item whose path is `path`, newest first.
