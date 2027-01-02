@@ -144,6 +144,11 @@ impl LineBranches {
         self.on_default(scope, &key, scope.branch.as_deref(), may_skip)
     }
 
+    /// Whether `folder` lies under the temp folder and in no checkout of the task.
+    pub(super) fn is_scratch(scope: &Scope, folder: &GuardPath) -> bool {
+        checkout_root(scope, folder).is_none() && in_temp(scope, folder)
+    }
+
     /// Whether a commit in `folder` lands on the default branch. The session's branch speaks for the session's checkout and
     /// for a folder the guard cannot tell; a commit elsewhere counts only after the line switched that checkout to a default
     /// branch, and never in a repository under the temp folder that is no checkout of the task.
@@ -154,7 +159,7 @@ impl LineBranches {
         may_skip: bool,
     ) -> bool {
         let key = self.key(scope, folder);
-        if checkout_root(scope, &key).is_none() && in_temp(scope, &key) {
+        if Self::is_scratch(scope, &key) {
             return false;
         }
         let before = scope.branch.as_deref().filter(|_| key == self.session);

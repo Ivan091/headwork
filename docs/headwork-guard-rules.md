@@ -26,7 +26,7 @@ that Claude Code kills before it answers let the call through; over an eval home
 - files a shell line writes (`echo x > file`, `sed -i`): only the edit tools are held to the folders;
 - for every rule but `user-only`, a command behind `headwork gate run <gate> --` (backlog #856);
 - a command in `$(...)` inside double quotes, but for `user-only` and the worker's git rules (force push, default branch,
-  push repository, git outside, `reset --soft`, and `explore-write` on a git write).
+  push repository, git outside, `reset --soft`, `explore-write` and `reviewer-write` on a git write).
 
 ## Modes
 
@@ -200,7 +200,8 @@ word as an argument (`echo do x`) is an argument (`docs/decisions/2026-12-24-def
 |---|---|
 | `orchestrator-edit`, `orchestrator-git`, `orchestrator-build`, `orchestrator-delivery` | removed on 2026-12-08 with the orchestrator (`docs/decisions/2026-12-08-remove-orchestrator.md`) |
 | `worker-backlog-cli` | `worker-backlog-cli` lets `headwork backlog list`, `show` and `output list` through for any item, and `output add <id>` only when `<id>` is the one item the worker's task is linked to (no linked item: refused); every other subcommand stays refused (`docs/decisions/2026-12-11-review-preview-pr.md`). It does not fire on a `headwork backlog` command that itself assigns `HEADWORK_HOME` only to literal sandbox homes, on a line whose every `HEADWORK_HOME` write is one (`docs/decisions/2026-12-06-sandbox-tick.md`); a bare `headwork backlog` on the same line still counts. |
-| `reviewer-write`, `explore-write` | `headwork wait --merge` is a merge for them, as `gh pr merge` is |
+| `reviewer-write` | `Enforce` since 2027-01-02: a review part edits only the temp folder, makes no commit, push, tag or branch and no `gh pr` write or `headwork wait --merge`; it may move its worktree, and any git command runs in a repository under the temp folder (`docs/decisions/2027-01-02-enforce-reviewer-write.md`) |
+| `explore-write` | `Enforce` since 2027-01-02: an exploration commits and pushes only its granted paths or in a repository under the temp folder, writes no pull request (`headwork wait --merge` included) and edits only the folders a worker may (`docs/decisions/2027-01-02-enforce-explore-write.md`) |
 | `stop-reported-done` | `Enforce`; a worker that reported `done` and stops: the hook runs the checked close of the `done` tool (`begin_own_close`) and, when it refuses, denies the stop with the refusal (`docs/decisions/2026-12-11-report-done-closes.md`) |
 | `session-link-attribution` | `Enforce` from the start: a `git commit`, `gh pr create` or `gh pr edit` on a line (here-document bodies included) that carries `claude.ai/code/session_` or a `Claude-Session:` trailer; the harness reminder asks for it, the user's rules forbid attribution, and auto mode refuses the push as a sensitive leak. `-F` and `--body-file` contents are not read (backlog #915) |
 | `pr-comment-raw` | `Enforce` since 2026-12-17: a worker's `gh pr comment`, `gh pr review`, or `gh api` call that posts a comment or resolves a review thread; `pr_reply` is the way (epic #501) |
@@ -208,4 +209,4 @@ word as an argument (`echo do x`) is an argument (`docs/decisions/2026-12-24-def
 | `ask-push` | `Enforce` since 2026-12-18, the desk included; the refusal says how to load the deferred `PushNotification` (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`) |
 | `subagent-opus` | `Enforce` since 2026-12-19: an `Agent` or `Task` call on Opus without an `Opus because:` line in its prompt (`docs/decisions/2026-12-19-enforce-subagent-opus.md`) |
 | `review-unfinished` | `Enforce` since 2026-12-18, once the notice parser recognised subagent hand-backs (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`) |
-| `worker-git-outside` | verdict under #856 |
+| `worker-git-outside` | `Enforce` since 2027-01-02: a git change of a folder that is not the worker's; `git init` and `git clone` are none, and a branch is deleted from the own worktree, not the main checkout (`docs/decisions/2027-01-02-enforce-worker-git-outside.md`) |

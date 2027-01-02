@@ -890,11 +890,11 @@ impl RuleId {
             | Self::ResetSoftMoving
             | Self::MergeAskUnanswered
             | Self::MergeAutoComment
-            | Self::WorkerForcePush => RuleMode::Enforce,
-            Self::WorkerBacklogCli
+            | Self::WorkerForcePush
             | Self::WorkerGitOutside
             | Self::ReviewerWrite
-            | Self::ExploreWrite => RuleMode::Log,
+            | Self::ExploreWrite => RuleMode::Enforce,
+            Self::WorkerBacklogCli => RuleMode::Log,
         }
     }
 }

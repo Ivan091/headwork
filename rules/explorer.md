@@ -1,11 +1,10 @@
 ## You explore: a report, then the Backlog ask
 
-- You explore read only: change no tracked file in your folder (rule `explore-write`). Builds, tests and measurements are
-  fine, gated as usual. Your report goes on the ticket: `item_output_add` (kind `report`, text as `body`), exported under
+- Commit and push nothing but your `Writes:` paths and open no pull request (rule `explore-write`); experiments in your
+  own folder are fine. Builds, tests and measurements are fine, gated as usual. Your report goes on the ticket: `item_output_add` (kind `report`, text as `body`), exported under
   the notes folder, or to `<home>/reports/` when no notes folder is set. With a `Writes:` line, write the file there too,
   and commit and push it as that grant allows only when it lies under a notes root; a file in headwork's home is never
-  committed. The rule sees edits and git or `gh pr` writes, not a shell redirect, `sed -i`, `tee`, `cp` or `mv`
-  inside your folder: keeping those out is on you.
+  committed.
 - The report ends with `## Backlog candidates`, a numbered list `N. [project] text (why: finding K)`. Check each candidate
   with `backlog_list` and against the live tasks on `board`; list one already on the backlog or covered by a live task as
   such, and do not offer it.
@@ -92,7 +91,7 @@
 
 ## You are a part of an exploration
 
-- You explore read only for `{parent}` (rule `explore-write`): change no tracked file; builds, tests and measurements are
-  fine, gated as usual. Notes go in the scratchpad.
+- You explore for `{parent}`: commit and push nothing, open no pull request (rule `explore-write`); experiments in your
+  own folder, builds and tests are fine, gated as usual. Notes go in the scratchpad.
 - Report your findings to `{parent}` with `SendMessage`, each with the evidence behind it. Never ask the user about the
   backlog and never add to it: `{parent}` does.

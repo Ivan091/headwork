@@ -427,28 +427,6 @@ fn check_write(scope: &Scope, role: Role, tool: &str, path: &str) -> Decision {
         }
         return Decision::Allow;
     }
-    if role == Role::Worker && scope.explorer {
-        let scratch = scope
-            .places
-            .temp
-            .as_deref()
-            .is_some_and(|temp| target.is_within(&GuardPath::new(temp)));
-        if !scratch
-            && !scope
-                .extra_writable
-                .iter()
-                .any(|grant| target.is_within(grant))
-        {
-            return Decision::deny(
-                RuleId::ExploreWrite,
-                format!(
-                    "an explorer reads and never edits the repository: {tool} on {path} is outside the scratchpad and the \
-                     `Writes:` paths of the brief; findings go into the report"
-                ),
-            );
-        }
-        return Decision::Allow;
-    }
     let granted = role == Role::Worker
         && scope
             .extra_writable
@@ -464,6 +442,14 @@ fn check_write(scope: &Scope, role: Role, tool: &str, path: &str) -> Decision {
                 ),
             )
         }
+        Role::Worker if !inside && scope.explorer => Decision::deny(
+            RuleId::ExploreWrite,
+            format!(
+                "{tool} on {path} is outside this exploration's folder ({}), the temp folder and the `Writes:` paths of \
+                 the brief; findings go into the report",
+                scope.cwd
+            ),
+        ),
         Role::Worker if !inside => Decision::deny(
             RuleId::WorkerEditOutside,
             format!(
@@ -715,9 +701,7 @@ fn check_worker_command(scope: &Scope, command: &SimpleCommand, home: LineHome) 
     if let Some(decision) = pr_comment::check_pr_comment_raw(command) {
         return decision;
     }
-    if !scope.reviewer
-        && let Some(decision) = heavy::check_heavy(command)
-    {
+    if let Some(decision) = heavy::check_heavy(command) {
         return decision;
     }
     Decision::Allow
@@ -774,15 +758,11 @@ fn check_git(
     let GitLine { sub, args, .. } = line;
     let cwd = at.cwd;
     let folder = git_folder(scope, command, cwd.filter(|_| at.followed));
+    let acts_in = git_folder(scope, command, cwd)
+        .filter(|acts_in| !hides_folder(acts_in) && !LineBranches::is_scratch(scope, acts_in));
     let refusal = match check_git_outside(scope, command, cwd, &sub, &args) {
-        GitPlace::Own if scope.explorer && is_git_write(&sub, &args) => Some(Decision::deny(
-            RuleId::ExploreWrite,
-            format!(
-                "an explorer changes no repository but the report's: `git {sub}` is outside the paths its brief's \
-                 `Writes:` line grants"
-            ),
-        )),
-        GitPlace::Own => None,
+        GitPlace::Own => acts_in.and_then(|_| check_kind_git(scope, &sub, &args)),
+        GitPlace::Granted if scope.reviewer => check_kind_git(scope, &sub, &args),
         GitPlace::Granted => return Decision::Allow,
         GitPlace::Refused(decision) => Some(decision),
     };
@@ -813,6 +793,67 @@ fn check_git(
     }
 }
 
+/// Whether the folder's name comes from a variable or a substitution the line does not spell out.
+fn hides_folder(folder: &GuardPath) -> bool {
+    folder.as_str().contains(['$', '`'])
+}
+
+/// The git writes a reviewer lead or an explorer may not run outside a repository under the temp folder: an explorer
+/// commits and pushes nothing, a reviewer lead only moves its review worktree.
+fn check_kind_git(scope: &Scope, sub: &str, args: &[String]) -> Option<Decision> {
+    let writes = is_git_write(sub, args) || (sub == "fetch" && names_destination(args));
+    if scope.reviewer && writes && !moves_worktree(sub, args) {
+        return Some(Decision::deny(
+            RuleId::ReviewerWrite,
+            format!(
+                "a reviewer lead changes no commit, branch or tag: `git {sub}` is refused outside a repository under \
+                 the temp folder; move your review worktree with `fetch`, `checkout`, `switch --detach`, `restore` or \
+                 `reset`"
+            ),
+        ));
+    }
+    (scope.explorer && matches!(sub, "commit" | "push")).then(|| {
+        Decision::deny(
+            RuleId::ExploreWrite,
+            format!(
+                "an explorer commits and pushes only the paths its brief's `Writes:` line grants: `git {sub}` is \
+                 refused here; a repository under the temp folder is free"
+            ),
+        )
+    })
+}
+
+/// Whether a `git fetch` names where to store what it fetches, which writes a branch or a tag.
+fn names_destination(args: &[String]) -> bool {
+    args.iter()
+        .filter(|arg| !arg.starts_with('-'))
+        .skip(1)
+        .any(|refspec| refspec.contains(':'))
+}
+
+/// Whether a git write only moves the worktree it runs in: no new or rewritten branch.
+fn moves_worktree(sub: &str, args: &[String]) -> bool {
+    let has_letter = |letters: &[char]| {
+        args.iter().any(|arg| {
+            arg.starts_with('-') && !arg.starts_with("--") && arg.contains(|c| letters.contains(&c))
+        })
+    };
+    let has_long = |flags: &[&str]| {
+        args.iter()
+            .any(|arg| flags.contains(&arg.split('=').next().unwrap_or(arg)))
+    };
+    match sub {
+        "checkout" => !has_letter(&['b', 'B', 't']) && !has_long(&["--orphan", "--track"]),
+        "switch" => {
+            (has_letter(&['d']) || has_long(&["--detach"]))
+                && !has_letter(&['c', 'C'])
+                && !has_long(&["--create", "--force-create", "--orphan"])
+        }
+        "init" | "restore" | "reset" => true,
+        _ => false,
+    }
+}
+
 /// [`check_push`] with what the line has done to `folder`'s checkout before the push.
 fn push_decision(
     scope: &Scope,
@@ -828,26 +869,20 @@ fn push_decision(
     check_push(scope, args, on_default, known)
 }
 
-/// A reviewer lead's command that changes something: a git write, a pull request, a build.
+/// A reviewer lead's pull request write or merge.
 fn check_reviewer_command(command: &SimpleCommand) -> Option<Decision> {
-    let name = command.program_name();
     let what = if is_wait_merge(command) {
-        Some("`headwork wait --merge`".to_owned())
-    } else if name == "git" {
-        let (sub, args) = git_subcommand(command)?;
-        is_git_write(&sub, &args).then(|| format!("`git {sub}`"))
-    } else if name == "gh" {
-        gh_pr_write(command)
+        "`headwork wait --merge`".to_owned()
+    } else if command.program_name() == "gh" {
+        gh_pr_write(command)?
     } else {
-        BUILD_TOOLS
-            .contains(&name.as_str())
-            .then(|| format!("`{name}` builds"))
-    }?;
+        return None;
+    };
     Some(Decision::deny(
         RuleId::ReviewerWrite,
         format!(
-            "a reviewer lead reads and never changes the repository: {what} is the implementing lead's; your subagents \
-             read the review worktree and you hand their findings back with `review_node_done`"
+            "a reviewer lead opens and changes no pull request: {what} is the implementing lead's; hand your findings \
+             back with `review_node_done`"
         ),
     ))
 }
@@ -1517,7 +1552,7 @@ fn check_git_outside(
     sub: &str,
     args: &[String],
 ) -> GitPlace {
-    if !is_git_write(sub, args) {
+    if sub == "init" || !is_git_write(sub, args) {
         return GitPlace::Own;
     }
     let Some(folder) = git_folder(scope, command, cwd) else {
@@ -1548,8 +1583,13 @@ fn check_git_outside(
         ),
         GrantedGit::Unrelated => format!(
             "`git {sub}` would change {folder}, outside this task's folder ({}); change only your own worktree, or \
-             ask the user",
-            scope.cwd
+             ask the user{}",
+            scope.cwd,
+            if sub == "branch" && scope.main_checkout.as_ref() == Some(&folder) {
+                "; your worktree shares the branches: run it there"
+            } else {
+                ""
+            }
         ),
     };
     GitPlace::Refused(Decision::deny(RuleId::WorkerGitOutside, reason))

@@ -2,8 +2,8 @@
 
 - You run one review of `{parent}`'s work, the review your brief describes. You have never seen the implementation or
   its conversation; keep it so, and never ask the implementing lead how or why before your nodes have spoken.
-- You never edit, commit, push, check out or build, and neither do your subagents (rule `reviewer-write`). Your folder
-  is a read-only worktree at the commit under review. Notes go in the scratchpad.
+- You and your subagents never edit, commit, push, tag or branch (rule `reviewer-write`); builds, tests and moving your
+  worktree, which holds the commit under review, are fine. Notes go in the scratchpad.
 - Walk the flow with the headwork tools: `review_next` gives the nodes that may start, each with its model and exact
   prompt. Run each as its own fresh `general-purpose` `Agent` subagent, never a fork, on that model with exactly that
   prompt: add nothing, leave nothing out, never pass on another node's findings or your opinion. Start them all at

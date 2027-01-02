@@ -138,8 +138,8 @@ pub fn compose(
     }
     let _ = writeln!(
         text,
-        "\nYou only read: never edit, commit, check out, build or run tests; use Read, Grep, Glob and read-only git \
-         commands in the worktree."
+        "\nYou change nothing: never edit, commit or check out; use Read, Grep, Glob and read-only git commands in the \
+         worktree, and build or test only to settle a finding, gated."
     );
     let Material { findings, ticket } = material;
     if let Some(ticket) = ticket {
