@@ -1712,6 +1712,8 @@ fn worker_admin_runs_the_tick_over_a_sandbox_home_only() {
         "env HEADWORK_HOME=target/headwork-dev/demo target/debug/headwork tick --nudge",
         "HEADWORK_HOME=target/headwork-dev/demo cargo run -p headwork -- tick",
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick --loop --runs 1 --every-s=5",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick 2>&1 | tail -20",
+        "HEADWORK_HOME='target/headwork-dev/demo' headwork tick --json 2>&1",
     ];
     let refused = [
         "headwork tick",
@@ -1731,6 +1733,10 @@ fn worker_admin_runs_the_tick_over_a_sandbox_home_only() {
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick --inst$X",
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick --inst*",
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick $(echo --install)",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick >&2# --install",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick <<\"a\\\"b\" --install\na\"b",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick <<$'a\\'b' --uninstall\na'b",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick 2>&1# --install",
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick < <(true) --install",
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick > >(cat) --uninstall",
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick >| out --install",

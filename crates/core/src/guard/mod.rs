@@ -483,7 +483,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str) -> Decision {
     let parsed = commands(line);
     let home = LineHome {
         sandbox: writes_only_sandbox_homes(line, &parsed),
-        substitutes: substitutes(line),
+        plain: is_plain_line(line),
         sessions: 0,
     };
     let home = LineHome {
@@ -911,7 +911,7 @@ fn check_admin(scope: &Scope, command: &SimpleCommand, home: LineHome) -> Option
     }
     if sub == "tick"
         && home.sandbox
-        && !home.substitutes
+        && home.plain
         && assigns_only_sandbox_homes(command)
         && plain_tick(args)
     {
@@ -944,10 +944,21 @@ fn check_admin(scope: &Scope, command: &SimpleCommand, home: LineHome) -> Option
     ))
 }
 
-/// Whether the line holds a `$(`, `<(` or `>(`, line continuations removed.
-fn substitutes(line: &str) -> bool {
-    let joined = line.replace("\\\n", "");
-    ["$(", "<(", ">("].iter().any(|open| joined.contains(open))
+/// Whether the line holds none of the characters around which the reader can lose a word the shell keeps: a redirection or
+/// here-document (`<`, `>`), a comment (`#`), an expansion or substitution (`$`, `(`, `)`) or an escape (`\`). Only `2>&1`
+/// standing as a word of its own is let through.
+fn is_plain_line(line: &str) -> bool {
+    let mut rest = line;
+    let mut kept = String::with_capacity(line.len());
+    while let Some((before, after)) = rest.split_once(" 2>&1") {
+        kept.push_str(before);
+        if !(after.is_empty() || after.starts_with([' ', '\t', '\n', '|', ';', '&'])) {
+            kept.push_str(" 2>&1");
+        }
+        rest = after;
+    }
+    kept.push_str(rest);
+    !kept.contains(['<', '>', '#', '$', '(', ')', '\\'])
 }
 
 /// Whether the words of a `headwork tick` are only ones that leave the scheduler alone. A list of what is allowed, not of
@@ -974,9 +985,8 @@ struct LineHome {
     /// How many `HEADWORK_SESSION` writes the line makes in headwork commands that carry a sandbox `HEADWORK_HOME` of their
     /// own ([`sandboxed_session_writes`]); zero unless `sandbox`.
     sessions: usize,
-    /// Whether the line holds a command or process substitution ([`substitutes`]): the reader ends or drops words at one, so
-    /// the words it lists may not be all the shell passes on.
-    substitutes: bool,
+    /// Whether the words the reader lists for the line are sure to be all the shell passes on ([`is_plain_line`]).
+    plain: bool,
 }
 
 /// A worker's command that changes which session or store the headwork CLI acts for: a headwork command whose line sets
