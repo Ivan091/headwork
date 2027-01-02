@@ -46,4 +46,4 @@ Every key, its default and its allowed values: `headwork config reference` (`doc
 - `machine.zellij_sessions`: `task` or `project`;
 - `update.enabled`: let headwork install its own releases (`docs/autoupdate.md`);
 - `gates.cpu`, `gates.gpu`, `gates.dir`: how many heavy commands run at once;
-- per-project policy under `[project.<name>]`: `merge`, `deliver`, `main_only`, `user_only`, `long_jobs` and the like.
+- per-project policy under `[project.<name>]`: `merge`, `deliver`, `main_only`, `user_only` and the like.

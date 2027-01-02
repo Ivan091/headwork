@@ -547,16 +547,26 @@ fn the_shadow_report_groups_would_denies_by_rule() {
     assert_eq!(report.sessions, 1, "sessions");
 }
 
+const REMOVED_RULES: &[&str] = &[
+    "worker-long-job",
+    "explore-questions-unasked",
+    "review-unstarted",
+    "stop-wait-unwatched",
+    "merge-auto-deletes",
+    "ask-recommended-first",
+    "orchestrator-git",
+    "epic-merge-hold",
+    "worker-dash-write",
+];
+
 #[test]
-fn the_shadow_report_marks_retired_rules_and_lists_them_last() {
+fn the_shadow_report_marks_removed_rules_and_lists_them_last() {
     let install = install();
     let store = install.home.open_store().unwrap();
-    for rule in [
-        "stop-wait-unwatched",
-        "stop-wait-unwatched",
-        "stop-wait-unwatched",
-        "worker-git-outside",
-    ] {
+    for rule in REMOVED_RULES
+        .iter()
+        .chain(&["worker-git-outside", "stop-wait-unwatched"])
+    {
         store
             .append_event(
                 Actor::Hook,
@@ -572,9 +582,17 @@ fn the_shadow_report_marks_retired_rules_and_lists_them_last() {
         report.rules[0].rule, "worker-git-outside",
         "live rule first"
     );
-    assert!(!report.rules[0].retired, "live");
-    assert_eq!(report.rules[1].rule, "stop-wait-unwatched", "retired last");
-    assert!(report.rules[1].retired, "retired");
+    assert!(!report.rules[0].removed, "live");
+    assert_eq!(
+        report.rules[1].rule, "stop-wait-unwatched",
+        "removed rules after it, most frequent first"
+    );
+    assert_eq!(report.rules.len(), REMOVED_RULES.len() + 1, "every rule");
+    assert!(
+        report.rules[1..].iter().all(|hits| hits.removed),
+        "{:?}",
+        report.rules
+    );
 }
 
 #[test]

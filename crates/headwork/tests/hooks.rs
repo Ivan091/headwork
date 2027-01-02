@@ -5773,7 +5773,7 @@ stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nle
     let rules: Vec<String> = w.denies().into_iter().map(|(_, rule)| rule).collect();
     assert_eq!(
         rules,
-        ["review-unstarted"],
+        ["stop-unfinished"],
         "the lead may not stop before it starts the review"
     );
 
@@ -8151,116 +8151,6 @@ fn a_quoted_comma_joined_multiselect_answer_counts_as_picks() {
 }
 
 #[test]
-fn an_explorer_with_open_questions_must_ask_them_before_the_backlog_ask() {
-    let mut w = world_of(
-        &format!(
-            "enforce = true
-{EXPLORE}"
-        ),
-        "",
-        false,
-        "explore",
-    );
-    w.start();
-    let notes = w.dir.path().join("notes");
-    std::fs::create_dir_all(&notes).unwrap();
-    std::fs::write(
-        notes.join("report.md"),
-        "# Report
-
-## Open questions for the user
-
-Q1. Which?
-
-## Backlog candidates
-",
-    )
-    .unwrap();
-    w.post("PushNotification", &json!({}));
-    let backlog = w.pre(
-        "AskUserQuestion",
-        &ask_input(&["Add it (Recommended)", "Skip it"], "Backlog"),
-    );
-    assert_eq!(backlog.exit, 2, "the open questions come first");
-    let rules: Vec<String> = w.denies().into_iter().map(|(_, rule)| rule).collect();
-    assert_eq!(rules, ["explore-questions-unasked"]);
-    let question = w.pre(
-        "AskUserQuestion",
-        &ask_input(&["Fast (Recommended)", "Slow"], "Q1"),
-    );
-    assert_eq!(question.exit, 0, "an open question is allowed");
-    let input = json!({
-        "tool_name": "AskUserQuestion",
-        "tool_input": ask_input(&["Fast (Recommended)", "Slow"], "Q1"),
-        "tool_response": { "answers": { "Ship?": "Fast (Recommended)" } },
-    });
-    w.hook(HookEvent::PostToolUse, &input);
-    w.post("PushNotification", &json!({}));
-    let backlog = w.pre(
-        "AskUserQuestion",
-        &ask_input(&["Add it (Recommended)", "Skip it"], "Backlog"),
-    );
-    assert_eq!(backlog.exit, 0, "answered, so the Backlog ask may follow");
-}
-
-#[test]
-fn an_explorer_without_open_questions_or_a_report_file_may_ask_backlog_at_once() {
-    let mut w = world_of(
-        "enforce = true
-{EXPLORE}"
-            .replace("{EXPLORE}", EXPLORE)
-            .as_str(),
-        "",
-        false,
-        "explore",
-    );
-    w.start();
-    w.post("PushNotification", &json!({}));
-    let ask = || ask_input(&["Add it (Recommended)", "Skip it"], "Backlog");
-    assert_eq!(
-        w.pre("AskUserQuestion", &ask()).exit,
-        0,
-        "no report file yet"
-    );
-    let notes = w.dir.path().join("notes");
-    std::fs::create_dir_all(&notes).unwrap();
-    std::fs::write(
-        notes.join("report.md"),
-        "# Report
-
-no open questions remain
-
-## Backlog candidates
-",
-    )
-    .unwrap();
-    assert_eq!(w.pre("AskUserQuestion", &ask()).exit, 0, "no such heading");
-    std::fs::write(
-        notes.join("report.md"),
-        "# Report
-
-## Open questions
-
-Q1?
-",
-    )
-    .unwrap();
-    std::fs::write(
-        w.home.brief_path(&w.task.name),
-        "# Task
-
-Do the thing.
-",
-    )
-    .unwrap();
-    assert_eq!(
-        w.pre("AskUserQuestion", &ask()).exit,
-        0,
-        "no Writes path in the brief"
-    );
-}
-
-#[test]
 fn an_explorer_adds_no_dependency_and_no_parent_but_its_own_epic() {
     let mut w = explore_world();
     w.start();
@@ -9385,14 +9275,8 @@ fn a_review_under_way_lets_its_lead_stop_and_a_delivered_one_does_not() {
         .store
         .request_review(w.task.id, "code", Level::Light, "", Actor::User)
         .unwrap();
-    assert_eq!(stop_deny(&mut w, "one"), None, "requested");
-    assert!(
-        w.denies()
-            .iter()
-            .any(|(_, rule)| rule == "review-unstarted"),
-        "{:?}",
-        w.denies()
-    );
+    let reason = stop_deny(&mut w, "one").unwrap();
+    assert!(reason.contains("start it with review_start"), "{reason}");
     for state in ["running", "rechecking"] {
         set_review_state(&w, review.id, state);
         assert_eq!(stop_deny(&mut w, state), None, "{state}");
@@ -12694,7 +12578,7 @@ fn reserving_world() -> World {
 fn reserving_world_with(hooks: &str) -> World {
     let mut w = world_in(
         hooks,
-        "user_only_except = [\"pubtool publish list\"]\nlong_jobs = [\"scripts/train.sh\"]\n",
+        "user_only_except = [\"pubtool publish list\"]\n",
         false,
     );
     let demo = ProjectName::new("demo").unwrap();
@@ -12727,7 +12611,7 @@ fn an_allow_ask_grants_a_reserved_command_and_never_by_a_form_that_is_free() {
 }
 
 #[test]
-fn a_monitor_command_is_held_to_the_rules_of_a_background_bash_line() {
+fn a_monitor_command_is_held_to_the_rules_of_a_bash_line() {
     let mut w = reserving_world();
     let wait =
         json!({ "command": "until grep -q done log.txt; do sleep 5; done", "timeout_ms": 1000 });
@@ -12740,7 +12624,6 @@ fn a_monitor_command_is_held_to_the_rules_of_a_background_bash_line() {
     let publish = "pubtool publish upload x";
     let reply = w.pre("Monitor", &json!({ "command": publish }));
     assert_eq!(reply.exit, 2, "reserved");
-    w.pre("Monitor", &json!({ "command": "scripts/train.sh" }));
     let logged: Vec<(Value, Value, Value)> = w
         .events()
         .into_iter()
@@ -12755,14 +12638,7 @@ fn a_monitor_command_is_held_to_the_rules_of_a_background_bash_line() {
         .collect();
     assert_eq!(
         logged,
-        [
-            (json!("user-only"), json!("Monitor"), json!(publish)),
-            (
-                json!("worker-long-job"),
-                json!("Monitor"),
-                json!("scripts/train.sh")
-            ),
-        ],
+        [(json!("user-only"), json!("Monitor"), json!(publish)),],
         "the deny events show the command"
     );
 }

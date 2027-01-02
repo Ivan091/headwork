@@ -1,0 +1,14 @@
+id = "2027-01-02-delete-long-jobs"
+title = "Delete long_jobs from the headwork config"
+since = "2027-01-02"
+requires = ["headwork"]
+why = """The worker-long-job guard rule and project.<name>.long_jobs are deleted \
+(docs/decisions/2027-01-02-delete-worker-long-job.md). A config that still sets the key loads, ignores it and warns. The step deletes the \
+long_jobs line of [project.me-sim] in the live ~/.headwork/config.toml and in its versioned copy headwork.toml."""
+
+[[step]]
+kind = "confirm"
+backup = "cp ~/.headwork/config.toml ~/.headwork/config.toml.pre-long-jobs"
+run = """sed -i.bak '/^\\[project\\.me-sim\\]/,/^\\[/{/^long_jobs *=/d;}' \
+~/.headwork/config.toml ~/.claude/machines/{machine}/headwork.toml \
+&& rm -f ~/.headwork/config.toml.bak ~/.claude/machines/{machine}/headwork.toml.bak"""

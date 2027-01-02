@@ -29,10 +29,6 @@ fn worker(branch: &str) -> Scope {
         protected: Vec::new(),
         user_only: vec!["scripts/publish-now.sh".to_owned()],
         user_only_except: Vec::new(),
-        long_jobs: vec![
-            "scripts/rl-run.sh".to_owned(),
-            "cargo run --release -p render".to_owned(),
-        ],
         own_delivery: true,
         allowed_repos: vec!["Ivan091/me-sim".to_owned()],
         branch: Some(branch.to_owned()),
@@ -90,7 +86,6 @@ fn console() -> Scope {
         deliver_command: None,
         user_only: vec!["scripts/publish-now.sh".to_owned()],
         user_only_except: Vec::new(),
-        long_jobs: Vec::new(),
         own_delivery: false,
         allowed_repos: Vec::new(),
         branch: None,
@@ -1118,79 +1113,47 @@ fn rule(decision: &Decision) -> Option<RuleId> {
 }
 
 const fn bash(command: &str) -> ToolCall<'_> {
-    ToolCall::Bash {
-        command,
-        background: false,
-    }
+    ToolCall::Bash { command }
 }
 
 #[test]
 fn worker_bash_table() {
-    let table: &[(&str, &str, bool, Option<RuleId>)] = &[
-        ("git commit -m x", "sand", false, None),
+    let table: &[(&str, &str, Option<RuleId>)] = &[
+        ("git commit -m x", "sand", None),
         (
             "git commit -m x",
             "master",
-            false,
             Some(RuleId::WorkerDefaultBranch),
         ),
-        ("git push", "sand", false, None),
-        ("git push -u origin sand", "sand", false, None),
-        ("git push", "main", false, None),
-        ("git push origin HEAD:master", "sand", false, None),
-        ("git push origin sand:refs/heads/main", "sand", false, None),
+        ("git push", "sand", None),
+        ("git push -u origin sand", "sand", None),
+        ("git push", "main", None),
+        ("git push origin HEAD:master", "sand", None),
+        ("git push origin sand:refs/heads/main", "sand", None),
         (
             "git push --force origin +main",
             "sand",
-            false,
             Some(RuleId::WorkerDefaultBranch),
         ),
-        (
-            "git push fork sand",
-            "sand",
-            false,
-            Some(RuleId::WorkerPushRepo),
-        ),
+        ("git push fork sand", "sand", Some(RuleId::WorkerPushRepo)),
         (
             "git push git@github.com:other/repo.git sand",
             "sand",
-            false,
             Some(RuleId::WorkerPushRepo),
         ),
-        ("git push unknown-remote sand", "sand", false, None),
+        ("git push unknown-remote sand", "sand", None),
         (
             "scripts/publish-now.sh --all",
             "sand",
-            false,
             Some(RuleId::UserOnly),
         ),
-        (
-            "scripts/rl-run.sh car",
-            "sand",
-            true,
-            Some(RuleId::WorkerLongJob),
-        ),
-        ("scripts/rl-run.sh car", "sand", false, None),
-        (
-            "cargo run --release -p render -- sand",
-            "sand",
-            true,
-            Some(RuleId::WorkerLongJob),
-        ),
-        ("headwork gate run cpu -- cargo test", "sand", true, None),
-        ("scripts/ship.sh -m 'feat: x'", "sand", false, None),
-        (
-            "headwork gate run cpu -- cargo build",
-            "master",
-            false,
-            None,
-        ),
+        ("scripts/rl-run.sh car", "sand", None),
+        ("headwork gate run cpu -- cargo test", "sand", None),
+        ("scripts/ship.sh -m 'feat: x'", "sand", None),
+        ("headwork gate run cpu -- cargo build", "master", None),
     ];
-    for (command, branch, background, expected) in table {
-        let call = ToolCall::Bash {
-            command,
-            background: *background,
-        };
+    for (command, branch, expected) in table {
+        let call = bash(command);
         assert_eq!(
             rule(&check_tool(&worker(branch), &call)),
             *expected,
@@ -1202,316 +1165,247 @@ fn worker_bash_table() {
 #[test]
 #[expect(clippy::too_many_lines, reason = "one table of every force push case")]
 fn worker_force_push_table() {
-    let table: &[(&str, &str, bool, Option<RuleId>)] = &[
-        ("git push --force-with-lease", "sand", false, None),
-        (
-            "git push --force-with-lease origin sand",
-            "sand",
-            false,
-            None,
-        ),
+    let table: &[(&str, &str, Option<RuleId>)] = &[
+        ("git push --force-with-lease", "sand", None),
+        ("git push --force-with-lease origin sand", "sand", None),
         (
             "git push --force-with-lease=sand:abc123 origin sand",
             "sand",
-            false,
             None,
         ),
         (
             "git push --force-with-lease --force-if-includes origin HEAD",
             "sand",
-            false,
             None,
         ),
         (
             "git push --force-if-includes origin sand:sand",
             "sand",
-            false,
             None,
         ),
         (
             "git push --force-with-lease origin other",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease origin sand other",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease origin master",
             "sand",
-            false,
             Some(RuleId::WorkerDefaultBranch),
         ),
         (
             "git push --force-with-lease",
             "master",
-            false,
             Some(RuleId::WorkerDefaultBranch),
         ),
-        (
-            "git push --force",
-            "sand",
-            false,
-            Some(RuleId::WorkerForcePush),
-        ),
+        ("git push --force", "sand", Some(RuleId::WorkerForcePush)),
         (
             "git push -f origin sand",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push origin +sand",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease --force origin sand",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push -fu origin sand",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease origin +sand",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease origin HEAD:other",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
-        (
-            "git push --force-with-lease origin HEAD:sand",
-            "sand",
-            false,
-            None,
-        ),
+        ("git push --force-with-lease origin HEAD:sand", "sand", None),
         (
             "git push --force-with-lease origin refs/heads/sand",
             "sand",
-            false,
             None,
         ),
         (
             "git push --force-with-lease --all origin",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease origin -- -y:other",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease origin -y:other",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git -c alias.p=push p --force origin master:other",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git -c alias.p=push p --force-with-lease origin sand",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git --attr-source HEAD push --force origin sand:other",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease --atomic origin sand",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease origin sand sand",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push -u --force-with-lease=sand origin HEAD",
             "sand",
-            false,
             None,
         ),
         (
             "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=matching git push --force-with-lease origin",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "env GIT_CONFIG_PARAMETERS=x git push --force-with-lease origin sand",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "FOO=1 git push --force-with-lease origin sand",
             "sand",
-            false,
             None,
         ),
         (
             "git -c alias.a=b -c alias.b=push a --force origin HEAD:other",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git -c 'alias.x=!sh' x -c 'git push --force origin HEAD:other'",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "P=push git --config-env=alias.p=P p --force origin HEAD:other",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "GIT_CONFIG_PARAMETERS=\"'alias.p'='push'\" git p --force origin HEAD:other",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git -c remote.origin.push=+HEAD:refs/heads/other push origin",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git -c remote.origin.mirror=true push origin",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease=other:origin/other origin HEAD:other",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease=sand:abc origin sand",
             "sand",
-            false,
             None,
         ),
         (
             "git push --force-with-lease origin $(echo HEAD:other)",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --mirror origin",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
-        ("git -c user.name=x status", "sand", false, None),
+        ("git -c user.name=x status", "sand", None),
         (
             "git push --force-with-lease --al origin",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-w origin other",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --forc origin sand",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
-        ("git push --force-w origin sand", "sand", false, None),
+        ("git push --force-w origin sand", "sand", None),
         (
             "git -c push.default=matching push --force-with-lease origin",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git -c remote.origin.mirror=true push --force-with-lease origin",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git -c user.name=x push --force-with-lease origin",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease --branches origin",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease --mirror origin",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease --tags origin",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
         (
             "git push --force-with-lease --prune origin sand",
             "sand",
-            false,
             Some(RuleId::WorkerForcePush),
         ),
-        (
-            "git push --force-with-lease origin HEAD",
-            "other",
-            false,
-            None,
-        ),
+        ("git push --force-with-lease origin HEAD", "other", None),
     ];
-    for (command, branch, background, expected) in table {
-        let call = ToolCall::Bash {
-            command,
-            background: *background,
-        };
+    for (command, branch, expected) in table {
+        let call = bash(command);
         assert_eq!(
             rule(&check_tool(&worker(branch), &call)),
             *expected,
@@ -1526,10 +1420,7 @@ fn a_worker_adds_an_output_through_the_cli_only_to_its_output_items() {
     scope.output_items = vec![12, 14];
     for (item, expected) in [(12, None), (14, None), (13, Some(RuleId::WorkerBacklogCli))] {
         let command = format!("headwork backlog output add --kind note {item} --title t --body x");
-        let call = ToolCall::Bash {
-            command: &command,
-            background: false,
-        };
+        let call = bash(&command);
         assert_eq!(rule(&check_tool(&scope, &call)), expected, "{command}");
     }
 }
@@ -2153,36 +2044,8 @@ fn ask_table() {
     let met = AskFacts {
         push: Precondition::Met,
         review_file: Precondition::Met,
-        open_questions: Precondition::NotRequired,
     };
     let table: &[(&[&str], &str, AskFacts, Option<RuleId>)] = &[
-        (
-            &["Add it (Recommended)", "Skip it"],
-            "Backlog",
-            AskFacts {
-                open_questions: Precondition::Missing,
-                ..met
-            },
-            Some(RuleId::ExploreQuestionsUnasked),
-        ),
-        (
-            &["Add it (Recommended)", "Skip it"],
-            "Backlog",
-            AskFacts {
-                open_questions: Precondition::Met,
-                ..met
-            },
-            None,
-        ),
-        (
-            &["Yes (Recommended)", "No"],
-            "Open",
-            AskFacts {
-                open_questions: Precondition::Missing,
-                ..met
-            },
-            None,
-        ),
         (&["Ship it (Recommended)", "Drop it"], "Ship", met, None),
         (&["Ship it"], "Ship", met, Some(RuleId::AskOptionCount)),
         (&["a", "b", "c", "d", "e"], "Ship", met, None),
@@ -2259,7 +2122,6 @@ const fn worker_facts() -> StopFacts<'static> {
         merge: MergeMode::Auto,
         background_live: false,
         stalled_part: None,
-        review_requested: false,
         reviewer_busy: false,
         waiting_on: None,
         merged_pr: false,
@@ -2706,33 +2568,6 @@ fn stop_while_waiting_unwatched() {
         ),
         (
             StopFacts {
-                review_requested: true,
-                ..unwatched
-            },
-            Some(RuleId::ReviewUnstarted),
-            "an unstarted review comes first",
-        ),
-        (
-            StopFacts {
-                review_requested: true,
-                asked: true,
-                ..unwatched
-            },
-            Some(RuleId::StopUnfinished),
-            "an unstarted review yields to an ask, the stop is then unfinished",
-        ),
-        (
-            StopFacts {
-                review_requested: true,
-                reported: true,
-                waiting_on: None,
-                ..unwatched
-            },
-            Some(RuleId::StopUnfinished),
-            "an unstarted review yields to a blocked report, the stop is then unfinished",
-        ),
-        (
-            StopFacts {
                 reported: true,
                 ..unwatched
             },
@@ -3096,7 +2931,6 @@ proptest! {
         live_part: bool,
         wait_running: bool,
         merged_pr: bool,
-        review_requested: bool,
         reviewer_busy: bool,
         question: bool,
     ) {
@@ -3115,7 +2949,6 @@ proptest! {
             stalled_part: None,
             wait_running,
             merged_pr,
-            review_requested,
             reviewer_busy,
             last_message: Some(if question { "Shall I go on?" } else { "Done." }),
             ..worker_facts()
@@ -3380,7 +3213,6 @@ fn a_lead_waiting_on_a_live_part_may_stop() {
         review_part: false,
         stalled_part: None,
         merged_pr: false,
-        review_requested: false,
         reviewer_busy: false,
         waiting_on: None,
         wait_running: false,
@@ -3464,53 +3296,21 @@ fn a_reviewer_lead_reads_and_writes_only_the_scratchpad() {
 }
 
 #[test]
-fn a_lead_with_an_unstarted_review_may_not_stop() {
+fn a_stop_with_a_requested_review_nobody_started_is_refused_as_unfinished() {
     let facts = StopFacts {
-        role: Role::Worker,
-        task: Some(TaskState::Working),
-        blocked_in_row: 0,
-        asked: false,
-        reported: false,
-        reported_done: false,
-        close_refusal: None,
-        keep: false,
-        cause: &StuckCause::LivePart,
-        live_part: true,
-        merge: MergeMode::Auto,
-        background_live: false,
-        ask_open: false,
-        review_part: false,
-        merged_pr: false,
-        stalled_part: None,
-        review_requested: true,
-        reviewer_busy: false,
-        waiting_on: None,
-        wait_running: false,
-        new_comments: None,
-        unanswered_comments: 0,
-        last_message: Some("Starting the review."),
+        cause: &StuckCause::ReviewNeverStarted(4),
+        ..worker_facts()
     };
     assert_eq!(
         stop(facts),
-        Some(RuleId::ReviewUnstarted),
-        "every other excuse still refuses"
+        Some(RuleId::StopUnfinished),
+        "the enforced rule"
     );
-    assert_eq!(
-        stop(StopFacts {
-            review_requested: false,
-            reviewer_busy: false,
-            ..facts
-        }),
-        None,
-        "without it the stop passes"
-    );
-    assert_eq!(
-        stop(StopFacts {
-            blocked_in_row: MAX_BLOCKS,
-            ..facts
-        }),
-        None,
-        "the block cap still lets it go"
+    assert!(
+        check_stop(&facts)
+            .verdict()
+            .is_some_and(|verdict| verdict.reason.contains("start it with review_start")),
+        "the refusal names the way out"
     );
 }
 
@@ -3533,7 +3333,6 @@ fn a_reviewer_lead_with_work_left_may_not_stop_unless_it_asks() {
         ask_open: false,
         review_part: false,
         stalled_part: None,
-        review_requested: false,
         reviewer_busy: true,
         waiting_on: None,
         wait_running: false,
@@ -3596,10 +3395,7 @@ fn lease_scope(branch: Option<&str>, task_branch: Option<&str>, allowed_repos: &
 
 #[test]
 fn worker_force_push_takes_the_recorded_task_branch_and_the_checked_out_one() {
-    let call = |command| ToolCall::Bash {
-        command,
-        background: false,
-    };
+    let call = |command| ToolCall::Bash { command };
     let table: &[Row<'_>] = &[
         (
             None,
@@ -4018,20 +3814,6 @@ fn only_a_plain_braced_name_is_one_word_so_commands_inside_an_expansion_are_seen
 }
 
 #[test]
-fn the_retired_ask_recommended_first_id_still_parses() {
-    assert_eq!(
-        "ask-recommended-first".parse::<RuleId>().ok(),
-        Some(RuleId::AskRecommendedFirst),
-        "old events keep their rule id"
-    );
-    assert_eq!(
-        RuleId::AskRecommendedFirst.to_string(),
-        "ask-recommended-first",
-        "it prints as stored"
-    );
-}
-
-#[test]
 fn a_merge_ask_task_may_not_merge_before_the_review_answer() {
     let rule_of = |scope: &Scope, command: &str| match check_tool(scope, &bash(command)) {
         Decision::Allow | Decision::Rewrite(_) => None,
@@ -4095,22 +3877,6 @@ fn an_ask_task_may_not_run_the_delivery_command_without_no_merge() {
         rule_of(&worker("sand"), "scripts/ship.sh msg"),
         None,
         "a project with no delivery command has no such merge"
-    );
-}
-
-#[test]
-fn the_retired_deletion_rule_still_parses_and_nothing_produces_it() {
-    assert_eq!(
-        "merge-auto-deletes".parse::<RuleId>(),
-        Ok(RuleId::MergeAutoDeletes),
-        "an old event that names it still reads"
-    );
-    let mut waiting = worker("sand");
-    waiting.merge_ask = MergeAsk::Unanswered;
-    waiting.enforced = vec![RuleId::MergeAutoDeletes];
-    assert!(
-        matches!(check_tool(&waiting, &bash("gh pr merge 5")), Decision::Deny(verdict)
-            if verdict.rule == RuleId::MergeAskUnanswered)
     );
 }
 
@@ -4525,7 +4291,6 @@ fn stop_with_comments_of_the_user() {
         review_part: false,
         stalled_part: None,
         merged_pr: false,
-        review_requested: false,
         reviewer_busy: false,
         waiting_on: None,
         wait_running: true,
@@ -5777,7 +5542,6 @@ fn a_merged_lead_is_told_which_part_is_still_open() {
         merge: MergeMode::Auto,
         background_live: false,
         stalled_part: Some(&part),
-        review_requested: false,
         reviewer_busy: false,
         waiting_on: None,
         merged_pr: true,

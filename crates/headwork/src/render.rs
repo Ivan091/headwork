@@ -867,8 +867,8 @@ pub(crate) fn shadowed(report: &ShadowReport) -> String {
             text,
             "\n{}{} x{}  {}\n  tools: {}\n  tasks: {}",
             rule.rule,
-            match (rule.enforced, rule.retired) {
-                (_, true) => " [retired]",
+            match (rule.enforced, rule.removed) {
+                (_, true) => " [removed]",
                 (true, false) => " [enforced]",
                 (false, false) => "",
             },
@@ -1323,7 +1323,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn shadowed_labels_a_retired_rule() {
+    fn shadowed_labels_a_removed_rule() {
         let report = headwork::ops::shadow::ShadowReport {
             enforce_rules: Vec::new(),
             since: None,
@@ -1335,7 +1335,7 @@ mod tests {
             rules: vec![headwork::ops::shadow::RuleHits {
                 rule: "stop-wait-unwatched".to_owned(),
                 enforced: false,
-                retired: true,
+                removed: true,
                 count: 1,
                 reason: "r".to_owned(),
                 tools: Vec::new(),
@@ -1344,7 +1344,7 @@ mod tests {
             }],
         };
         assert!(
-            super::shadowed(&report).contains("stop-wait-unwatched [retired] x1"),
+            super::shadowed(&report).contains("stop-wait-unwatched [removed] x1"),
             "labelled"
         );
     }

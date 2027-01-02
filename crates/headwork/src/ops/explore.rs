@@ -6,7 +6,6 @@
 
 use anyhow::{Result, anyhow, bail};
 use headwork_core::backlog::{ItemKind, Relation, adds_left};
-use headwork_core::guard::ask::Precondition;
 use headwork_core::guard::grants::{brief_report, explore_report_check};
 use headwork_core::guard::{GuardPath, Places};
 use headwork_core::{Actor, EXPLORE_KIND, TaskShape};
@@ -265,62 +264,6 @@ pub fn add(
     Ok(changed(&[item]))
 }
 
-/// Whether `report` has a heading naming its open questions.
-#[must_use]
-pub fn has_open_questions(report: &str) -> bool {
-    report.lines().any(|line| {
-        let line = line.trim_start();
-        line.starts_with('#') && line.to_lowercase().contains("open question")
-    })
-}
-
-fn stored_report(store: &Store, task: &Task) -> Result<Option<String>> {
-    let name = task.name.to_string();
-    let Some(item) = store.task_items(task.id.0)?.single() else {
-        return Ok(None);
-    };
-    let reports: Vec<String> = store
-        .item_outputs(item)?
-        .current
-        .into_iter()
-        .filter(|output| output.kind == "report" && output.task.as_deref() == Some(name.as_str()))
-        .map(|output| output.body)
-        .collect();
-    Ok((!reports.is_empty()).then(|| {
-        reports.join(
-            "
-",
-        )
-    }))
-}
-
-/// `Missing` while the file its brief grants or the explorer's stored report has an `Open questions` heading and no ask of
-/// the task was answered yet.
-///
-/// # Errors
-///
-/// Fails when the store does.
-pub fn open_questions_precondition(
-    store: &Store,
-    env: &Env<'_>,
-    task: &Task,
-) -> Result<Precondition> {
-    let from_file = report_path(env, task).and_then(|path| std::fs::read_to_string(path).ok());
-    let stored = stored_report(store, task)?;
-    if ![from_file, stored]
-        .iter()
-        .flatten()
-        .any(|report| has_open_questions(report))
-    {
-        return Ok(Precondition::NotRequired);
-    }
-    if store.answered_ask_count(task.id)? > 0 {
-        Ok(Precondition::Met)
-    } else {
-        Ok(Precondition::Missing)
-    }
-}
-
 fn has_source(text: &str) -> bool {
     text.match_indices("Source:").any(|(start, _)| {
         text.get(..start)
@@ -575,44 +518,6 @@ mod tests {
             picked_labels(&two, Some(&answers)).map(|picks| picks.len()),
             Some(2)
         );
-    }
-
-    #[test]
-    fn only_a_heading_names_open_questions() {
-        let table: &[(&str, bool)] = &[
-            (
-                "# R
-
-## Open questions for the user
-",
-                true,
-            ),
-            (
-                "# R
-
-### open question
-",
-                true,
-            ),
-            (
-                "# R
-
-no open questions remain
-",
-                false,
-            ),
-            (
-                "# R
-
-## Backlog candidates
-",
-                false,
-            ),
-            ("", false),
-        ];
-        for (report, want) in table {
-            assert_eq!(has_open_questions(report), *want, "{report}");
-        }
     }
 
     #[test]

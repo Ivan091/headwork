@@ -96,7 +96,7 @@ replaced.
 
 An explorer asks its report's open questions before its `Backlog` ask: at most four per ask, recommended option
 first, the answers in a `User's answers` section of the report, and only then the `Backlog` question
-(`docs/decisions/2026-11-29-explorer-open-questions.md`, guard rule `explore-questions-unasked`).
+(`docs/decisions/2026-11-29-explorer-open-questions.md`).
 
 ## 6. The spawn link
 

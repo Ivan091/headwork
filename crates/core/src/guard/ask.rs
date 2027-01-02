@@ -68,8 +68,6 @@ pub struct AskFacts {
     pub push: Precondition,
     /// The file under review, sent before a review ask.
     pub review_file: Precondition,
-    /// The answers to the report's open questions, before an explorer's `Backlog` or `Close` ask.
-    pub open_questions: Precondition,
 }
 
 /// Decides an ask.
@@ -110,18 +108,6 @@ pub fn check_ask(questions: &[Question<'_>], facts: AskFacts) -> Decision {
             RuleId::AskReviewFile,
             "send the thing under review with SendUserFile first (without that tool, store it with item_output_add and a \
              path), then ask again",
-        );
-    }
-    let wrapping_up = questions.iter().any(|question| {
-        let header = question.header.trim();
-        header.eq_ignore_ascii_case("backlog") || header.eq_ignore_ascii_case("close")
-    });
-    if wrapping_up && facts.open_questions == Precondition::Missing {
-        return Decision::deny(
-            RuleId::ExploreQuestionsUnasked,
-            "your report has an `Open questions` section nobody answered: ask those first with AskUserQuestion (at most 4 \
-             per ask, the recommended option first, concrete options), add a `User's answers` section to the report, then \
-             ask the `Backlog` question",
         );
     }
     Decision::Allow

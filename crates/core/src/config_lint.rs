@@ -8,7 +8,7 @@ use crate::config::{Config, EXPLORE_KIND, PlannedStart, REVIEW_KIND, SILENT_KIND
 use crate::guard::reserved::narrows;
 use crate::vocabulary::Model;
 
-/// Programs so common that a `user_only` or `long_jobs` pattern naming only one blocks ordinary work.
+/// Programs so common that a `user_only` pattern naming only one blocks ordinary work.
 const COMMON_PROGRAMS: &[&str] = &[
     "git", "cargo", "gh", "bash", "sh", "python", "python3", "npm", "node",
 ];
@@ -225,21 +225,15 @@ impl Config {
     fn lint_user_only(&self) -> Vec<ConfigLint> {
         let mut found = Vec::new();
         for (name, project) in &self.projects {
-            let lists = [
-                ("user_only", &project.user_only),
-                ("long_jobs", &project.long_jobs),
-            ];
-            for (list, patterns) in lists {
-                for pattern in patterns {
-                    let bare = pattern.trim().trim_end_matches(".exe");
-                    if COMMON_PROGRAMS.contains(&bare) {
-                        found.push(ConfigLint::new(
-                            "user-only-scope",
-                            LintStatus::Warn,
-                            format!("project.{name}.{list}"),
-                            format!("`{pattern}` is a bare common program: it blocks every worker command that starts with it"),
-                        ));
-                    }
+            for pattern in &project.user_only {
+                let bare = pattern.trim().trim_end_matches(".exe");
+                if COMMON_PROGRAMS.contains(&bare) {
+                    found.push(ConfigLint::new(
+                        "user-only-scope",
+                        LintStatus::Warn,
+                        format!("project.{name}.user_only"),
+                        format!("`{pattern}` is a bare common program: it blocks every worker command that starts with it"),
+                    ));
                 }
             }
         }
