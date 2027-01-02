@@ -1355,7 +1355,7 @@ Who stores what:
   the tool too, with `id` required; the user names any `id` in the CLI. An export that fails after the row
   is stored comes back as `export_error`. A path alone (no `body`) on a text kind is read when the file lies under a
   `[hooks] brief_writable` root or in `<home>/epics`, `<home>/ideas` or `<home>/reports`; only the roots are ever exported. It is also read from the calling task's own worktree (not the main checkout), with links and `..` resolved first; such a file is only read, never exported to or counted as written. A session's scratchpad is not read. A file read by its path holds at most 512 KiB, wherever it is, and a path in none of these places is refused. A text
-  kind given only a `path` under `[hooks] brief_writable` counts the file as written; `link`
+  kind given only a `path` under `[hooks] brief_writable` or those home folders counts the file as written; `link`
   only points at its path or URL. A body given with a path under `[hooks] brief_writable` is exported there.
 - A `preview` or `render` points at a file by path (see "Previews and renders" below).
 

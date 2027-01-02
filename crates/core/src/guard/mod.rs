@@ -483,7 +483,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str) -> Decision {
     let parsed = commands(line);
     let home = LineHome {
         sandbox: writes_only_sandbox_homes(line, &parsed),
-        substitutes: line.replace("\\\n", "").contains("$("),
+        substitutes: substitutes(line),
         sessions: 0,
     };
     let home = LineHome {
@@ -944,6 +944,12 @@ fn check_admin(scope: &Scope, command: &SimpleCommand, home: LineHome) -> Option
     ))
 }
 
+/// Whether the line holds a `$(`, `<(` or `>(`, line continuations removed.
+fn substitutes(line: &str) -> bool {
+    let joined = line.replace("\\\n", "");
+    ["$(", "<(", ">("].iter().any(|open| joined.contains(open))
+}
+
 /// Whether the words of a `headwork tick` are only ones that leave the scheduler alone. A list of what is allowed, not of
 /// `--install` and `--uninstall`: a word the reader cannot resolve (`$FLAG`, `--inst$X`) could become either.
 fn plain_tick(args: &[String]) -> bool {
@@ -968,8 +974,8 @@ struct LineHome {
     /// How many `HEADWORK_SESSION` writes the line makes in headwork commands that carry a sandbox `HEADWORK_HOME` of their
     /// own ([`sandboxed_session_writes`]); zero unless `sandbox`.
     sessions: usize,
-    /// Whether the line holds a `$(`: the reader drops the word an unquoted substitution stands in, so the words it lists may
-    /// not be all the shell passes on.
+    /// Whether the line holds a command or process substitution ([`substitutes`]): the reader ends or drops words at one, so
+    /// the words it lists may not be all the shell passes on.
     substitutes: bool,
 }
 

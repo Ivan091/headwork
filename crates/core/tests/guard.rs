@@ -1731,6 +1731,18 @@ fn worker_admin_runs_the_tick_over_a_sandbox_home_only() {
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick --inst$X",
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick --inst*",
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick $(echo --install)",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick < <(true) --install",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick > >(cat) --uninstall",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick >| out --install",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick &> out --install",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick >& out --install",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick 2>&1 --install",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick &>> out --install",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick <> out --install",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick <<< x --install",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick <<X --install\nX",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick > out --uninstall",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick <& 0 --install",
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick --json $\\\n(echo --uninstall)",
     ];
     let scope = worker("sand");
