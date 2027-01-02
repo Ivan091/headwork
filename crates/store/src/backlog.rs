@@ -18,6 +18,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde::Serialize;
 
 use crate::digest::EVENT_ANALYSIS_CLOSED;
+use crate::proposals::EVENT_PROPOSALS_DECIDED;
 use crate::queries::{EVENT_TRANSITION, insert_event};
 use crate::reports::EVENT_REPORT;
 use crate::{NOW, Store, StoreError, Task, TaskId};
@@ -2139,7 +2140,8 @@ impl Store {
 
     /// Adds a proposal of a lead or a part in one immediate transaction: the agent item (as
     /// [`Store::add_backlog_item_shaped`] adds it, with its title and a note line naming the proposing task and its item)
-    /// and the [`EVENT_ITEM_PROPOSED`] event. The item waits for nothing, so the analysis runner may take it; the
+    /// and the [`EVENT_ITEM_PROPOSED`] event. An item with an open `after` or `installed` dependency is
+    /// blocked `depends`, and the analysis runner takes it once they are done; one with none it may take at once. The
     /// proposing task is not linked to it. Everything is logged by `proposal.by` and moved as [`BacklogActor::User`].
     ///
     /// # Errors
@@ -2225,6 +2227,21 @@ impl Store {
         Ok((count, u64::try_from(added).unwrap_or(0)))
     }
 
+    /// Whether `task` has a `backlog-picked` event newer than its newest `proposals-decided` one: the user answered a
+    /// `Backlog` ask after the last reply to a proposals round, so that answer wins over the round.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn picked_since_proposals_decided(&self, task: TaskId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND type = ?2
+               AND id > COALESCE((SELECT MAX(id) FROM events WHERE task_id = ?1 AND type = ?3), 0))",
+            params![task.0, EVENT_BACKLOG_PICKED, EVENT_PROPOSALS_DECIDED],
+            |row| row.get(0),
+        )?)
+    }
+
     /// How many events of type `kind` the task logged.
     ///
     /// # Errors
@@ -2249,6 +2266,24 @@ impl Store {
                    AND id > COALESCE((SELECT MAX(id) FROM events WHERE task_id = ?1 AND type = ?3), 0)
                  ORDER BY id DESC LIMIT 1",
                 params![task.0, EVENT_BACKLOG_ADDED, EVENT_BACKLOG_PICKED],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The newest epic `task` added, however many `Backlog` answers came after it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn newest_explorer_epic(&self, task: TaskId) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT json_extract(data, '$.id') FROM events
+                 WHERE task_id = ?1 AND type = ?2 AND json_extract(data, '$.kind') = 'epic'
+                 ORDER BY id DESC LIMIT 1",
+                params![task.0, EVENT_BACKLOG_ADDED],
                 |row| row.get(0),
             )
             .optional()?)

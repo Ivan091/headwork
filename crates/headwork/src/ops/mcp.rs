@@ -289,8 +289,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
         name: "backlog_add",
         description: concat!(
             "Add an item to the backlog list, last. Text that starts with ",
-            "`For you` is the user's. A lead's or part's add is a proposal: a plain item for an agent, which the analysis ",
-            "runner picks up. Long item: short `text` ",
+            "`For you` is the user's. A lead's or part's add is a proposal: a plain agent item the analysis ",
+            "runner picks up. Waits go in `after`, not `text`. Long item: short `text` ",
             "(max 8000), `title`, full plan `brief` (max 20000) in one call.",
         ),
         schema: || {
@@ -308,7 +308,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     "after": {
                         "type": "array",
                         "items": { "type": "integer" },
-                        "description": "Items this one waits for: it is blocked until each is done.",
+                        "description": "Items it waits for: blocked until each is done.",
                     },
                     "installed": { "type": "array", "items": { "type": "integer" }, "description": "As `after`, until installed." },
                     "epic": { "type": "boolean", "description": "An epic (a group of items). An exploration adds one for its picks." },

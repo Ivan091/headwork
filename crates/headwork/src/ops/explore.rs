@@ -2,17 +2,19 @@
 //!
 //! An explorer ends in a report whose last section lists backlog candidates, then asks the user one `AskUserQuestion`
 //! headed `Backlog`. The `PostToolUse` hook records the picks (`backlog-picked`); the narrow `backlog_add` tool then lets the
-//! explorer add as many items as were picked, each with a `Source:` suffix naming its report.
+//! explorer add as many items as were picked, or what an accepted proposals round names (see [`add`]), each with a `Source:`
+//! suffix naming its report.
 
 use anyhow::{Result, anyhow, bail};
 use headwork_core::backlog::{ItemKind, Relation, adds_left};
 use headwork_core::guard::grants::{brief_report, explore_report_check};
 use headwork_core::guard::{GuardPath, Places};
 use headwork_core::{Actor, EXPLORE_KIND, TaskShape};
-use headwork_store::{EVENT_BACKLOG_PICKED, Store, Task};
+use headwork_store::{EVENT_BACKLOG_PICKED, ProposalsOwner, Store, Task};
 use serde_json::{Value, json};
 
 use super::backlog::{AddRequest, Change, add_item_for, changed};
+use super::proposals::{Flow, accepted_go, item_of};
 use super::{Env, slashed};
 
 /// The header of the explorer's ask about which candidates go on the backlog.
@@ -193,12 +195,17 @@ pub fn record_backlog_picks(
     Ok(())
 }
 
-/// Adds an explorer's item or its one epic, refused with `backlog-unasked` when the user's picks are used up.
+/// Adds an explorer's item or its one epic; either may wait for other items.
+///
+/// Refused with `backlog-unasked` when the user's picks are used up, unless the newest proposals round is accepted with a go
+/// and nothing open ([`accepted_go`]) and the user answered no `Backlog` ask after that. A child of the exploration's epic
+/// may not wait for that epic.
 ///
 /// The `backlog-added` event carries the task, and ` Source: <report>, task <name>` is appended when the text names no
-/// source. With `epic` the explorer creates the one epic that groups what the user picked: it needs a pick, is not
-/// counted against the picks, is allowed once per pick, and is related (`See also`) to the explorer's own item. A plain item
-/// may name that epic as its `parent`, and no other.
+/// source. With `epic` the explorer creates the one epic that groups what the user picked or accepted: it needs a pick or an
+/// accepted round, is not counted against the picks, is allowed once per pick, and is related (`See also`) to the explorer's
+/// own item. A plain item may name that epic as its `parent`, and no other. Once any round was accepted with a go, the task
+/// has one epic for good: a later `Backlog` answer neither forgets it nor allows a second.
 ///
 /// # Errors
 ///
@@ -216,15 +223,14 @@ pub fn add(
         );
     }
     let makes_epic = request.shape.kind == Some(ItemKind::Epic);
-    let epic = store.explorer_epic(task.id)?;
-    if !request.shape.after.is_empty()
-        || !request.shape.installed.is_empty()
-        || (makes_epic && request.shape.parent.is_some())
-    {
-        bail!(
-            "an exploration adds plain items and one epic for its picks: a dependency and an epic's parent are \
-             the user's"
-        );
+    let flow = Flow::load(store, ProposalsOwner::Task(task.id, item_of(store, task)?))?;
+    let epic = if flow.ever_go() {
+        store.newest_explorer_epic(task.id)?
+    } else {
+        store.explorer_epic(task.id)?
+    };
+    if makes_epic && request.shape.parent.is_some() {
+        bail!("an epic's parent is the user's to set: leave `parent` out of your epic");
     }
     if request.shape.parent.is_some() && request.shape.parent != epic {
         bail!(
@@ -235,8 +241,24 @@ pub fn add(
             )
         );
     }
+    if let Some(id) = request.shape.parent
+        && (request.shape.after.contains(&id) || request.shape.installed.contains(&id))
+    {
+        bail!(
+            "a child cannot wait for its own epic #{id}: the epic is done only after its children"
+        );
+    }
     let (picked, added) = store.backlog_pick_counts(task.id)?;
-    if (makes_epic && picked == 0) || (!makes_epic && adds_left(picked, added) == 0) {
+    let no_pick = if makes_epic {
+        picked == 0
+    } else {
+        adds_left(picked, added) == 0
+    };
+    let accepted = || -> Result<bool> {
+        Ok(accepted_go(store, task, item_of(store, task)?)?
+            && !store.picked_since_proposals_decided(task.id)?)
+    };
+    if no_pick && !accepted()? {
         bail!(
             "{UNASKED}: no pick is left to add. Ask the user with one AskUserQuestion whose `header` is exactly \
              `{BACKLOG_HEADER}` and whose options are the candidates (typed text picks nothing), and add only what they \

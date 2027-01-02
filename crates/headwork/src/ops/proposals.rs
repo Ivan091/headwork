@@ -128,6 +128,14 @@ impl Flow {
         self.newest_reading().is_some_and(|reading| reading.go())
     }
 
+    /// Whether the reading of any round asked to start the work.
+    #[must_use]
+    pub fn ever_go(&self) -> bool {
+        self.rounds
+            .iter()
+            .any(|stored| stored.reading().is_some_and(|reading| reading.go()))
+    }
+
     /// The proposals decided so far, across rounds, by number; a later reading of a number replaces an earlier one.
     #[must_use]
     pub fn settled(&self) -> Vec<(Proposal, Decision)> {
@@ -198,13 +206,14 @@ pub fn open_numbers(store: &Store, task: &Task, item: i64) -> Result<Vec<u8>> {
     Ok(flow.open().iter().map(|proposal| proposal.number).collect())
 }
 
-/// Whether the user's newest reading on analyzer `task`'s flow on `item` accepted the proposals and asked to go.
+/// Whether the user's newest reading on `task`'s flow (on `item`, when it works on one) accepted the proposals and asked to
+/// go.
 ///
 /// # Errors
 ///
 /// Fails when the store does.
-pub fn accepted_go(store: &Store, task: &Task, item: i64) -> Result<bool> {
-    let flow = Flow::load(store, ProposalsOwner::Task(task.id, Some(item)))?;
+pub fn accepted_go(store: &Store, task: &Task, item: Option<i64>) -> Result<bool> {
+    let flow = Flow::load(store, ProposalsOwner::Task(task.id, item))?;
     Ok(flow.go() && flow.open().is_empty())
 }
 

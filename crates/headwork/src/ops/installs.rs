@@ -36,7 +36,7 @@ pub fn check_installable(env: &Env<'_>, dep: &BacklogItem) -> Result<()> {
     if !own.as_str().eq_ignore_ascii_case(dep_project) {
         bail!(
             "#{dep} is in project `{dep_project}`: an `installed` dependency waits for the headwork binary, so it is allowed \
-             only on an item of project `{own}`"
+             only on an item of project `{own}`; name it in `after` instead, which waits for its merge"
         );
     }
     Ok(())

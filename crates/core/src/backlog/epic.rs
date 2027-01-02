@@ -297,7 +297,7 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
          analyzed. Drop is the user's, never yours. \
          The plan file lies in headwork's home and is never committed: send the finished plan file \
          again with `SendUserFile` and push nothing, then finish with `done` (refused before `analysis_finish`). No \
-         `Backlog` ask, no `Close` ask.\n\nProject: {project}\n\n\
+         `Backlog` ask about the item you analyze, no `Close` ask.\n\nProject: {project}\n\n\
          Writes: {plan_path}\n"
     );
     out

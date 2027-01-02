@@ -61,7 +61,10 @@ pub enum DepRefusal {
     #[error("an item cannot depend on itself")]
     SelfDependency,
     /// A dependency that would close a loop; the path runs from the item back to itself.
-    #[error("the dependency would close a cycle: {}", join(.0))]
+    #[error(
+        "the dependency would close a cycle: {}; do not add it, or first remove an edge on that path",
+        join(.0)
+    )]
     Cycle(Vec<i64>),
     /// The item is not in the backlog or blocked, so a dependency cannot gate it.
     #[error("#{id} is {status}: a dependency is added only to an item in the backlog or blocked")]
@@ -77,7 +80,9 @@ pub enum DepRefusal {
     )]
     BlockedInProgress(i64),
     /// A dependency that was cancelled and will never be done.
-    #[error("#{0} is cancelled and will never be done")]
+    #[error(
+        "#{0} is cancelled and will never be done: leave it out, or name the open item that replaces it (`backlog_list`)"
+    )]
     DependencyCancelled(i64),
     /// A parent that is not an epic.
     #[error("#{0} is not an epic: only an epic has children")]
@@ -677,6 +682,11 @@ mod tests {
         .unwrap_err();
         assert_eq!(refusal, DepRefusal::Cycle(vec![1, 2, 1]));
         assert!(refusal.to_string().contains("#1 -> #2 -> #1"));
+        assert!(
+            refusal
+                .to_string()
+                .ends_with("do not add it, or first remove an edge on that path")
+        );
     }
 
     #[test]
