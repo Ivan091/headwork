@@ -1,7 +1,7 @@
 # Review flows: reviews on the user's word, run by a reviewer lead with many small reviewers
 
 Status: plan of 2026-11-22. R1 (core, store, `flow check`, the `code` flow), R2 (the trigger, `review_start`, the
-reviewer lead's part and rules, `reviewer-write`, `review-unstarted`) and R3 (the loop tools, rounds, the dispute rule,
+reviewer lead's part and rules, `reviewer-write`) and R3 (the loop tools, rounds, the dispute rule,
 `review-open`, `review-unfinished`) are built, and so is R4's surface (2026-11-26: reviews on `board` and `status`, the
 `plan` flow, `doctor` check `flows`); R4's planned live trial at each level is not run yet. It builds on leads (`docs/leads.md`): a review is a part of the task, and
 that part is the reviewer lead.
@@ -69,8 +69,8 @@ A planned review whose flow does not load falls back to the default flow `code`;
 
 On a match the hook stores a review in state `requested` (event `review-requested`, with flow, level, focus) and adds
 to the lead's context: "The user asked for a level-N review with the flow F. Call `review_start` now." Hooks do not
-start sessions (a spawn takes about 20 seconds); the lead's tool call does. The stop rule `review-unstarted` refuses a
-lead's stop while a requested review has not started, unless the turn holds an `AskUserQuestion` or a `blocked` report.
+start sessions (a spawn takes about 20 seconds); the lead's tool call does. The stop rule `stop-unfinished` refuses a
+lead's stop while a requested review has not started (cause `review-never-started`).
 
 A review starts only from a `requested` row: `review_start` is refused without one (`review-unrequested`). The row comes
 from the user's word or from a plan: since 2026-11-23 the user or a lead may plan a level per task at spawn
@@ -350,7 +350,7 @@ field: the fresh tokens of every review of the task, 0 when none spent any.
 | # | Milestone | Effort |
 |---|---|---|
 | R1 | Core and store: `core/src/review/` (parser, flow model and validation, ready-node scheduling, state machine, dispute rule), migration 0019, store queries, `flow check`, the built-in `code` flow and its prompts; table and proptest cases | 1.5 |
-| R2 | Start: the hook's trigger, `review_start`, the review worktree, the part of kind `review`, `rules/reviewer.md`, the `reviewer-write` and `review-unstarted` rules, `[reviews]` config | 1 |
+| R2 | Start: the hook's trigger, `review_start`, the review worktree, the part of kind `review`, `rules/reviewer.md`, the `reviewer-write` rule, `[reviews]` config | 1 |
 | R3 | The loop: `review_next`, `review_node_done`, `review_deliver`, `review_resolve`, `review_verdict`, `review_finish`, rounds, the dispute rule, `review-open` and `review-unfinished`, the lead's "Reviews" section | 1.5 |
 | R4 | Surface and trial: board, status, log, the `plan` flow, `doctor` check `flows`, one real review at each level on a headwork task; results in `docs/trials/` (surface built 2026-11-26; the trial remains) | 1 |
 | | Total | about 5 |

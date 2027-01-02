@@ -22,7 +22,6 @@ use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{BacklogStatus, BlockReason, ItemStatus};
 use headwork_core::backlog::{GrillPick, OutputKind};
-use headwork_core::guard::ask::Precondition;
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::{Actor, CloseMode, Config, Model, Role, TaskShape, TaskState};
 use headwork_store::{GoAnswer, NewSession, Store, Task};
@@ -2784,7 +2783,7 @@ fn a_linked_exploration_needs_no_writes_line_and_finishes_with_a_stored_report()
 }
 
 #[test]
-fn a_ticket_report_with_open_questions_requires_the_ask_and_other_reports_get_their_own_file() {
+fn a_ticket_report_of_another_title_gets_its_own_file() {
     let mut w = world();
     w.ok(
         "backlog_add",
@@ -2794,19 +2793,6 @@ fn a_ticket_report_with_open_questions_requires_the_ask_and_other_reports_get_th
     w.ok(
         "spawn",
         &json!({ "project": "demo", "slug": "look", "kind": "explore", "backlog": item, "brief": "# Goal: Look around\n" }),
-    );
-    let env = Env {
-        home: &w.home,
-        config: &w.config,
-        host: &w.host,
-        exe: Path::new(EXE),
-        actor: Actor::Worker,
-    };
-    let task = w.store.find_task("demo-look").unwrap().unwrap();
-    let before = headwork::ops::explore::open_questions_precondition(&w.store, &env, &task);
-    assert!(
-        matches!(before, Ok(Precondition::NotRequired)),
-        "no report yet"
     );
     let (is_error, text) = w.worker(
         "demo-look",
@@ -2820,18 +2806,6 @@ fn a_ticket_report_with_open_questions_requires_the_ask_and_other_reports_get_th
         &json!({ "kind": "report", "title": "Second", "body": "# B\n" }),
     );
     assert!(!is_error, "{text}");
-    let env = Env {
-        home: &w.home,
-        config: &w.config,
-        host: &w.host,
-        exe: Path::new(EXE),
-        actor: Actor::Worker,
-    };
-    let after = headwork::ops::explore::open_questions_precondition(&w.store, &env, &task);
-    assert!(
-        matches!(after, Ok(Precondition::Missing)),
-        "the stored report is read"
-    );
     let outputs = w.store.item_outputs(item).unwrap();
     let paths: Vec<_> = outputs
         .current
@@ -4842,23 +4816,6 @@ fn store_output(w: &mut World, item: i64, kind: OutputKind, body: &str, path: Op
         },
     )
     .unwrap();
-}
-
-#[test]
-fn an_epic_childs_stored_report_with_open_questions_needs_an_answer() {
-    let mut w = world();
-    explorer_of_a_child(&mut w, Some(OutputKind::Plan));
-    child_report(&mut w, "# Findings\n\n## Open questions\n\n1. Why?\n");
-    let env = Env {
-        home: &w.home,
-        config: &w.config,
-        host: &w.host,
-        exe: Path::new(EXE),
-        actor: Actor::Worker,
-    };
-    let task = w.store.find_task("demo-measure").unwrap().unwrap();
-    let asked = headwork::ops::explore::open_questions_precondition(&w.store, &env, &task);
-    assert!(matches!(asked, Ok(Precondition::Missing)), "{asked:?}");
 }
 
 /// An exploration whose granted file holds the current report of another item, as `(file, its item, its name)`.

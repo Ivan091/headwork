@@ -739,8 +739,6 @@ text_enum!(
         WorkerFable => "worker-fable",
         /// A worker starts an Opus subagent without an `Opus because:` line in its prompt.
         SubagentOpus => "subagent-opus",
-        /// A worker starts a long job in the background instead of registering it.
-        WorkerLongJob => "worker-long-job",
         /// A worker runs cargo build, test, clippy or bench, or `check.sh`, outside `headwork gate run` or `heavy.sh`.
         HeavyUngated => "heavy-ungated",
         /// A commit or pull request text carries a `Claude-Session:` trailer or a claude.ai session link.
@@ -790,8 +788,6 @@ text_enum!(
         AskOptionCount => "ask-option-count",
         /// An option means "needs changes"; the user types changes instead.
         AskChangesOption => "ask-changes-option",
-        /// Retired 2026-11-29: no check produces it; kept so events that hold it still read.
-        AskRecommendedFirst => "ask-recommended-first",
         /// No push notification preceded the ask.
         AskPush => "ask-push",
         /// A review ask without the file sent first.
@@ -803,9 +799,6 @@ text_enum!(
         /// A worker of an open task (working, in review or merged) stops with no way out: it is not done, no ask of it is
         /// open and nothing running will wake it.
         StopUnfinished => "stop-unfinished",
-        /// Retired 2026-12-17: folded into `stop-unfinished`, whose refusal names the unwatched target; kept so events
-        /// that hold it still read.
-        StopWaitUnwatched => "stop-wait-unwatched",
         /// A worker stops although its pull request merged and its task has nothing left open, without calling `done`.
         StopMergedNotDone => "stop-merged-not-done",
         /// A worker stops after reporting `done` and the checked close of its task was refused.
@@ -817,18 +810,11 @@ text_enum!(
         /// An explorer (a task of kind `explore`) edits a file outside the scratchpad and its `Writes:` paths, or runs a git
         /// or `gh pr` write.
         ExploreWrite => "explore-write",
-        /// An explorer asks its `Backlog` or `Close` question while its report has open questions it has not asked.
-        ExploreQuestionsUnasked => "explore-questions-unasked",
-        /// A lead stops while the review the user asked for has not started.
-        ReviewUnstarted => "review-unstarted",
         /// A reviewer lead stops while its review has a ready node or a resolution waits on its verdict.
         ReviewUnfinished => "review-unfinished",
         /// A task whose merge mode is `ask` runs `gh pr merge` or the project's delivery command without `--no-merge`
         /// before the user answered its `Merge` ask.
         MergeAskUnanswered => "merge-ask-unanswered",
-        /// Retired 2026-12-09 (one merge flow): no check produces it; kept so events that hold it
-        /// still read.
-        MergeAutoDeletes => "merge-auto-deletes",
         /// A task on `merge: auto` runs `gh pr merge` while a comment of the user's on its pull requests is unanswered.
         MergeAutoComment => "merge-auto-comment",
         /// A loop merges its pull requests only with `headwork wait --merge`, which holds a risky or `merge: ask` one.
@@ -854,15 +840,6 @@ pub enum RuleMode {
 }
 
 impl RuleId {
-    /// Whether the rule was retired: it still parses so old events read, and nothing produces it.
-    #[must_use]
-    pub const fn is_retired(self) -> bool {
-        matches!(
-            self,
-            Self::StopWaitUnwatched | Self::MergeAutoDeletes | Self::AskRecommendedFirst
-        )
-    }
-
     /// The rule's mode, set here and promoted by a reviewed change once `headwork shadow-report` shows it fires only on real
     /// breaches. `ask-push` and `review-unfinished` became `Enforce` on 2026-12-18
     /// (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`); `worker-git-outside` stays `Log` until the user decides (backlog #354).
@@ -870,7 +847,6 @@ impl RuleId {
     pub const fn mode(self) -> RuleMode {
         match self {
             Self::AskOptionCount
-            | Self::AskRecommendedFirst
             | Self::AskChangesOption
             | Self::AskReviewFile
             | Self::ProposalsUnstored
@@ -910,17 +886,12 @@ impl RuleId {
             | Self::WorkerDefaultBranch
             | Self::WorkerForcePush
             | Self::WorkerFable
-            | Self::WorkerLongJob
             | Self::ResetSoftMoving
             | Self::WorkerBacklogCli
             | Self::WorkerGitOutside
-            | Self::StopWaitUnwatched
             | Self::ReviewerWrite
             | Self::ExploreWrite
-            | Self::ExploreQuestionsUnasked
-            | Self::ReviewUnstarted
             | Self::MergeAskUnanswered
-            | Self::MergeAutoDeletes
             | Self::MergeAutoComment => RuleMode::Log,
         }
     }

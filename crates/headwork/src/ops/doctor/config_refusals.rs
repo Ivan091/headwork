@@ -35,7 +35,7 @@ const LINT_IDS: &[(&str, &str)] = &[
     ),
     (
         "user-only-scope",
-        "no user_only or long_jobs pattern is a bare common program",
+        "no user_only pattern is a bare common program",
     ),
 ];
 

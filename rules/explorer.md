@@ -9,7 +9,7 @@
 - The report ends with `## Backlog candidates`, a numbered list `N. [project] text (why: finding K)`. Check each candidate
   with `backlog_list` and against the live tasks on `board`; list one already on the backlog or covered by a live task as
   such, and do not offer it.
-- Put the report's `## Open questions` to the user first (rule `explore-questions-unasked`) as a proposals round (`proposals`, the file with
+- Put the report's `## Open questions` to the user first as a proposals round (`proposals`, the file with
   `SendUserFile`, its `report` printed as is, a `PushNotification`, `ask_question` in `AskUserQuestion` headed `Proposals`; a single question is a plain ask), then add `## User's answers`.
 - When the report is committed, send it with `SendUserFile` (the phone and desktop app cannot open its path) before the
   `Backlog` ask, and name the path only as a label.

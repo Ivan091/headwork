@@ -221,8 +221,6 @@ pub enum ToolCall<'a> {
     Bash {
         /// The command line.
         command: &'a str,
-        /// Started with `run_in_background`.
-        background: bool,
     },
     /// A PowerShell command.
     PowerShell {
@@ -280,8 +278,6 @@ pub struct Scope {
     pub user_only: Vec<String>,
     /// The forms of `user_only` any session runs, such as a read-only verb.
     pub user_only_except: Vec<String>,
-    /// Commands that must run as registered jobs, never in the background.
-    pub long_jobs: Vec<String>,
     /// The worker's project names its own delivery command.
     pub own_delivery: bool,
     /// The worker's project's own delivery command (`scripts/ship.sh`), whose run without `--no-merge` is a merge for
@@ -388,10 +384,7 @@ pub fn check_tool(scope: &Scope, call: &ToolCall<'_>) -> Decision {
     };
     match *call {
         ToolCall::Write { tool, path } => check_write(scope, role, tool, path),
-        ToolCall::Bash {
-            command,
-            background,
-        } => check_bash(scope, role, command, background),
+        ToolCall::Bash { command } => check_bash(scope, role, command),
         ToolCall::PowerShell { command } => match role {
             Role::Worker => refuse_worker_powershell(),
             Role::Console => check_console_powershell(scope, command),
@@ -483,7 +476,7 @@ fn check_write(scope: &Scope, role: Role, tool: &str, path: &str) -> Decision {
 
 /// Checks each simple command of a line in turn. It follows `cd` and `pushd`, so a git command sees the folder it runs
 /// in; `None` is a folder the guard cannot tell, such as after `cd -` or `popd`.
-fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decision {
+fn check_bash(scope: &Scope, role: Role, line: &str) -> Decision {
     let mut cwd = Some(scope.cwd.clone());
     let substituted = ["$(", "`", "${", "<("]
         .iter()
@@ -529,14 +522,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
             cwd.as_deref(),
         ));
         let decision = match role {
-            Role::Worker => check_worker_command(
-                scope,
-                command,
-                cwd.as_deref(),
-                background,
-                substituted,
-                home,
-            ),
+            Role::Worker => check_worker_command(scope, command, cwd.as_deref(), substituted, home),
             Role::Console => console::check_command(scope, command),
             Role::Desk => desk::check_command(
                 scope,
@@ -686,7 +672,6 @@ fn check_worker_command(
     scope: &Scope,
     command: &SimpleCommand,
     cwd: Option<&str>,
-    background: bool,
     substituted: bool,
     home: LineHome,
 ) -> Decision {
@@ -730,17 +715,6 @@ fn check_worker_command(
         && let Some(decision) = heavy::check_heavy(command)
     {
         return decision;
-    }
-    if background
-        && let Some(pattern) = scope.long_jobs.iter().find(|pattern| command.runs(pattern))
-    {
-        return Decision::deny(
-            RuleId::WorkerLongJob,
-            format!(
-                "`{pattern}` is a long job: start it with the headwork `job_start` tool (or register a running one with \
-                 `job_register`) so a park can manage it"
-            ),
-        );
     }
     if command.program_name() != "git" {
         return Decision::Allow;

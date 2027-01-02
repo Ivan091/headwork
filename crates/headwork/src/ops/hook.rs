@@ -1379,7 +1379,6 @@ pub fn scope_for(
                         .map(|dir| GuardPath::new(&slashed(&env.home.expand(dir))))
                         .collect();
                     scope.extra_writable = extra_writable_of(env, task, project, &scope.places);
-                    scope.long_jobs.clone_from(&project.long_jobs);
                     scope.own_delivery = matches!(project.deliver, Delivery::Command(_));
                     scope.allowed_repos = project
                         .allowed_repos
@@ -1634,17 +1633,9 @@ fn tool_call<'a>(name: &'a str, input: &'a Value) -> ToolCall<'a> {
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => text("file_path")
             .or_else(|| text("notebook_path"))
             .map_or(ToolCall::Other, |path| ToolCall::Write { tool: name, path }),
-        "Bash" => text("command").map_or(ToolCall::Other, |command| ToolCall::Bash {
-            command,
-            background: input
-                .get("run_in_background")
-                .and_then(Value::as_bool)
-                .unwrap_or_default(),
-        }),
-        "Monitor" => text("command").map_or(ToolCall::Other, |command| ToolCall::Bash {
-            command,
-            background: true,
-        }),
+        "Bash" | "Monitor" => {
+            text("command").map_or(ToolCall::Other, |command| ToolCall::Bash { command })
+        }
         "PowerShell" => {
             text("command").map_or(ToolCall::Other, |command| ToolCall::PowerShell { command })
         }
@@ -1953,12 +1944,6 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
         }
         Some(_) | None => Precondition::NotRequired,
     };
-    let open_questions = match call.task {
-        Some(task) if super::explore::is_explorer(task) => {
-            super::explore::open_questions_precondition(store, &call.env.ops_env(), task)?
-        }
-        Some(_) | None => Precondition::NotRequired,
-    };
     let questions: Vec<Question<'_>> = parsed
         .iter()
         .map(|(_, header, options)| Question {
@@ -1971,14 +1956,7 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
     {
         return Ok(refusal);
     }
-    Ok(check_ask(
-        &questions,
-        AskFacts {
-            push,
-            review_file,
-            open_questions,
-        },
-    ))
+    Ok(check_ask(&questions, AskFacts { push, review_file }))
 }
 
 /// The refusal of a `Proposals` ask: no round waits, it changes the options, or it is not the round's one question.
@@ -2786,16 +2764,6 @@ fn runs_shell_if_stopping(call: &Call<'_>, facts: &StopFacts<'_>) -> bool {
     super::waiting::claude_runs_shell(&call.env.slots.processes(), None) == Some(true)
 }
 
-/// Whether the user asked for a review of the stopping session's task that it has not started.
-fn review_requested(store: &Store, call: &Call<'_>) -> Result<bool> {
-    let Some(task) = call.task.filter(|task| super::review::reviewable(task)) else {
-        return Ok(false);
-    };
-    Ok(store
-        .open_review(task.id)?
-        .is_some_and(|review| review.state == ReviewState::Requested && review.task_id == task.id))
-}
-
 /// Whether the stopping session is a reviewer lead with work left on its review; a failed read counts as none.
 fn reviewer_busy(store: &Store, call: &Call<'_>) -> bool {
     let Some(task) = call.task.filter(|task| task.kind == REVIEW_KIND) else {
@@ -2863,7 +2831,6 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         merge: call.task.map_or(MergeMode::Auto, |task| task.merge),
         background_live: turn.background,
         stalled_part: stuck.stalled_part.as_ref(),
-        review_requested: review_requested(store, call)?,
         reviewer_busy: reviewer_busy(store, call),
         merged_pr,
         waiting_on,
@@ -3047,13 +3014,7 @@ pub(super) fn check_program(
     let cwd = slashed(start.cwd);
     let mut scope = scope_for(store, env, Role::Worker, Some(task), &cwd, Some(&line))?;
     release_facts(&mut scope, store, env, &line)?;
-    let decision = check_tool(
-        &scope,
-        &ToolCall::Bash {
-            command: &line,
-            background: false,
-        },
-    );
+    let decision = check_tool(&scope, &ToolCall::Bash { command: &line });
     let Some(verdict) = decision.verdict() else {
         return Ok(());
     };

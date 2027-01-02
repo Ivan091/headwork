@@ -60,8 +60,6 @@ pub struct StopFacts<'a> {
     pub background_live: bool,
     /// The open part of the lead that will not wake it, named in the refusal (`crate::wake`).
     pub stalled_part: Option<&'a StalledPart>,
-    /// The task is a lead whose user asked for a review that it has not started with `review_start`.
-    pub review_requested: bool,
     /// The task is a reviewer lead whose review has a ready node and a free parallel slot, or a resolution waiting on its
     /// verdict. It does not hold a lead that waits on its background subagents (`background_live`).
     pub reviewer_busy: bool,
@@ -152,12 +150,6 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
     }
     if let Some(decision) = check_pr_comments(facts) {
         return decision;
-    }
-    if facts.review_requested && !facts.asked && !facts.reported {
-        return Decision::deny(
-            RuleId::ReviewUnstarted,
-            "the user asked for a review: call the headwork `review_start` tool before you stop",
-        );
     }
     if facts.reviewer_busy && !facts.asked && !facts.background_live {
         return Decision::deny(

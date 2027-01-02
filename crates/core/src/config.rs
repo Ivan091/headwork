@@ -709,6 +709,11 @@ pub struct RetiredKey {
 /// Every key the config accepts with a warning and no effect, or as an old spelling of a current key.
 pub const RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey {
+        path: "project.*.long_jobs",
+        since: "2027-01-02",
+        replacement: None,
+    },
+    RetiredKey {
         path: "project.*.done_check",
         since: "2026-12-29",
         replacement: None,
@@ -1288,9 +1293,6 @@ pub struct ProjectConfig {
     /// Review requirements.
     #[serde(default)]
     pub review: ReviewConfig,
-    /// Commands that must run as registered jobs.
-    #[serde(default)]
-    pub long_jobs: Vec<String>,
     /// Park handling per job kind.
     #[serde(default)]
     pub jobs: BTreeMap<String, JobConfig>,

@@ -27,7 +27,6 @@ const fn stop_facts(
         merge: MergeMode::Auto,
         background_live: false,
         stalled_part: None,
-        review_requested: false,
         reviewer_busy: false,
         waiting_on: None,
         merged_pr: false,

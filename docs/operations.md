@@ -547,9 +547,8 @@ reason names the first unwatched target and the commands for it: for a pull requ
 (plain `--checks` when the task does not merge it itself: `merge: ask` or a `deliver` script), or `headwork wait --pr
 <url> --merged` for a merge by someone else. A part is no target. A pull request recorded
 merged or closed is no target, and neither is an open one the git host says merged (`GitProbe::pr_merged`); a worker
-that stops with a merged pull request and nothing else open is refused as `stop-merged-not-done` ("call `done`"). This
-was the `Log` rule `stop-wait-unwatched` until 2026-12-17 (`docs/decisions/2026-11-30-headwork-wait.md`,
-`docs/decisions/2026-12-17-stop-gate-three-ways-out.md`).
+that stops with a merged pull request and nothing else open is refused as `stop-merged-not-done` ("call `done`")
+(`docs/decisions/2026-11-30-headwork-wait.md`, `docs/decisions/2026-12-17-stop-gate-three-ways-out.md`).
 ## A quiet session: one line, then one push
 
 The tick stage `quiet` types one line after 20 quiet minutes and tells the user at 40: `docs/quiet-workers.md` holds the table of

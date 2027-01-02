@@ -69,20 +69,14 @@ impl RuleId {
             | Self::WorkerDefaultBranch
             | Self::WorkerForcePush
             | Self::WorkerFable
-            | Self::WorkerLongJob
             | Self::ResetSoftMoving
             | Self::WorkerBacklogCli
             | Self::WorkerGitOutside
-            | Self::StopWaitUnwatched
             | Self::ReviewerWrite
             | Self::ExploreWrite
-            | Self::ExploreQuestionsUnasked
-            | Self::ReviewUnstarted
             | Self::MergeAskUnanswered
-            | Self::MergeAutoDeletes
             | Self::MergeAutoComment => Some(Verdict::EXISTING),
             Self::AskOptionCount
-            | Self::AskRecommendedFirst
             | Self::AskChangesOption
             | Self::AskReviewFile
             | Self::ProposalsUnstored

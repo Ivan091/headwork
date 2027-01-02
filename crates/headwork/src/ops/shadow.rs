@@ -36,8 +36,8 @@ pub struct RuleHits {
     pub rule: String,
     /// Whether a deny by this rule blocks now: its mode in code.
     pub enforced: bool,
-    /// Whether the rule was retired: nothing produces it now, so its count is the old log.
-    pub retired: bool,
+    /// Whether the rule was removed: its name no longer parses, so its count is the old log.
+    pub removed: bool,
     /// How many times.
     pub count: usize,
     /// The reason the rule gives.
@@ -121,7 +121,7 @@ pub fn shadow_report(
         let hits = by_rule.entry(rule).or_insert_with_key(|rule| RuleHits {
             rule: rule.clone(),
             enforced,
-            retired: rule.parse::<RuleId>().is_ok_and(RuleId::is_retired),
+            removed: rule.parse::<RuleId>().is_err(),
             count: 0,
             reason: text("reason"),
             tools: Vec::new(),
@@ -148,8 +148,8 @@ pub fn shadow_report(
     }
     let mut rules: Vec<RuleHits> = by_rule.into_values().collect();
     rules.sort_by(|a, b| {
-        a.retired
-            .cmp(&b.retired)
+        a.removed
+            .cmp(&b.removed)
             .then_with(|| b.count.cmp(&a.count))
             .then_with(|| a.rule.cmp(&b.rule))
     });

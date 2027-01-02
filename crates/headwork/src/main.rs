@@ -1615,9 +1615,6 @@ enum RuleAction {
         /// The checked-out branch, instead of asking git.
         #[arg(long)]
         branch: Option<String>,
-        /// As if run with `run_in_background`.
-        #[arg(long)]
-        background: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -2042,7 +2039,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
                     task,
                     cwd,
                     branch,
-                    background,
                     json,
                 },
         } => {
@@ -2052,7 +2048,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
                 task: task.as_deref(),
                 cwd,
                 branch,
-                background,
             };
             return rule_test(&probe, json, out);
         }
@@ -4393,7 +4388,6 @@ struct RuleProbe<'a> {
     task: Option<&'a str>,
     cwd: Option<PathBuf>,
     branch: Option<String>,
-    background: bool,
 }
 
 fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<ExitCode> {
@@ -4463,7 +4457,6 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
     } else {
         ToolCall::Bash {
             command: probe.command,
-            background: probe.background,
         }
     };
     let decision = check_tool(&scope, &call);

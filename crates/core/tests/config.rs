@@ -274,6 +274,17 @@ fn every_retired_key_path_is_stripped_before_parsing_and_reported() {
 }
 
 #[test]
+fn a_config_with_long_jobs_loads_with_one_warning() {
+    let text = "[machine]
+[project.me-sim]
+main = \"/m\"
+long_jobs = [\"scripts/train.sh\"]
+";
+    Config::parse(text, "old").unwrap();
+    assert_eq!(retired_paths(text), ["project.me-sim.long_jobs"]);
+}
+
+#[test]
 fn a_config_with_a_done_check_table_still_loads_and_no_longer_counts_its_kinds() {
     let text = "[machine]
 [project.me-sim]
@@ -893,15 +904,17 @@ fn a_remote_url_names_its_repository() {
 fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
     use headwork_core::RuleId;
     use headwork_core::vocabulary::RuleMode;
-    for rule in [RuleId::MergeAutoDeletes, RuleId::WorkerGitOutside] {
-        assert_eq!(rule.mode(), RuleMode::Log, "{rule}");
-    }
+    assert_eq!(
+        RuleId::WorkerGitOutside.mode(),
+        RuleMode::Log,
+        "the user has not decided"
+    );
     let enforced = RuleId::ALL
         .iter()
         .filter(|rule| rule.mode() == RuleMode::Enforce)
         .count();
     assert_eq!(
-        enforced, 37,
+        enforced, 36,
         "the rules the machine already enforced, the console and desk rules, the PR comment delivery, the close after done, \
          the proposals ask and options, the merged-not-done stop, the raw PR reply, the claude without its plugin, \
          the Opus subagent without a reason, the session link in a commit or pull request, the raw release dispatch, \
@@ -1187,7 +1200,7 @@ fn lint_user_only_scope_table() {
         ("scripts", "user_only = [\"scripts/publish.sh\"]", vec![]),
         (
             "a command with arguments",
-            "long_jobs = [\"cargo run --release -p render\"]",
+            "user_only = [\"cargo publish\"]",
             vec![],
         ),
         (
@@ -1196,9 +1209,9 @@ fn lint_user_only_scope_table() {
             vec![("user-only-scope", Warn, "project.p.user_only".to_owned())],
         ),
         (
-            "bare cargo job",
-            "long_jobs = [\"cargo\"]",
-            vec![("user-only-scope", Warn, "project.p.long_jobs".to_owned())],
+            "bare cargo",
+            "user_only = [\"cargo\"]",
+            vec![("user-only-scope", Warn, "project.p.user_only".to_owned())],
         ),
     ];
     for (name, line, expected) in table {
