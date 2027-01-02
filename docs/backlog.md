@@ -539,9 +539,9 @@ explorer's task as the acting task and `actor_epic` its epic, logs its events wi
 
 | Tool | What it does |
 |---|---|
-| `plan_list` | the epic (id, text, project, status) and every child: status with its block, `deps`, `task_kind`, `model`, `review`, `has_brief`, the linked task and its state |
-| `plan_add` | a child of the epic (`text`, required `brief` with no `Writes:` line, `kind` default `code`, `model`, `review` 0 to 3, `merge` (`ask` or `auto`; `auto` refused with `review` 0), `close`, `effort`, `after`, `project` (any project headwork runs, the epic's by default), `section` default the epic's, `owner`); refused with the runner's own reason (`core::backlog::child_refusal`) for a child the runner would never start; a dependency may be any item, and an open one leaves the child blocked `depends`; the `Backlog` pick cap does not apply |
-| `plan_edit` | the text, brief, kind, model, review, merge, close or effort of a child in `backlog` or `blocked` with no live task, under `plan_add`'s rules |
+| `plan_list` | the epic (id, text, project, status) and every child: status with its block, `deps`, `task_kind`, `model`, `review`, `not_before`, `has_brief`, the linked task and its state |
+| `plan_add` | a child of the epic (`text`, required `brief` with no `Writes:` line, `kind` default `code`, `model`, `review` 0 to 3, `merge` (`ask` or `auto`; `auto` refused with `review` 0), `close`, `effort`, `not_before` (`YYYY-MM-DD`, as in `backlog_add`: the runner does not start it before that day), `after`, `project` (any project headwork runs, the epic's by default), `section` default the epic's, `owner`); refused with the runner's own reason (`core::backlog::child_refusal`) for a child the runner would never start; a dependency may be any item, and an open one leaves the child blocked `depends`; the `Backlog` pick cap does not apply |
+| `plan_edit` | the text, brief, kind, model, review, merge, close, effort or `not_before` (blank clears it) of a child in `backlog` or `blocked` with no live task, under `plan_add`'s rules |
 | `plan_depend`, `plan_undepend` | a child's dependencies, through the dependency guard, with the task as `added_by_task` |
 | `plan_cancel` | a child in `backlog` or `blocked` with no live task, through the guard; never drops a task |
 | `plan_finish` | the epic to `done`, its link ended; refused while a child is open, naming each (`#4 (backlog), #5 (in_progress)`), except the child linked to the explorer's own task (a re-plan's), which moves to `done` (note `finished the epic`) in the same transaction |

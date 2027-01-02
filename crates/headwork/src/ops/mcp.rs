@@ -400,6 +400,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string", "description": "The task kind, one the runner starts; `code` when absent." },
                     "model": { "type": "string", "description": PLAN_MODEL_HELP },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
+                    "not_before": { "type": "string", "description": "YYYY-MM-DD." },
                     "migration": { "type": "boolean", "description": MIGRATION_HELP },
                     "scene": { "type": "string", "description": SCENE_HELP },
                     "loop": { "type": "string", "description": PLAN_LOOP_HELP },
@@ -418,7 +419,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
         name: "plan_edit",
         description: concat!(
             "Change a child of your epic that is in the backlog or blocked and has no task yet: its text, brief, task kind, ",
-            "model, review level, `migration` or `scene`, under `plan_add`'s rules (a kind the runner starts, no `Writes:` line). ",
+            "model, review level, `migration` or `scene`, under `plan_add`'s rules (a kind the runner starts, no `Writes:` line).",
         ),
         schema: || {
             object(
@@ -429,6 +430,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string" },
                     "model": { "type": "string" },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3 },
+                    "not_before": { "type": "string", "description": "Blank clears." },
                     "migration": { "type": "boolean", "description": MIGRATION_HELP },
                     "scene": { "type": "string", "description": SCENE_HELP },
                     "loop": { "type": "string", "description": PLAN_LOOP_HELP },
@@ -1532,6 +1534,10 @@ impl<'a> Server<'a> {
                     project: optional("project"),
                     section: optional("section"),
                     owner: optional("owner").as_deref().map(str::parse).transpose()?,
+                    not_before: optional("not_before")
+                        .as_deref()
+                        .map(str::parse)
+                        .transpose()?,
                 };
                 to_text(&epic::add(self.store, &self.env, &explorer, request)?)
             }
@@ -1541,6 +1547,9 @@ impl<'a> Server<'a> {
                 &explorer,
                 backlog_id(args)?,
                 optional("text"),
+                optional("not_before")
+                    .map(|day| (!day.trim().is_empty()).then(|| day.parse()).transpose())
+                    .transpose()?,
                 &plan_fields(args)?,
             )?),
             "plan_depend" => {

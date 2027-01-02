@@ -1837,3 +1837,24 @@ fn a_stale_claim_that_cannot_be_settled_still_settles_the_next() {
         Some(BlockReason::TaskLost)
     );
 }
+
+#[test]
+fn the_runner_does_not_start_a_child_before_its_first_day() {
+    let mut rig = world();
+    let epic = rig.epic("Dated epic");
+    let child = rig.child(epic, "Later piece", &[]);
+    let first_day = |rig: &mut World, day: Option<&str>| {
+        let edit = headwork_store::BacklogEdit {
+            not_before: Some(day.map(|day| day.parse().unwrap())),
+            ..headwork_store::BacklogEdit::default()
+        };
+        rig.store
+            .edit_backlog_item(child, &edit, Actor::User)
+            .unwrap();
+    };
+    first_day(&mut rig, Some("2999-01-02"));
+    assert!(started(&rig.pump()).is_empty(), "held until its day");
+    assert_eq!(rig.status(child), BacklogStatus::Backlog);
+    first_day(&mut rig, Some("2000-01-02"));
+    assert_eq!(started(&rig.pump()).len(), 1, "its day has passed");
+}

@@ -5445,3 +5445,46 @@ fn a_go_waits_for_an_installed_dependency_that_is_done_but_not_installed() {
         "only the analyzer"
     );
 }
+
+#[test]
+fn an_explorer_sets_shows_and_clears_a_childs_first_day() {
+    let mut w = world();
+    let (_, explorer) = w.spin_up("Dated plan");
+    let (is_error, text) = w.worker(
+        &explorer,
+        "plan_add",
+        &json!({ "text": "Later piece", "brief": "Goal: later", "not_before": "next week" }),
+    );
+    assert!(is_error, "not a date: {text}");
+    w.worker_ok(
+        &explorer,
+        "plan_add",
+        &json!({ "text": "Later piece", "brief": "Goal: later", "not_before": "2999-01-02" }),
+    );
+    let child = w.last_item();
+    let listed = |w: &mut World| {
+        let view = w.worker_ok(&explorer, "plan_list", &json!({}));
+        view["children"][0]["not_before"].clone()
+    };
+    assert_eq!(listed(&mut w), json!("2999-01-02"), "set by plan_add");
+    w.worker_ok(
+        &explorer,
+        "plan_edit",
+        &json!({ "id": child, "not_before": "2999-03-04" }),
+    );
+    assert_eq!(listed(&mut w), json!("2999-03-04"), "set by plan_edit");
+    w.worker_ok(&explorer, "plan_edit", &json!({ "id": child, "review": 1 }));
+    assert_eq!(listed(&mut w), json!("2999-03-04"), "absent keeps it");
+    let (is_error, text) = w.worker(
+        &explorer,
+        "plan_edit",
+        &json!({ "id": child, "not_before": "2999-13-01" }),
+    );
+    assert!(is_error, "not a date: {text}");
+    w.worker_ok(
+        &explorer,
+        "plan_edit",
+        &json!({ "id": child, "not_before": " " }),
+    );
+    assert_eq!(listed(&mut w), json!(null), "blank clears it");
+}

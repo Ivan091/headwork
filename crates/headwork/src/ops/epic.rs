@@ -12,8 +12,8 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_core::backlog::{
-    BacklogActor, BacklogItem, BacklogOwner, BacklogStatus, DepNeeds, ItemKind, ItemStatus,
-    LinkedTask, LoopChange, LoopSpecError, MoveVia, Target, TaskHolds, child_refusal,
+    BacklogActor, BacklogDate, BacklogItem, BacklogOwner, BacklogStatus, DepNeeds, ItemKind,
+    ItemStatus, LinkedTask, LoopChange, LoopSpecError, MoveVia, Target, TaskHolds, child_refusal,
     holds_writes_line, plan_file_name,
 };
 use headwork_core::user_go::{self, GoFacts, GoRefusal};
@@ -375,6 +375,8 @@ pub struct PlanChild {
     pub model: Option<String>,
     /// Its planned review level.
     pub review: Option<u8>,
+    /// The first day it may start.
+    pub not_before: Option<BacklogDate>,
     /// Whether a brief is stored for it.
     pub has_brief: bool,
     /// Whether its spawn starts a standing session; only the user sets it.
@@ -415,6 +417,7 @@ pub fn list(store: &Store, explorer: &Explorer<'_>) -> Result<PlanView> {
             task_kind: plan.task_kind,
             model: plan.model,
             review: plan.review,
+            not_before: item.draft.not_before,
             has_brief: plan.brief.is_some_and(|brief| !brief.trim().is_empty()),
             keep: plan.keep.unwrap_or(false),
             task: item.task,
@@ -572,6 +575,8 @@ pub struct PlanAdd {
     pub section: Option<String>,
     /// Who acts on it; an agent when absent.
     pub owner: Option<BacklogOwner>,
+    /// The first day it may start.
+    pub not_before: Option<BacklogDate>,
 }
 
 /// Adds a child to the explorer's epic with its stored plan, and exports.
@@ -622,7 +627,7 @@ pub fn add(
         title: request.title,
         section: request.section.or(epic.draft.section),
         owner: request.owner,
-        not_before: None,
+        not_before: request.not_before,
         due: None,
         notes: Vec::new(),
         shape: ItemShape {
@@ -643,7 +648,8 @@ pub fn add(
     Ok(changed(&[item]))
 }
 
-/// Changes a child of the explorer's epic that is in the backlog or blocked with no live task: its text and its plan.
+/// Changes a child of the explorer's epic that is in the backlog or blocked with no live task: its text, its first day
+/// (`Some(None)` clears it) and its plan.
 ///
 /// # Errors
 ///
@@ -655,6 +661,7 @@ pub fn edit(
     explorer: &Explorer<'_>,
     id: i64,
     text: Option<String>,
+    not_before: Option<Option<BacklogDate>>,
     fields: &PlanFields,
 ) -> Result<Change> {
     explorer.in_progress(store)?;
@@ -694,6 +701,7 @@ pub fn edit(
     }
     let edit = BacklogEdit {
         text,
+        not_before,
         plan: ItemPlan {
             loop_spec: None,
             ..plan
