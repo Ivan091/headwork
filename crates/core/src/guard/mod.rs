@@ -483,6 +483,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str) -> Decision {
     let parsed = commands(line);
     let home = LineHome {
         sandbox: writes_only_sandbox_homes(line, &parsed),
+        substitutes: line.replace("\\\n", "").contains("$("),
         sessions: 0,
     };
     let home = LineHome {
@@ -908,7 +909,12 @@ fn check_admin(scope: &Scope, command: &SimpleCommand, home: LineHome) -> Option
     if sub == "mcp" && assigns_only_sandbox_homes(command) {
         return None;
     }
-    if sub == "tick" && home.sandbox && assigns_only_sandbox_homes(command) && plain_tick(args) {
+    if sub == "tick"
+        && home.sandbox
+        && !home.substitutes
+        && assigns_only_sandbox_homes(command)
+        && plain_tick(args)
+    {
         return None;
     }
     if sub == "install" && scope.may_install {
@@ -962,6 +968,9 @@ struct LineHome {
     /// How many `HEADWORK_SESSION` writes the line makes in headwork commands that carry a sandbox `HEADWORK_HOME` of their
     /// own ([`sandboxed_session_writes`]); zero unless `sandbox`.
     sessions: usize,
+    /// Whether the line holds a `$(`: the reader drops the word an unquoted substitution stands in, so the words it lists may
+    /// not be all the shell passes on.
+    substitutes: bool,
 }
 
 /// A worker's command that changes which session or store the headwork CLI acts for: a headwork command whose line sets

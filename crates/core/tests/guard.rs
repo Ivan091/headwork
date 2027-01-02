@@ -1730,6 +1730,8 @@ fn worker_admin_runs_the_tick_over_a_sandbox_home_only() {
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick $FLAG",
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick --inst$X",
         "HEADWORK_HOME=target/headwork-dev/demo headwork tick --inst*",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick $(echo --install)",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick --json $\\\n(echo --uninstall)",
     ];
     let scope = worker("sand");
     for command in allowed {

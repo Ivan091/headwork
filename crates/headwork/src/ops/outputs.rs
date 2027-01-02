@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -510,7 +510,8 @@ pub fn file_missing(output: &ItemOutput) -> Option<bool> {
 }
 
 /// The file `path` really names, when it lies inside the worktree of the task `task_id`, both with every link and `..`
-/// resolved. `None` for a relative or missing path, no task, a task that works in the main checkout or a file elsewhere.
+/// resolved. `None` for a relative path, no task, a task that works in the main checkout or a file elsewhere; a path inside
+/// the worktree that cannot be resolved fails with the reason.
 fn in_own_worktree(
     store: &Store,
     env: &Env<'_>,
@@ -524,13 +525,18 @@ fn in_own_worktree(
     if task.in_main || !Path::new(path).is_absolute() {
         return Ok(None);
     }
-    let resolved = |path: &Path| -> Option<PathBuf> { std::fs::canonicalize(path).ok() };
-    let file = resolved(Path::new(path));
-    let root = resolved(&env.task_dir(&task)?);
-    Ok(file
-        .zip(root)
-        .filter(|(file, root)| file.starts_with(root))
-        .map(|(file, _)| file.to_string_lossy().into_owned()))
+    let tree = env.task_dir(&task)?;
+    let resolved =
+        std::fs::canonicalize(path).and_then(|file| Ok((file, std::fs::canonicalize(&tree)?)));
+    match resolved {
+        Ok((file, root)) => Ok(file
+            .starts_with(root)
+            .then(|| file.to_string_lossy().into_owned())),
+        Err(error) if within_roots(&[GuardPath::new(&slashed(&tree))], path) => {
+            Err(error).with_context(|| format!("reading {path} in your task's worktree"))
+        }
+        Err(_) => Ok(None),
+    }
 }
 
 fn is_symlink(path: &Path) -> bool {

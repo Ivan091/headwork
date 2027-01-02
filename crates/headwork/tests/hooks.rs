@@ -5337,8 +5337,31 @@ fn a_path_only_output_reads_the_tasks_own_worktree_and_nothing_a_link_leads_to()
     refused.push(forward(&tree.join("link").join("secret.md")));
     for path in refused {
         let (is_error, text) = add(&mut w, path.clone());
-        assert!(is_error && text.contains("worktree"), "{path}: {text}");
+        assert!(
+            is_error && text.contains("is not under your task's worktree"),
+            "{path}: {text}"
+        );
     }
+    let (is_error, text) = add(&mut w, forward(&tree.join("reprot.md")));
+    assert!(
+        is_error && text.contains("reading") && !text.contains("is not under"),
+        "a missing file is named as one: {text}"
+    );
+    let main = w.dir.path().join("demo");
+    std::fs::create_dir_all(&main).unwrap();
+    std::fs::write(main.join("report.md"), "from the main checkout\n").unwrap();
+    rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute(
+            "UPDATE tasks SET in_main = 1 WHERE id = ?1",
+            rusqlite::params![w.task.id.0],
+        )
+        .unwrap();
+    let (is_error, text) = add(&mut w, forward(&main.join("report.md")));
+    assert!(
+        is_error && text.contains("is not under"),
+        "a main-only task has no worktree of its own: {text}"
+    );
 }
 
 #[test]
@@ -6550,6 +6573,7 @@ fn a_level_two_dispute_the_reviewer_keeps_stays_a_finding_the_lead_fixes_and_ask
         let (is_error, text) = w.tool(me.clone(), "review_next", &json!({}));
         assert!(!is_error, "{text}");
         let listed = json_of(&text);
+        assert_eq!(listed["waiting"].as_array().unwrap().len(), 1, "{text}");
         assert_eq!(listed["waiting"][0]["id"], id, "{text}");
         assert!(
             listed["next"].as_str().unwrap().contains("review_verdict"),
@@ -6596,6 +6620,11 @@ fn a_level_two_dispute_the_reviewer_keeps_stays_a_finding_the_lead_fixes_and_ask
         json!({ "items": [{ "id": id, "action": "fixed", "note": "fixed in the next commit" }] });
     let (is_error, text) = w.tool(worker_identity(&w), "review_resolve", &fix);
     assert!(!is_error, "{text}");
+    let (is_error, text) = w.tool(me.clone(), "review_next", &json!({}));
+    assert!(!is_error, "{text}");
+    let waiting = json_of(&text)["waiting"].clone();
+    assert_eq!(waiting.as_array().unwrap().len(), 1, "{text}");
+    assert_eq!(waiting[0]["resolution"], "fixed", "{text}");
     let (is_error, text) = w.tool(
         me.clone(),
         "review_verdict",
