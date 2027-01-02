@@ -6530,6 +6530,16 @@ fn level_two_review_with_a_dispute(w: &mut World) -> (Identity, i64) {
 fn a_level_two_dispute_the_reviewer_keeps_stays_a_finding_the_lead_fixes_and_asks_nobody() {
     let mut w = world(REVIEWS, false);
     let (me, id) = level_two_review_with_a_dispute(&mut w);
+    for _ in 0..2 {
+        let (is_error, text) = w.tool(me.clone(), "review_next", &json!({}));
+        assert!(!is_error, "{text}");
+        let listed = json_of(&text);
+        assert_eq!(listed["waiting"][0]["id"], id, "{text}");
+        assert!(
+            listed["next"].as_str().unwrap().contains("review_verdict"),
+            "{text}"
+        );
+    }
     let (is_error, text) = w.tool(
         me.clone(),
         "review_verdict",
