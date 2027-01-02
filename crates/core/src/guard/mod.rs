@@ -662,7 +662,7 @@ fn check_reserved(scope: &Scope, role: Role, behind: &[SimpleCommand]) -> Vec<De
         .iter()
         .filter_map(|command| {
             check_paid(scope, command).or_else(|| match role {
-                Role::Worker => check_admin(scope, command),
+                Role::Worker => check_admin(scope, command, LineHome::default()),
                 Role::Console => console::check_admin(command),
                 Role::Desk => desk::check_admin(scope, command),
             })
@@ -687,7 +687,7 @@ fn check_worker_command(scope: &Scope, command: &SimpleCommand, home: LineHome) 
     if let Some(decision) = check_identity_env(command, home) {
         return decision;
     }
-    if let Some(decision) = check_admin(scope, command) {
+    if let Some(decision) = check_admin(scope, command, home) {
         return decision;
     }
     if !(home.sandbox && assigns_only_sandbox_homes(command))
@@ -883,7 +883,7 @@ fn check_explorer_pr(command: &SimpleCommand) -> Option<Decision> {
 }
 
 /// A worker running an admin command of the headwork CLI, other than closing its own task.
-fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
+fn check_admin(scope: &Scope, command: &SimpleCommand, home: LineHome) -> Option<Decision> {
     let args = headwork_args(command)?;
     if args
         .iter()
@@ -906,6 +906,9 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
         return None;
     }
     if sub == "mcp" && assigns_only_sandbox_homes(command) {
+        return None;
+    }
+    if sub == "tick" && home.sandbox && assigns_only_sandbox_homes(command) && plain_tick(args) {
         return None;
     }
     if sub == "install" && scope.may_install {
@@ -935,8 +938,24 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
     ))
 }
 
+/// Whether the words of a `headwork tick` are only ones that leave the scheduler alone. A list of what is allowed, not of
+/// `--install` and `--uninstall`: a word the reader cannot resolve (`$FLAG`, `--inst$X`) could become either.
+fn plain_tick(args: &[String]) -> bool {
+    args.iter().all(|arg| {
+        matches!(
+            arg.as_str(),
+            "tick" | "--json" | "--nudge" | "--loop" | "--runs" | "--every-s"
+        ) || arg
+            .strip_prefix("--runs=")
+            .or_else(|| arg.strip_prefix("--every-s="))
+            .unwrap_or(arg)
+            .chars()
+            .all(|c| c.is_ascii_digit())
+    })
+}
+
 /// What a line lets its commands do with `HEADWORK_HOME` ([`check_identity_env`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct LineHome {
     /// Every write of `HEADWORK_HOME` on the line points it at a sandbox home ([`writes_only_sandbox_homes`]).
     sandbox: bool,

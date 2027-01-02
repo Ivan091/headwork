@@ -1705,6 +1705,46 @@ fn worker_admin_opens_headwork_home_for_a_sandbox_home_only() {
 }
 
 #[test]
+fn worker_admin_runs_the_tick_over_a_sandbox_home_only() {
+    let allowed = [
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick",
+        "HEADWORK_HOME=/w/target/headwork-dev/demo headwork tick --json",
+        "env HEADWORK_HOME=target/headwork-dev/demo target/debug/headwork tick --nudge",
+        "HEADWORK_HOME=target/headwork-dev/demo cargo run -p headwork -- tick",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick --loop --runs 1 --every-s=5",
+    ];
+    let refused = [
+        "headwork tick",
+        "HEADWORK_HOME=/tmp/h headwork tick",
+        "HEADWORK_HOME=~/.headwork headwork tick",
+        "export HEADWORK_HOME=target/headwork-dev/demo; headwork tick",
+        "HEADWORK_HOME=target/headwork-dev/demo true; headwork tick",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick; headwork tick",
+        "export HEADWORK_HOME=/tmp/h; HEADWORK_HOME=target/headwork-dev/demo headwork tick",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick --install",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick --uninstall",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick --json --install",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick '--install'",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick --unin\\stall",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick --install=true",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick $FLAG",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick --inst$X",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork tick --inst*",
+    ];
+    let scope = worker("sand");
+    for command in allowed {
+        assert_eq!(rule(&check_tool(&scope, &bash(command))), None, "{command}");
+    }
+    for command in refused {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            Some(RuleId::WorkerAdmin),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn worker_admin_counts_headwork_home_outside_heredoc_bodies_and_builds() {
     let allowed = [
         "cat > t.rs <<'EOF'\n    .env(\"HEADWORK_HOME\", home)\nEOF\nheadwork gate run cpu -- cargo test -p headwork --test cli",

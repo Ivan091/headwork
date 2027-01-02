@@ -900,7 +900,7 @@ a test that walks the tool table, so a new tool has to be placed:
 - `git_host` gives the server `FakeGit`, so nothing asks GitHub.
 
 **The tick over a sandbox** (`docs/decisions/2026-12-06-sandbox-tick.md`). `headwork tick` runs there so the reconciliation
-can be tried on a throwaway store. `tick_command` picks the fakes `tests/tick.rs` uses: `git_host` (`FakeGit`, no pull
+can be tried on a throwaway store; a worker runs it with `HEADWORK_HOME=<sandbox> headwork tick` on the command itself (`--install` and `--uninstall` stay refused). `tick_command` picks the fakes `tests/tick.rs` uses: `git_host` (`FakeGit`, no pull
 requests), `FakeSlots` (no process of a session's tree), `FakeBranchDiff`, `NoUpdates` and `NoWatch` (the update reminder sees no installed build,
 and no program starts) and `RoomyDisks` (every volume has room, nothing is asked of the machine's disks). The process table
 is the one seam in the library, and it is chosen by the home's path, never by a flag: `ops/session_procs.rs` `table(home)`
