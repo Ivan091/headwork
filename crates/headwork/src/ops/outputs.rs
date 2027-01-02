@@ -559,8 +559,8 @@ fn temp_roots(temp: &Path) -> impl Iterator<Item = &Path> {
         .flatten()
 }
 
-/// The path to record for a file a session wrote at `path`, when it is a Markdown or text file inside a scratchpad below
-/// `temp`, with links resolved.
+/// The path to record for a file a session wrote at `path`, as given with forward slashes, when it is a Markdown or text
+/// file that, links resolved, lies inside a scratchpad below `temp`.
 #[must_use]
 pub fn scratch_text(temp: &Path, path: &str) -> Option<String> {
     let written = Path::new(path);
@@ -707,7 +707,8 @@ pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Res
             } else {
                 bail!(
                     "{path} is not under your task's worktree, `[hooks] brief_writable` or the home's `epics`, `ideas` or \
-                     `reports` folder, nor a scratchpad file your task wrote with the Write tool: give the text as `body`, or \
+                     `reports` folder, \
+                     nor a `.md` or `.txt` scratchpad file your task wrote with the Write tool: give the text as `body`, or \
                      keep the file in one of those"
                 );
             }

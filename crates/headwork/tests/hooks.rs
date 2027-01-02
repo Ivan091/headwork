@@ -9116,6 +9116,48 @@ fn a_path_only_output_reads_a_scratchpad_file_the_task_itself_wrote() {
     );
 }
 
+#[test]
+fn a_scratchpad_outside_the_temp_folder_or_turned_into_a_link_is_not_read() {
+    let mut w = world("", false);
+    w.start();
+    link_item_to_task(&mut w);
+    let pad = w.dir.path().join("temp").join("claude").join("scratchpad");
+    let outside = w.dir.path().join("elsewhere").join("scratchpad");
+    let other = w.dir.path().join("temp").join("other");
+    for folder in [&pad, &outside, &other] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("report.md"), "text\n").unwrap();
+    }
+    let forward = |path: &Path| path.display().to_string().replace('\\', "/");
+    let wrote = |w: &mut World, path: &str| {
+        let input = json!({ "tool_name": "Write", "tool_input": { "file_path": path }, "tool_response": {} });
+        w.hook(HookEvent::PostToolUse, &input);
+    };
+    wrote(&mut w, &forward(&outside.join("report.md")));
+    assert!(
+        w.store.scratch_texts(w.task.id).unwrap().is_empty(),
+        "outside the temp folder"
+    );
+    let own = forward(&pad.join("report.md"));
+    wrote(&mut w, &own);
+    assert_eq!(
+        w.store.scratch_texts(w.task.id).unwrap(),
+        std::slice::from_ref(&own)
+    );
+    std::fs::remove_dir_all(&pad).unwrap();
+    link_folder(&other, &pad);
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(
+        identity,
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Report", "path": own }),
+    );
+    assert!(
+        is_error && text.contains("wrote with the Write tool"),
+        "{text}"
+    );
+}
+
 fn link_item_to_task(w: &mut World) -> i64 {
     let task = w.task.id;
     link_item_to(w, task)

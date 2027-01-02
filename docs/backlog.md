@@ -952,8 +952,8 @@ written, and a refusal leaves the analysis open: the item itself, an unknown or 
 id that is an epic or of another project than the one headwork installs from. They are stored in the finish transaction,
 for a Go and a Park; a Drop ignores them. A Go of an item a dependency still holds (not done, or not installed) starts
 nothing: the item moves to the `backlog` by a `later` move `via grill`, is blocked `depends` there, and keeps the go
-(`go_at`), so the item runner starts it from its stored plan once the last one is done, with no new question or analysis. A
-dependency cancelled meanwhile shows as `dep_cancelled`. With every dependency done the Go starts at once as below. The
+(`go_at`), so the item runner starts it from its stored plan once they are all met and dispatch is not paused, with no new question
+or analysis. A dependency cancelled meanwhile shows as `dep_cancelled` and never starts it until removed. With every dependency done the Go starts at once as below. The
 answer's `waits_for` names what holds the item.
 
 The answers are stored from the hook, the user's real picks, never the agent's claim. The `PostToolUse` hook of an
