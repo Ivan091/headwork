@@ -32,6 +32,7 @@ fn worker(branch: &str) -> Scope {
         own_delivery: true,
         allowed_repos: vec!["Ivan091/me-sim".to_owned()],
         branch: Some(branch.to_owned()),
+        rebasing: None,
         default_branches: DEFAULT_BRANCHES.iter().map(|b| (*b).to_owned()).collect(),
         remotes: vec![
             ("origin".to_owned(), "Ivan091/me-sim".to_owned()),
@@ -88,6 +89,7 @@ fn console() -> Scope {
         own_delivery: false,
         allowed_repos: Vec::new(),
         branch: None,
+        rebasing: None,
         default_branches: DEFAULT_BRANCHES.iter().map(|b| (*b).to_owned()).collect(),
         remotes: Vec::new(),
         fable_allowed: false,
@@ -6140,6 +6142,141 @@ fn a_push_after_a_switch_is_judged_by_the_new_branch() {
             rule(&check_tool(&worker(branch), &bash(command))),
             *expected,
             "{command} on {branch}"
+        );
+    }
+}
+
+#[test]
+fn a_git_command_inside_a_substitution_is_judged() {
+    let force = Some(RuleId::WorkerForcePush);
+    let default = Some(RuleId::WorkerDefaultBranch);
+    let table: &[(&str, &str, Option<RuleId>)] = &[
+        ("echo $(git push -f origin sand)", "sand", force),
+        ("echo \"$(git push -f origin sand)\"", "sand", force),
+        ("x=`git push -f`", "sand", force),
+        ("cat <(git push -f)", "sand", force),
+        ("echo $(git commit -m x)", "master", default),
+        (
+            "X=\"$(cd S:/Code && pwd)\"; git commit -m x",
+            "master",
+            default,
+        ),
+        (
+            "ROOT=\"$(cd S:/Code && pwd)\"; git push -f origin sand",
+            "sand",
+            force,
+        ),
+        (
+            "git -C S:/Code/me-sim/me-sim push -f origin sand",
+            "sand",
+            force,
+        ),
+        (
+            "cd S:/Code/me-sim/me-sim && git push -f origin sand",
+            "sand",
+            force,
+        ),
+    ];
+    for (command, branch, expected) in table {
+        let mut scope = worker(branch);
+        scope.enforced = vec![RuleId::WorkerForcePush, RuleId::WorkerDefaultBranch];
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            *expected,
+            "{command} on {branch}"
+        );
+    }
+}
+
+#[test]
+fn only_a_push_or_an_alias_can_hide_the_target_of_a_force() {
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("git worktree remove --force \"$WT\"", None),
+        ("git checkout --force $BRANCH", None),
+        ("git add --force $f", None),
+        (
+            "git fetch origin \"+refs/heads/$b:refs/remotes/origin/$b\"",
+            None,
+        ),
+        ("git $(echo push) --force", Some(RuleId::WorkerForcePush)),
+        (
+            "git push --force-with-lease origin refs/tags/v1",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease origin tag v1",
+            Some(RuleId::WorkerForcePush),
+        ),
+    ];
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&worker("sand"), &bash(command))),
+            *expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_detached_head_takes_a_lease_push_only_after_the_line_names_a_branch() {
+    let force = Some(RuleId::WorkerForcePush);
+    let default = Some(RuleId::WorkerDefaultBranch);
+    let other = format!("{TEMP}/other");
+    let table: &[(String, Option<&str>, Option<RuleId>)] = &[
+        (
+            "git switch sand && git push --force-with-lease".to_owned(),
+            None,
+            None,
+        ),
+        (
+            "git checkout sand && git push --force-with-lease origin HEAD".to_owned(),
+            None,
+            None,
+        ),
+        (
+            "git rebase --abort && git push --force-with-lease".to_owned(),
+            None,
+            force,
+        ),
+        (
+            "git rebase origin/master && git push --force-with-lease".to_owned(),
+            None,
+            force,
+        ),
+        (
+            "git rebase --continue && git switch --detach && git push --force-with-lease"
+                .to_owned(),
+            None,
+            force,
+        ),
+        (
+            "git rebase --continue && git push --force-with-lease".to_owned(),
+            Some("master"),
+            default,
+        ),
+        (
+            "git rebase --continue && git push --force-with-lease origin HEAD".to_owned(),
+            Some("sand"),
+            None,
+        ),
+        (
+            format!("git -C {other} rebase --continue && git push --force-with-lease"),
+            None,
+            force,
+        ),
+        (
+            format!("git -C {other} rebase --continue && git -C {other} push --force-with-lease"),
+            None,
+            None,
+        ),
+    ];
+    for (command, rebasing, expected) in table {
+        let mut scope = worker("HEAD");
+        scope.rebasing = rebasing.map(str::to_owned);
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            *expected,
+            "{command} rebasing {rebasing:?}"
         );
     }
 }

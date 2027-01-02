@@ -102,6 +102,10 @@ pub const STOP_CONTEXT_SINCE: (u32, u32, u32) = (2, 1, 163);
 pub trait GitProbe: std::fmt::Debug {
     /// The branch checked out in `dir`.
     fn branch(&self, dir: &str) -> Option<String>;
+    /// The branch a rebase stopped in `dir` returns to.
+    fn rebasing(&self, dir: &str) -> Option<String> {
+        gitfiles::dirs(Path::new(dir)).and_then(|dirs| dirs.rebasing())
+    }
     /// The remotes of `dir`: name and `owner/name`.
     fn remotes(&self, dir: &str) -> Vec<(String, String)>;
     /// Whether the pull request at `url` is merged now, as the git host says.
@@ -1391,6 +1395,9 @@ pub fn scope_for(
                 && names_program(command, "git")
             {
                 scope.branch = env.git.branch(cwd);
+                if scope.branch.as_deref() == Some("HEAD") {
+                    scope.rebasing = env.git.rebasing(cwd);
+                }
                 if command.contains("push") {
                     scope.remotes = env.git.remotes(cwd);
                 }

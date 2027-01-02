@@ -5,7 +5,6 @@ use headwork_core::vocabulary::RuleId;
 use headwork_core::watch::TickStage;
 
 const EXISTING_RULES: &[&str] = &[
-    "worker-force-push",
     "worker-backlog-cli",
     "worker-git-outside",
     "reviewer-write",
@@ -67,7 +66,11 @@ fn the_shared_existing_date_is_refused_for_anything_new() {
         "no bypass for a new rule"
     );
     assert!(
-        allowed(Some(Verdict::EXISTING), "worker-force-push", EXISTING_RULES),
+        allowed(
+            Some(Verdict::EXISTING),
+            "worker-backlog-cli",
+            EXISTING_RULES
+        ),
         "an existing rule keeps it"
     );
 }
@@ -104,7 +107,7 @@ fn a_new_date_may_be_at_most_14_days_out() {
 #[test]
 fn deadlines_name_the_overdue_ones() {
     let all = deadlines("2027-01-09");
-    assert_eq!(all.len(), 6, "5 rules and 1 stage");
+    assert_eq!(all.len(), 5, "4 rules and 1 stage");
     assert!(
         all.iter().all(|deadline| deadline.overdue),
         "all past 2027-01-08"

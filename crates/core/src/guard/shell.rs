@@ -95,6 +95,7 @@ pub struct SimpleCommand {
     scope: Vec<usize>,
     moved: bool,
     ored: bool,
+    nested: bool,
     unreadable: Option<Unreadable>,
 }
 
@@ -308,6 +309,12 @@ impl SimpleCommand {
     #[must_use]
     pub fn reaches(&self, later: &Self) -> bool {
         later.scope.starts_with(&self.scope)
+    }
+
+    /// Whether the command stands inside a substitution of the line.
+    #[must_use]
+    pub(super) const fn is_nested(&self) -> bool {
+        self.nested
     }
 
     /// Whether a `||` stands before the command in its and-or list, or in one around it, so it may run although a command
@@ -562,6 +569,11 @@ impl Reader {
             let (first, first_behind) = (self.out.len(), self.behind.len());
             self.keywords(&written.words, &inherited);
             self.words(&written.words, &inherited);
+            if written.nested {
+                for command in self.out.iter_mut().skip(first) {
+                    command.nested = true;
+                }
+            }
             if written.ored {
                 let behind = self.behind.iter_mut().skip(first_behind);
                 for command in self.out.iter_mut().skip(first).chain(behind) {
@@ -598,6 +610,7 @@ impl Reader {
             scope: inherited.scope.clone(),
             moved,
             ored: false,
+            nested: false,
             unreadable: None,
         });
     }
@@ -633,6 +646,7 @@ impl Reader {
             scope: scope.clone(),
             moved,
             ored: false,
+            nested: false,
             unreadable: Some(reason),
         };
         let launched_by = |reader: &mut Self, env: Vec<String>| Inherited {
@@ -1068,6 +1082,7 @@ struct Written {
     words: Vec<String>,
     path: Vec<usize>,
     ored: bool,
+    nested: bool,
 }
 
 /// A group that runs its commands in a shell of their own: parentheses (a subshell, `$(...)`), braces (counted as one
@@ -1296,7 +1311,12 @@ impl Builder {
         if !empty {
             let path = self.shells.path(separator);
             let ored = self.shells.or.here;
-            self.commands.push(Written { words, path, ored });
+            self.commands.push(Written {
+                words,
+                path,
+                ored,
+                nested: false,
+            });
         }
         self.shells.after(separator, empty);
     }
@@ -1347,6 +1367,7 @@ impl Builder {
         self.commands
             .extend(inner.into_iter().map(|written| Written {
                 path: base.iter().copied().chain(written.path).collect(),
+                nested: true,
                 ..written
             }));
     }

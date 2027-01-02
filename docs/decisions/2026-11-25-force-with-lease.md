@@ -1,5 +1,8 @@
 # 2026-11-25: force-with-lease to the task's own branch after a rebase
 
+Superseded in part on 2027-01-02 (`2027-01-02-enforce-worker-force-push.md`): the guard lets a lease rewrite any branch but
+a default one.
+
 After a rebase a worker updates its own pull request branch with `git push --force-with-lease` instead of opening a
 replacement pull request (the user's choice in headwork-contention-plan, replacing the rule of 2026-11-22), since 11 of
 12 pull requests closed unmerged in headwork were replacements made that way. The rule is stated once, in the user's

@@ -24,6 +24,9 @@ const PREVIOUS: &[&str] = &["-", "@{-1}", "@"];
 /// What a switch leaves checked out when it names no branch.
 const DETACHED: &str = "HEAD";
 
+/// What a finished rebase leaves checked out when the branch it returns to is unread: a branch, but no default one.
+const REBASED: &str = "@rebased";
+
 /// Where a `git switch` or `git checkout` moves to.
 #[derive(Debug)]
 enum Target {
@@ -36,7 +39,6 @@ enum Target {
 pub(super) struct LineBranches {
     session: GuardPath,
     switched: Vec<(GuardPath, String)>,
-    rebased: Vec<GuardPath>,
 }
 
 impl LineBranches {
@@ -46,7 +48,6 @@ impl LineBranches {
         Self {
             session: checkout_root(scope, &cwd).unwrap_or(cwd),
             switched: Vec::new(),
-            rebased: Vec::new(),
         }
     }
 
@@ -66,9 +67,13 @@ impl LineBranches {
             .map(|(_, branch)| branch.as_str())
     }
 
-    /// Whether the line has run `git rebase --continue` in `folder`'s checkout, which leaves a branch checked out again.
-    pub(super) fn finished_rebase(&self, scope: &Scope, folder: Option<&GuardPath>) -> bool {
-        self.rebased.contains(&self.key(scope, folder))
+    /// What `folder`'s checkout has checked out: by the line's last move there, else the session's branch.
+    pub(super) fn checked_out(&self, scope: &Scope, folder: Option<&GuardPath>) -> Option<String> {
+        let key = self.key(scope, folder);
+        self.switches(&key)
+            .next_back()
+            .map(str::to_owned)
+            .or_else(|| scope.branch.clone())
     }
 
     /// Remembers the branch a `git switch` or `git checkout` in `folder` leaves checked out, and a `git rebase --continue`.
@@ -79,9 +84,15 @@ impl LineBranches {
         sub: &str,
         args: &[String],
     ) {
-        if sub == "rebase" && args.iter().any(|arg| arg == "--continue") {
+        if sub == "rebase"
+            && args.iter().any(|arg| arg == "--continue")
+            && self.checked_out(scope, folder).as_deref() == Some(DETACHED)
+        {
             let key = self.key(scope, folder);
-            self.rebased.push(key);
+            let returned = scope.rebasing.clone().filter(|_| key == self.session);
+            self.switched
+                .push((key, returned.unwrap_or_else(|| REBASED.to_owned())));
+            return;
         }
         let Some(target) = switch_target(sub, args) else {
             return;

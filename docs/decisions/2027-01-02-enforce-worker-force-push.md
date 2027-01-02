@@ -11,11 +11,13 @@ Evidence: 41 would-deny events since 2026-12-01, the full commands of 34 recover
 
 Choices:
 
-- A lease may rewrite any branch but a default one, another task's included; the user accepted that. The store's task
+- A lease may rewrite any branch but a default one, another task's included; the user accepted that. A tag is no branch and
+  stays refused when written as `refs/tags/...` or `tag <name>`. The store's task
   branch is no longer read.
 - The worker's git rules read the line a second time with every `$(...)`, backtick pair and `<(...)` left inside its word.
   The plain reading cuts a command at an unquoted `$(`, which would hide a target such as
-  `--force-with-lease=b:$(git rev-parse x) origin master`. Other rules keep the plain reading.
+  `--force-with-lease=b:$(git rev-parse x) origin master`. Other rules keep the plain reading. A `cd` inside a
+  substitution moves only the commands of that substitution.
 - A plain `$NAME` in a target word is refused like `${NAME}`: it could name the default branch.
 - `heads/<branch>` is read as `<branch>` and `@` as `HEAD`, so neither spells around the default branch.
 
@@ -25,4 +27,6 @@ Known limits:
   inside one is still refused; quoted text such as a `printf` argument is no command;
 - the shell splits an unquoted substitution into words, so one in the expected commit of a lease could add a refspec; the
   guard does not see that;
-- `git rebase --continue` counts whether or not it succeeds, and the guard does not know which branch the rebase returns to.
+- `git rebase --continue` counts whether or not it succeeds. The branch it returns to is read from the session folder's
+  rebase state only, so in another checkout, or when the rebase itself started on the same line, it counts as not default;
+- a tag named bare (`git push --force-with-lease origin v1`) cannot be told from a branch.

@@ -83,6 +83,15 @@ impl GitDirs {
             .then(|| Head::Detached(text.to_owned()))
     }
 
+    /// The branch a stopped rebase of this checkout returns to.
+    #[must_use]
+    pub fn rebasing(&self) -> Option<String> {
+        ["rebase-merge", "rebase-apply"].iter().find_map(|state| {
+            let text = std::fs::read_to_string(self.git_dir.join(state).join("head-name")).ok()?;
+            text.trim().strip_prefix("refs/heads/").map(str::to_owned)
+        })
+    }
+
     /// The branch `git rev-parse --abbrev-ref HEAD` names: the checked-out branch when it has commits, `HEAD` when
     /// detached; `None` for an unborn branch, which git reports as an error.
     #[must_use]
@@ -205,6 +214,27 @@ mod tests {
             "url"
         );
         assert_eq!(found.remote_url("other"), Ok(None), "no such remote");
+    }
+
+    #[test]
+    fn a_stopped_rebase_names_the_branch_it_returns_to() {
+        let (_root, dirs) = plain();
+        assert_eq!(dirs.rebasing(), None, "no rebase");
+        write(
+            &dirs.git_dir.join("rebase-merge").join("head-name"),
+            "refs/heads/master\n",
+        );
+        assert_eq!(dirs.rebasing(), Some("master".to_owned()));
+        std::fs::remove_dir_all(dirs.git_dir.join("rebase-merge")).unwrap();
+        write(
+            &dirs.git_dir.join("rebase-apply").join("head-name"),
+            "detached HEAD\n",
+        );
+        assert_eq!(
+            dirs.rebasing(),
+            None,
+            "a detached rebase returns to no branch"
+        );
     }
 
     #[test]

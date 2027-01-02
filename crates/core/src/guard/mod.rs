@@ -289,6 +289,8 @@ pub struct Scope {
     pub allowed_repos: Vec<String>,
     /// The branch checked out in the session's folder.
     pub branch: Option<String>,
+    /// The branch a rebase stopped in the session's folder returns to.
+    pub rebasing: Option<String>,
     /// The branches that count as default.
     pub default_branches: Vec<String>,
     /// Git remotes of the session's folder: name and `owner/name`.
@@ -721,29 +723,36 @@ fn check_worker_command(scope: &Scope, command: &SimpleCommand, home: LineHome) 
 }
 
 /// The git rules of a worker's line, read with every substitution inside its word ([`whole_commands`]), so a push keeps
-/// all the words that say where it goes. It follows `cd` and `pushd` as [`check_bash`] does.
+/// all the words that say where it goes. It follows `cd` and `pushd` as [`check_bash`] does, but a move inside a
+/// substitution counts only for the commands it [reaches](SimpleCommand::reaches).
 fn check_git_commands(scope: &Scope, line: &str) -> Vec<Decision> {
     let parsed = whole_commands(line);
-    let mut cwd = Some(scope.cwd.clone());
     let mut branches = LineBranches::new(scope);
     let mut denies = Vec::new();
     for (at, command) in parsed.iter().enumerate() {
-        match command.program_name().as_str() {
-            "cd" | "pushd" => {
-                cwd = cwd.and_then(|cwd| changed_dir(&scope.places, &cwd, command));
+        if command.program_name() != "git" {
+            continue;
+        }
+        let earlier: Vec<SimpleCommand> = parsed
+            .iter()
+            .take(at)
+            .filter(|other| !other.is_nested() || other.reaches(command))
+            .cloned()
+            .collect();
+        let cwd = earlier.iter().try_fold(scope.cwd.clone(), |cwd, other| {
+            match other.program_name().as_str() {
+                "cd" | "pushd" => changed_dir(&scope.places, &cwd, other),
+                "popd" => None,
+                _ => Some(cwd),
             }
-            "popd" => cwd = None,
-            "git" => {
-                let at_folder = AtFolder {
-                    cwd: cwd.as_deref(),
-                    followed: moves_are_plain(parsed.get(..at).unwrap_or_default(), command),
-                };
-                let decision = check_git(scope, command, at_folder, &mut branches);
-                if decision != Decision::Allow {
-                    denies.push(decision);
-                }
-            }
-            _ => {}
+        });
+        let at_folder = AtFolder {
+            cwd: cwd.as_deref(),
+            followed: moves_are_plain(&earlier, command),
+        };
+        let decision = check_git(scope, command, at_folder, &mut branches);
+        if decision != Decision::Allow {
+            denies.push(decision);
         }
     }
     denies
@@ -764,19 +773,30 @@ fn check_git(
     let GitLine { sub, args, .. } = line;
     let cwd = at.cwd;
     let folder = git_folder(scope, command, cwd.filter(|_| at.followed));
-    match check_git_outside(scope, command, cwd, &sub, &args) {
-        GitPlace::Own if scope.explorer && is_git_write(&sub, &args) => {
-            return Decision::deny(
-                RuleId::ExploreWrite,
-                format!(
-                    "an explorer changes no repository but the report's: `git {sub}` is outside the paths its brief's \
-                     `Writes:` line grants"
-                ),
-            );
-        }
-        GitPlace::Own => {}
+    let refusal = match check_git_outside(scope, command, cwd, &sub, &args) {
+        GitPlace::Own if scope.explorer && is_git_write(&sub, &args) => Some(Decision::deny(
+            RuleId::ExploreWrite,
+            format!(
+                "an explorer changes no repository but the report's: `git {sub}` is outside the paths its brief's \
+                 `Writes:` line grants"
+            ),
+        )),
+        GitPlace::Own => None,
         GitPlace::Granted => return Decision::Allow,
-        GitPlace::Refused(decision) => return decision,
+        GitPlace::Refused(decision) => Some(decision),
+    };
+    if let Some(refusal) = refusal {
+        let forced = (sub == "push")
+            .then(|| push_decision(scope, &args, command, folder.as_ref(), branches))
+            .filter(|decision| {
+                decision.verdict().is_some_and(|verdict| {
+                    matches!(
+                        verdict.rule,
+                        RuleId::WorkerForcePush | RuleId::WorkerDefaultBranch
+                    )
+                })
+            });
+        return enforced_first(scope, [Some(refusal), forced]).unwrap_or(Decision::Allow);
     }
     branches.note(scope, folder.as_ref(), &sub, &args);
     match sub.as_str() {
@@ -786,15 +806,25 @@ fn check_git(
                 "never commit on the default branch: create a kebab-case branch first",
             )
         }
-        "push" => check_push(
-            scope,
-            &args,
-            branches.pushes_default(scope, folder.as_ref(), command.follows_or()),
-            branches.finished_rebase(scope, folder.as_ref()),
-        ),
+        "push" => push_decision(scope, &args, command, folder.as_ref(), branches),
         "reset" => reset_soft::check_reset_soft(&args).unwrap_or(Decision::Allow),
         _ => Decision::Allow,
     }
+}
+
+/// [`check_push`] with what the line has done to `folder`'s checkout before the push.
+fn push_decision(
+    scope: &Scope,
+    args: &[String],
+    command: &SimpleCommand,
+    folder: Option<&GuardPath>,
+    branches: &LineBranches,
+) -> Decision {
+    let on_default = branches.pushes_default(scope, folder, command.follows_or());
+    let known = branches
+        .checked_out(scope, folder)
+        .is_some_and(|branch| branch != "HEAD");
+    check_push(scope, args, on_default, known)
 }
 
 /// A reviewer lead's command that changes something: a git write, a pull request, a build.
@@ -1580,7 +1610,7 @@ pub(super) fn is_git_write(sub: &str, args: &[String]) -> bool {
 /// Decides a worker's push. A plain one ([`PushForm::only_adds`]) may name the default branch, in a repository the project
 /// allows (any, when it lists none); a force or a deletion of it is refused, and so are a wide push from it and a push of
 /// it to a remote other than `origin` whose repository is unknown. `--all` from a task branch names no branch and passes.
-fn check_push(scope: &Scope, args: &[String], on_default: bool, rebased: bool) -> Decision {
+fn check_push(scope: &Scope, args: &[String], on_default: bool, branch_known: bool) -> Decision {
     let form = classify_push(args);
     let remote = form.positional.first().copied().unwrap_or("origin");
     let refspecs = form.positional.get(1..).unwrap_or_default();
@@ -1596,7 +1626,7 @@ fn check_push(scope: &Scope, args: &[String], on_default: bool, rebased: bool) -
              `--tags`, `--prune` or an option that takes a value (`-o`, `--repo`)",
         );
     }
-    if let Some(denied) = check_forced_push(scope, &form, rebased) {
+    if let Some(denied) = check_forced_push(&form, branch_known) {
         return denied;
     }
     let repo = repo_from_url(remote).or_else(|| {
@@ -1638,10 +1668,10 @@ fn check_push(scope: &Scope, args: &[String], on_default: bool, rebased: bool) -
 
 /// A push that rewrites a remote branch: a plain force or a `+refspec` is refused. `--force-with-lease` and
 /// `--force-if-includes` may rewrite any branch that is not a default one ([`check_push`] refuses those first), with no
-/// wide push ([`PushForm::wide`], a `*`, `:` or `:branch` refspec) and no option that changes what is pushed. Without a
+/// wide push ([`PushForm::wide`], a `*`, `:` or `:branch` refspec), no tag and no option that changes what is pushed. Without a
 /// refspec, or with `HEAD`, the branch checked out names the target, so it must be known: a detached `HEAD` passes only
-/// after the line's own `git rebase --continue` (`rebased`).
-fn check_forced_push(scope: &Scope, form: &PushForm<'_>, rebased: bool) -> Option<Decision> {
+/// after the line's own switch to a branch or `git rebase --continue` (`branch_known`).
+fn check_forced_push(form: &PushForm<'_>, branch_known: bool) -> Option<Decision> {
     match form.force {
         ForceKind::None => return None,
         ForceKind::Plain => {
@@ -1652,15 +1682,14 @@ fn check_forced_push(scope: &Scope, form: &PushForm<'_>, rebased: bool) -> Optio
         }
         ForceKind::Lease => {}
     }
-    let branch_known = scope
-        .branch
-        .as_deref()
-        .is_some_and(|branch| branch != "HEAD" || rebased);
     let refspecs = form.positional.get(1..).unwrap_or_default();
     let wide = form.wide
-        || refspecs
-            .iter()
-            .any(|spec| spec.starts_with(':') || spec.contains('*'));
+        || refspecs.iter().any(|spec| {
+            spec.starts_with(':')
+                || spec.contains('*')
+                || *spec == "tag"
+                || push_target(spec).starts_with("tags/")
+        });
     let needs_branch =
         refspecs.is_empty() || refspecs.iter().any(|spec| names_head(push_target(spec)));
     (wide || !form.plain_lease_options() || (needs_branch && !branch_known)).then(|| {
@@ -1817,8 +1846,13 @@ fn check_git_shape(line: &GitLine) -> Option<Decision> {
              change what is pushed; run it without them",
         ));
     }
-    let rewrites = forces || (pushes && classify_push(&line.args).force != ForceKind::None);
-    if rewrites && line.args.iter().any(|word| hides_target(word)) {
+    let rewrites = (pushes || alias)
+        && (forces || (pushes && classify_push(&line.args).force != ForceKind::None));
+    if rewrites
+        && std::iter::once(&line.sub)
+            .chain(&line.args)
+            .any(|word| hides_target(word))
+    {
         return Some(Decision::deny(
             RuleId::WorkerForcePush,
             "a forced push whose remote, refspec or option comes from a variable or `$(...)` is refused: write it out",
