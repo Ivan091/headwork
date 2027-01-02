@@ -9,4 +9,6 @@ long_jobs line of [project.me-sim] in the live ~/.headwork/config.toml and in it
 [[step]]
 kind = "confirm"
 backup = "cp ~/.headwork/config.toml ~/.headwork/config.toml.pre-long-jobs"
-run = "sed -i.bak '/^\\[project\\.me-sim\\]/,/^\\[/{/^long_jobs *=/d;}' ~/.headwork/config.toml ~/.claude/machines/{machine}/headwork.toml && rm -f ~/.headwork/config.toml.bak ~/.claude/machines/{machine}/headwork.toml.bak"
+run = """sed -i.bak '/^\\[project\\.me-sim\\]/,/^\\[/{/^long_jobs *=/d;}' \
+~/.headwork/config.toml ~/.claude/machines/{machine}/headwork.toml \
+&& rm -f ~/.headwork/config.toml.bak ~/.claude/machines/{machine}/headwork.toml.bak"""
