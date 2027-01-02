@@ -68,7 +68,7 @@ const SPAWN_MERGE_HELP: &str = concat!(
 
 const TITLE_HELP: &str = concat!(
     "A short title, at most 34 characters, for a card and a list; `text` stays the description. ",
-    "Write a 3 to 6 word topic: its words name the session, task, branch and plan file of the item. ",
+    "Write a 3 to 6 word topic: its words name the session, task, branch and plan. ",
     "Set it: absent, it is cut from the first clause of the text.",
 );
 
