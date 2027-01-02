@@ -67,10 +67,14 @@ const SPAWN_MERGE_HELP: &str = concat!(
 );
 
 const TITLE_HELP: &str = concat!(
-    "A short title, at most 70 characters, for a card and a list; `text` stays the description. ",
-    "Write a 3 to 6 word topic: its words name the task, branch and plan file of the item. ",
+    "A short title, at most 34 characters, for a card and a list; `text` stays the description. ",
+    "Write a 3 to 6 word topic: its words name the session, task, branch and plan file of the item. ",
     "Set it: absent, it is cut from the first clause of the text.",
 );
+
+/// The worker tools whose `title` is an agent's and so takes the shorter limit
+/// ([`headwork_core::backlog::check_agent_title`]).
+const TITLED_TOOLS: &[&str] = &["backlog_add", "plan_add", "analysis_finish"];
 
 /// The backlog tools only an explorer (a task of kind `explore`, not a part), a lead and a part outside an exploration see and may call.
 const EXPLORER_TOOLS: &[&str] = &["backlog_add"];
@@ -298,7 +302,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
                 json!({
                     "project": { "type": "string", "description": "The area heading: me-sim, headwork, me-studio, Setup, ..." },
                     "text": { "type": "string" },
-                    "title": { "type": "string", "maxLength": 70, "description": TITLE_HELP },
+                    "title": { "type": "string", "maxLength": 34, "description": TITLE_HELP },
                     "brief": { "type": "string" },
                     "section": { "type": "string", "description": "A subheading under the project." },
                     "owner": { "type": "string", "enum": BacklogOwner::WORDS, "description": "The user for `For you` text." },
@@ -395,7 +399,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
             object(
                 json!({
                     "text": { "type": "string", "description": "The child's one-line text." },
-                    "title": { "type": "string", "maxLength": 70, "description": TITLE_HELP },
+                    "title": { "type": "string", "maxLength": 34, "description": TITLE_HELP },
                     "brief": { "type": "string", "description": "The full task brief." },
                     "kind": { "type": "string", "description": "The task kind, one the runner starts; `code` when absent." },
                     "model": { "type": "string", "description": PLAN_MODEL_HELP },
@@ -564,9 +568,9 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     },
                     "title": {
                         "type": "string",
-                        "maxLength": 70,
-                        "description": "Optional: a 3 to 6 word topic for the item, set before its build task or its children are \
-                                        spawned, whose names carry its words.",
+                        "maxLength": 34,
+                        "description": "Optional: a 3 to 6 word topic, at most 34 characters, set before the build task or children \
+                                        are spawned and named after it.",
                     },
                     "follow_ups": {
                         "type": "array",
@@ -1211,6 +1215,7 @@ impl<'a> Server<'a> {
         if !TOOLS.iter().any(|tool| tool.name == name) {
             bail!("unknown tool `{name}`");
         }
+        check_title_length(role, name, args)?;
         if LEAD_TOOLS.contains(&name) && !self.is_lead() {
             bail!("`{name}` is a lead's tool; your task is not a lead");
         }
@@ -2864,6 +2869,17 @@ fn shaped(role: Role, name: &str, args: &Value) -> Value {
         super::coerce::shape(&(tool.schema)(), &mut args);
     }
     args
+}
+
+/// Refuses a worker's `title` for a [`TITLED_TOOLS`] tool that is longer than an agent's may be.
+fn check_title_length(role: Role, name: &str, args: &Value) -> Result<()> {
+    if TITLED_TOOLS.contains(&name)
+        && role == Role::Worker
+        && let Some(title) = args.get("title").and_then(Value::as_str)
+    {
+        headwork_core::backlog::check_agent_title(title)?;
+    }
+    Ok(())
 }
 
 fn text(args: &Value, key: &str) -> Result<String> {

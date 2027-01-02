@@ -40,6 +40,7 @@ pub mod removal;
 pub mod restart;
 pub mod review;
 pub mod sandbox;
+pub mod sidebar;
 pub mod slots;
 pub mod snapshot;
 pub mod stalls;

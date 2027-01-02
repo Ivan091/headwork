@@ -3953,3 +3953,54 @@ fn a_read_only_open_refuses_an_older_schema() {
         "older schema"
     );
 }
+
+fn show_as(store: &mut Store, task: &Task, id: &str, rc_name: &str) {
+    let session = NewSession {
+        id: id.to_owned(),
+        task_id: Some(task.id),
+        role: Role::Worker,
+        rc_name: rc_name.to_owned(),
+        host: "zellij".to_owned(),
+        host_workspace: None,
+        host_surface: None,
+    };
+    store.record_session(&session, Actor::Tick).unwrap();
+}
+
+#[test]
+fn find_task_takes_the_name_a_session_shows_and_prefers_the_live_one() {
+    let dir = common::tempdir();
+    let (mut store, config, path) = file_store(&dir);
+    let old = create(&mut store, &config, "me-sim", "i7-old");
+    show_as(&mut store, &old, "s-old", "7 Enforce six ready guard rules");
+    set_state(&path, &old, "closed");
+    let found = |store: &Store| {
+        store
+            .find_task("7 Enforce six ready guard rules")
+            .unwrap()
+            .map(|task| task.id)
+    };
+    assert_eq!(found(&store), Some(old.id), "the one task that showed it");
+    let live = create(&mut store, &config, "me-sim", "i7-new");
+    show_as(
+        &mut store,
+        &live,
+        "s-live",
+        "7 Enforce six ready guard rules",
+    );
+    assert_eq!(found(&store), Some(live.id), "the live one");
+    let twin = create(&mut store, &config, "me-studio", "i7-twin");
+    show_as(
+        &mut store,
+        &twin,
+        "s-twin",
+        "7 Enforce six ready guard rules",
+    );
+    let error = store
+        .find_task("7 Enforce six ready guard rules")
+        .unwrap_err();
+    assert!(
+        matches!(&error, StoreError::AmbiguousSlug { .. }),
+        "{error:?}"
+    );
+}

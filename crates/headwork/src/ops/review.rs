@@ -249,7 +249,10 @@ pub(super) fn spawn_reviewer(
         loaded,
         review,
         target,
-        &lead.name.to_string(),
+        (
+            &lead.name.to_string(),
+            &super::title::shown_of(store, lead)?,
+        ),
         &slashed(env.exe),
     )?;
     let incoming = env.home.root().join("incoming");
@@ -317,7 +320,7 @@ pub fn brief(
     loaded: &LoadedFlow,
     review: &ReviewRow,
     target: &ReviewTarget,
-    lead: &str,
+    (lead, address): (&str, &str),
     exe: &str,
 ) -> Result<String> {
     let flow = &loaded.flow;
@@ -346,7 +349,7 @@ pub fn brief(
     }
     let _ = writeln!(
         text,
-        "- The implementing lead: `{lead}` (your `SendMessage` address for it)."
+        "- The implementing lead: `{address}` (your `SendMessage` address for it)."
     );
     let _ = writeln!(
         text,

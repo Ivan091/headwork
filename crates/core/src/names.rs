@@ -192,6 +192,145 @@ pub fn shown_name<'a>(
     }
 }
 
+/// The most characters of a session name made from a backlog item ([`item_session_name`]).
+pub const SHOWN_CHARS: usize = 40;
+
+/// The fewest characters a title keeps when it is cut at a punctuation mark.
+const CUT_FLOOR: usize = 10;
+
+const CUT_MARKS: [&str; 4] = ["; ", ": ", ", ", " ("];
+
+const TRAILING_FILLER: [&str; 22] = [
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is", "its", "of", "on",
+    "or", "that", "the", "to", "vs", "with", "&",
+];
+
+/// The kind of session that works on a backlog item, which its name marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemSession<'a> {
+    /// A build, an epic's child included.
+    Build,
+    /// An analysis.
+    Analysis,
+    /// The first review part.
+    Review,
+    /// Any other part, by its slug after its lead's.
+    Part(&'a str),
+}
+
+/// The name of a session that works on item `item`, at most [`SHOWN_CHARS`] characters.
+///
+/// It is `<id> <title>` for a build, `a<id> <title>` for an analysis, `r<id> <title>` for the first review part and
+/// `<id> <part>: <title>` for any other part. The title loses what would split an address or a tab name, and is
+/// shortened at a punctuation mark or a word when it does not fit.
+#[must_use]
+pub fn item_session_name(item: i64, kind: ItemSession<'_>, title: &str) -> String {
+    let prefix = match kind {
+        ItemSession::Build => item.to_string(),
+        ItemSession::Analysis => format!("a{item}"),
+        ItemSession::Review => format!("r{item}"),
+        ItemSession::Part(part) => format!("{item} {part}"),
+    };
+    let mark = match kind {
+        ItemSession::Part(_) => ":",
+        ItemSession::Build | ItemSession::Analysis | ItemSession::Review => "",
+    };
+    let title = cleaned(title);
+    if title.is_empty() {
+        return cut_to(&prefix, SHOWN_CHARS);
+    }
+    let head = format!("{prefix}{mark} ");
+    let room = SHOWN_CHARS.saturating_sub(head.chars().count());
+    cut_to(&format!("{head}{}", shortened(&title, room)), SHOWN_CHARS)
+}
+
+/// Whether `name` has the form [`item_session_name`] gives: an optional `a` or `r`, an item id and a space. A slug,
+/// a project's name and `<project>/<slug>` never do.
+#[must_use]
+pub fn is_item_session_name(name: &str) -> bool {
+    let rest = name.strip_prefix(['a', 'r']).unwrap_or(name);
+    rest.split_once(' ')
+        .is_some_and(|(id, _)| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// A session name as part of a file name: spaces and the characters Windows refuses in one become `-`.
+#[must_use]
+pub fn file_name_of(session: &str) -> String {
+    session.replace([' ', '\\', '/', ':', '*', '?', '"', '<', '>', '|'], "-")
+}
+
+fn cleaned(title: &str) -> String {
+    title
+        .split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|c| !is_unsafe_char(*c) && !matches!(c, '"' | '`' | '[' | ']' | '/'))
+                .collect::<String>()
+        })
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn cut_to(text: &str, room: usize) -> String {
+    if text.chars().count() <= room {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(room.saturating_sub(1)).collect();
+    format!("{}\u{2026}", kept.trim_end())
+}
+
+fn shortened(title: &str, room: usize) -> String {
+    if title.chars().count() <= room {
+        return title.to_owned();
+    }
+    let keep = room.saturating_sub(1);
+    let fits = |end: &usize| {
+        title
+            .get(..*end)
+            .is_some_and(|kept| kept.chars().count() <= keep)
+    };
+    let at_mark = CUT_MARKS
+        .iter()
+        .flat_map(|mark| title.match_indices(mark).map(|(at, _)| at))
+        .filter(|end| {
+            title
+                .get(..*end)
+                .is_some_and(|kept| kept.chars().count() >= CUT_FLOOR)
+        })
+        .filter(fits)
+        .min();
+    let at_word = || {
+        title
+            .match_indices(' ')
+            .map(|(at, _)| at)
+            .filter(fits)
+            .max()
+    };
+    let kept = at_mark.or_else(at_word).and_then(|end| title.get(..end));
+    let Some(kept) = kept else {
+        return cut_to(title, room);
+    };
+    format!("{}\u{2026}", without_filler(kept))
+}
+
+fn without_filler(text: &str) -> &str {
+    let trim = |text: &'_ str| -> usize {
+        text.trim_end_matches([
+            ' ', ',', ';', ':', '.', '-', '(', '\u{2013}', '\u{2014}', '\u{2026}',
+        ])
+        .len()
+    };
+    let mut kept = text.get(..trim(text)).unwrap_or(text);
+    while let Some((before, last)) = kept.rsplit_once(' ') {
+        if !TRAILING_FILLER.contains(&last.to_ascii_lowercase().as_str()) {
+            break;
+        }
+        kept = before.get(..trim(before)).unwrap_or(before);
+    }
+    kept
+}
+
 impl fmt::Display for TaskName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}-{}", self.project, self.slug)
@@ -263,6 +402,131 @@ mod tests {
     fn a_bare_address_drops_its_ref() {
         assert_eq!(bare_address(" lead [ab12]"), "lead", "the name");
         assert_eq!(bare_address("lead"), "lead", "no ref");
+    }
+
+    #[test]
+    fn item_sessions_are_named_by_number_and_readable_title() {
+        let build = ItemSession::Build;
+        let cases = [
+            (
+                1162,
+                build,
+                "Deploy after the merge in the background, past minute 07",
+                "1162 Deploy after the merge\u{2026}",
+            ),
+            (
+                1174,
+                build,
+                "Safe takeover of dead locks",
+                "1174 Safe takeover of dead locks",
+            ),
+            (
+                1176,
+                build,
+                "Enforce six ready guard rules",
+                "1176 Enforce six ready guard rules",
+            ),
+            (
+                1176,
+                ItemSession::Review,
+                "Enforce six ready guard rules",
+                "r1176 Enforce six ready guard rules",
+            ),
+            (
+                1181,
+                build,
+                "Safe takeover of a dead lock",
+                "1181 Safe takeover of a dead lock",
+            ),
+            (
+                1184,
+                ItemSession::Analysis,
+                "Let workers set \"after #N\", and review what else they may do",
+                "a1184 Let workers set after #N\u{2026}",
+            ),
+            (
+                1185,
+                ItemSession::Analysis,
+                "Clear session and tab names in the sidebar and Remote Control",
+                "a1185 Clear session and tab names\u{2026}",
+            ),
+            (
+                7,
+                build,
+                "Read `a/b` [x]\tand  \"c\"\u{202E}",
+                "7 Read ab x and c",
+            ),
+            (
+                7,
+                build,
+                "Short: a very long explanation of the rest",
+                "7 Short: a very long explanation\u{2026}",
+            ),
+            (
+                7,
+                build,
+                "Watchdog alarm: a very long explanation",
+                "7 Watchdog alarm\u{2026}",
+            ),
+            (
+                7,
+                build,
+                "abcdefghijklmnopqrstuvwxyzabcdefghijklmnop",
+                "7 abcdefghijklmnopqrstuvwxyzabcdefghijk\u{2026}",
+            ),
+            (
+                1176,
+                ItemSession::Part("review-2"),
+                "Enforce six ready guard rules",
+                "1176 review-2: Enforce six ready guard\u{2026}",
+            ),
+            (
+                1176,
+                ItemSession::Part("docs"),
+                "Fix it",
+                "1176 docs: Fix it",
+            ),
+            (9, build, " \" ", "9"),
+        ];
+        for (item, kind, title, want) in cases {
+            let got = item_session_name(item, kind, title);
+            assert_eq!(got, want, "{title:?}");
+            assert!(got.chars().count() <= SHOWN_CHARS, "{got:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_title_and_a_long_part_stay_within_the_limit() {
+        let title = "word ".repeat(14);
+        assert_eq!(title.chars().count(), 70, "the longest title an item takes");
+        for kind in [
+            ItemSession::Build,
+            ItemSession::Part("a-very-long-part-name-of-a-lead-task"),
+        ] {
+            let got = item_session_name(1200, kind, &title);
+            assert!(got.chars().count() <= SHOWN_CHARS, "{got:?}");
+            assert!(got.ends_with('\u{2026}'), "{got:?}");
+        }
+    }
+
+    #[test]
+    fn only_item_session_names_are_told_apart() {
+        for yes in [
+            "1176 Fix",
+            "a1184 Let",
+            "r1176 Enforce",
+            "1176 review-2: Fix",
+        ] {
+            assert!(is_item_session_name(yes), "{yes}");
+        }
+        for no in ["i7-x", "desk", "headwork/1176", "a 1", "x1 y", "1176"] {
+            assert!(!is_item_session_name(no), "{no}");
+        }
+        assert_eq!(
+            file_name_of("7 part: a?"),
+            "7-part--a-",
+            "no space and no character a file name refuses"
+        );
     }
 
     #[test]

@@ -39,6 +39,33 @@ fn state(message: &str, task: &str) -> SidebarState {
 }
 
 #[test]
+fn one_session_names_the_tab_of_an_items_session_without_its_group() {
+    let labels = common::tempdir();
+    let name = "a1184 Let workers set after #N\u{2026}";
+    let both = tabs(&[(0, 0, "a/x"), (5, 1, name)]);
+    let first = tabs(&[(0, 0, "a/x")]);
+    let recorder = Recorder::answering(&[
+        "headwork-all\n",
+        &ready(),
+        &first,
+        CLIENTS_ONE,
+        "5\n",
+        &both,
+    ]);
+    let found = one(&recorder, labels.path())
+        .ensure_workspace_in(Some("b"), name, Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!(found, (WorkspaceId("headwork-all#5".to_owned()), true));
+    assert!(
+        recorder.calls().contains(&format!(
+            "-s headwork-all action new-tab --name {name} --cwd C:/Code --no-focus"
+        )),
+        "{:?}",
+        recorder.calls()
+    );
+}
+
+#[test]
 fn one_session_opens_a_tab_named_after_its_group_and_title() {
     let labels = common::tempdir();
     let both = tabs(&[(0, 0, "a/x"), (5, 1, "b/x")]);

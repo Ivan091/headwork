@@ -23,9 +23,11 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::{Result, bail};
+use headwork_adapters::host::zellij::session_name;
 use headwork_adapters::host::{
     HostError, PaneCell, PaneId, SurfaceId, Target, TerminalHost, WorkspaceId,
 };
+use headwork_core::config::ZellijSessions;
 use headwork_core::layout::{self, Cell, Placement};
 use headwork_core::{Actor, LayoutMode, PlaceKind, TaskShape};
 use headwork_store::{Place, Store, Task, TaskId};
@@ -151,8 +153,9 @@ pub fn release(
 }
 
 /// The title of the workspace a task opens in: its shown name ([`title::shown_of`], the newest session's `rc_name`) for
-/// a lead and in `workspaces` mode, else its project's. The `[layout] title` template is not used: the title is a
-/// lookup key and stays stable. A part opens in its lead's workspace, found by [`workspace_for`].
+/// a lead and in `workspaces` mode, else its project's. With `zellij_sessions = "task"` the title names a Zellij session,
+/// so it stays the slug ([`title::slug_shown`]). The `[layout] title` template is not used: the title is a lookup key and
+/// stays stable. A part opens in its lead's workspace, found by [`workspace_for`].
 ///
 /// # Errors
 ///
@@ -160,18 +163,42 @@ pub fn release(
 pub(super) fn workspace_title(store: &Store, env: &Env<'_>, task: &Task) -> Result<String> {
     Ok(match (task.shape, env.config.layout.mode) {
         (TaskShape::Lead, _) | (TaskShape::Plain, LayoutMode::Workspaces) => {
-            title::shown_of(store, task)?
+            if env.config.machine.zellij_sessions == ZellijSessions::Task {
+                session_title(store, task)?
+            } else {
+                title::shown_of(store, task)?
+            }
         }
         (TaskShape::Part { .. } | TaskShape::Plain, LayoutMode::Panes | LayoutMode::Tabs)
         | (TaskShape::Part { .. }, LayoutMode::Workspaces) => task.project().as_str().to_owned(),
     })
 }
 
+fn session_title(store: &Store, task: &Task) -> Result<String> {
+    let shown = title::shown_of(store, task)?;
+    if shown == task.slug().as_str() || shown == task.name.to_string() {
+        return Ok(shown);
+    }
+    title::slug_shown(store, task)
+}
+
+/// The titles a task's own workspace may carry: `title`, its shown name, the older `<project>/<slug>` and the full name,
+/// and the name Zellij gives a session made from `title`.
+fn accepted_titles(store: &Store, task: &Task, title: &str) -> Result<Vec<String>> {
+    Ok(vec![
+        title.to_owned(),
+        session_name(title),
+        title::shown_of(store, task)?,
+        format!("{}/{}", task.project(), task.slug()),
+        task.name.to_string(),
+    ])
+}
+
 fn recorded_workspace_titled(
     store: &Store,
     env: &Env<'_>,
     task: &Task,
-    accepted: &[&str],
+    accepted: &[String],
 ) -> Result<Option<WorkspaceId>> {
     let Some(id) = store
         .sessions_of_task(task.id)?
@@ -187,7 +214,7 @@ fn recorded_workspace_titled(
     let open = env.host.workspaces()?;
     Ok(open
         .iter()
-        .find(|w| w.id == id && accepted.contains(&w.title.as_str()))
+        .find(|w| w.id == id && accepted.contains(&w.title))
         .map(|w| w.id.clone()))
 }
 
@@ -200,10 +227,10 @@ fn holds_no_terminal(host: &dyn TerminalHost, workspace: &WorkspaceId) -> bool {
 
 /// The workspace a task's session opens in, and whether it was just created.
 ///
-/// A lead or a plain task gets its newest recorded workspace of its sessions when it is still open, titled with the shown
-/// or the full name and not listed without a terminal, else the workspace [`workspace_title`] names, created in `main`
-/// when missing. A part gets its lead's recorded workspace, by id, else the one titled with the lead's shown or full
-/// name; it never creates one.
+/// A lead or a plain task gets its newest recorded workspace of its sessions when it is still open, titled with one of
+/// its names (`accepted_titles`, or its slug) and not listed without a terminal, else the workspace [`workspace_title`]
+/// names, created in `main` when missing. A part gets its lead's recorded workspace, by id, else the one titled with one
+/// of the lead's names; it never creates one.
 ///
 /// # Errors
 ///
@@ -216,10 +243,10 @@ pub(super) fn workspace_for(
 ) -> Result<(WorkspaceId, bool)> {
     let TaskShape::Part { parent } = task.shape else {
         let title = workspace_title(store, env, task)?;
-        let full = task.name.to_string();
-        if let Some(id) =
-            recorded_workspace_titled(store, env, task, &[title.as_str(), full.as_str()])?
-                .filter(|id| !holds_no_terminal(env.host, id))
+        let mut accepted = accepted_titles(store, task, &title)?;
+        accepted.push(task.slug().to_string());
+        if let Some(id) = recorded_workspace_titled(store, env, task, &accepted)?
+            .filter(|id| !holds_no_terminal(env.host, id))
         {
             return Ok((id, false));
         }
@@ -243,8 +270,8 @@ pub(super) fn refused(store: &Store, env: &Env<'_>, task: &Task) -> Option<Strin
             lead_workspace(store, env, parent)?;
         } else {
             let title = workspace_title(store, env, task)?;
-            let full = task.name.to_string();
-            let accepted = [title.as_str(), full.as_str()];
+            let mut accepted = accepted_titles(store, task, &title)?;
+            accepted.push(task.slug().to_string());
             if recorded_workspace_titled(store, env, task, &accepted)?.is_none() {
                 env.host
                     .check_can_open(Some(task.project().as_str()), &title)?;
@@ -333,15 +360,17 @@ pub(super) fn record_host_events(
     Ok(())
 }
 
-/// The open workspace of the lead `lead`: its newest session's recorded one by id, else the one titled with its name.
+/// The open workspace of the lead `lead`: its newest session's recorded one by id, else the one titled with one of its
+/// names.
 ///
 /// # Errors
 ///
 /// Fails when the host or the store fails, or when neither is open.
 pub(super) fn lead_workspace(store: &Store, env: &Env<'_>, lead: TaskId) -> Result<WorkspaceId> {
     let lead_task = store.task(lead)?;
-    let title = lead_task.name.to_string();
-    let shown = title::shown_of(store, &lead_task)?;
+    let full = lead_task.name.to_string();
+    let title = workspace_title(store, env, &lead_task)?;
+    let accepted = accepted_titles(store, &lead_task, &title)?;
     let recorded = store
         .session_of(lead)?
         .and_then(|session| session.host_workspace)
@@ -352,10 +381,10 @@ pub(super) fn lead_workspace(store: &Store, env: &Env<'_>, lead: TaskId) -> Resu
         return Ok(id.clone());
     }
     let open = env.host.workspaces()?;
-    match open.iter().find(|w| w.title == title || w.title == shown) {
+    match open.iter().find(|w| accepted.contains(&w.title)) {
         Some(workspace) => Ok(workspace.id.clone()),
         None => bail!(
-            "the workspace of the lead {title} is gone (recorded: {}); a part or helper opens only in its lead's workspace",
+            "the workspace of the lead {full} is gone (recorded: {}); a part or helper opens only in its lead's workspace",
             recorded.as_ref().map_or("none", WorkspaceId::as_str)
         ),
     }

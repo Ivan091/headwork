@@ -4,6 +4,7 @@
 //! that ask, writes the call's questions to `<home>/answers/<session name>.asked.json`, waits for `<home>/answers/<session
 //! name>` and returns the call allowed with the answers in it, so Claude Code shows no dialog.
 
+use headwork_core::names::file_name_of;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -60,10 +61,12 @@ struct Answered {
 }
 
 fn asked_path(home: &Path, session: &str) -> PathBuf {
+    let session = file_name_of(session);
     home.join(ANSWERS_DIR).join(format!("{session}.asked.json"))
 }
 
 fn error_path(home: &Path, session: &str) -> PathBuf {
+    let session = file_name_of(session);
     home.join(ANSWERS_DIR).join(format!("{session}.error"))
 }
 
@@ -144,7 +147,7 @@ fn answer_asked(
     };
     remove(&error_path(home, name))?;
     let question_file = asked_path(home, name);
-    let answer_file = home.join(ANSWERS_DIR).join(name);
+    let answer_file = home.join(ANSWERS_DIR).join(file_name_of(name));
     write_whole(
         &question_file,
         &serde_json::to_string(&Asked {
@@ -246,7 +249,7 @@ impl Dialogs {
                 answers.insert(question, Value::String(choice.answer.unwrap_or_default()));
             }
             write_whole(
-                &home.join(ANSWERS_DIR).join(&session),
+                &home.join(ANSWERS_DIR).join(file_name_of(&session)),
                 &serde_json::to_string(&Answered { ask, answers })?,
             )?;
         }

@@ -11,6 +11,7 @@
 //! `ZELLIJ_PANE_ID`. Zellij keeps only a title per pane, so the label a program was started with is kept in one file per
 //! pane. The table of every trait method and the Zellij call behind it is in `docs/zellij.md`.
 
+use headwork_core::names::is_item_session_name;
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -2225,11 +2226,12 @@ impl<R: Runner> Zellij<R> {
     }
 
     /// The shared session and the tab name of the workspace `title` of `group`; `None` when it has a session of its own.
+    /// In the one session a tab is `<group>/<title>`, except for an item's session name, which stands alone.
     fn shared_tab(&self, group: &str, title: &str) -> Option<(String, String)> {
         match self.grouping {
             Grouping::PerTask => None,
             Grouping::PerProject => Some((session_name(group), title.to_owned())),
-            Grouping::One if title != group => {
+            Grouping::One if title != group && !is_item_session_name(title) => {
                 Some((self.one_session().to_owned(), format!("{group}/{title}")))
             }
             Grouping::One => Some((self.one_session().to_owned(), title.to_owned())),

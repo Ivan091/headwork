@@ -12,6 +12,7 @@ use headwork_adapters::runtime::{ENV_EXE, ENV_HOME, ENV_PLUGIN_DIR, ENV_SESSION}
 use headwork_adapters::spawn::Logged as _;
 use headwork_core::hook_event::HookEvent;
 use headwork_core::hook_event::TIMED_OUT;
+use headwork_core::names::file_name_of;
 use headwork_core::sandbox::is_eval_home;
 use serde_json::{Map, Value, json};
 
@@ -115,13 +116,13 @@ pub fn play(args: &Args, env: &Env) -> Result<u8, Error> {
 }
 
 fn find_script(folder: &Path, session: &str) -> Result<(String, Script), Error> {
-    for name in [session, DEFAULT_SCRIPT] {
+    for name in [file_name_of(session).as_str(), DEFAULT_SCRIPT] {
         let path = folder.join(format!("{name}.toml"));
         match std::fs::read_to_string(&path) {
             Ok(text) => {
                 let script =
                     Script::parse(&text).map_err(|source| Error::Script { path, source })?;
-                return Ok((session.to_owned(), script));
+                return Ok((file_name_of(session), script));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(source) => {
@@ -478,7 +479,11 @@ impl Session<'_> {
         let call = json!({
             "questions": [{ "question": question, "header": header, "options": options, "multiSelect": false }]
         });
-        let filed = self.env.home.join(ANSWERS_DIR).join(&self.args.name);
+        let filed = self
+            .env
+            .home
+            .join(ANSWERS_DIR)
+            .join(file_name_of(&self.args.name));
         if answer.is_none() {
             take_file(&filed).map_err(Error::io("dropping a stale answer"))?;
         }

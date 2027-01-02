@@ -114,8 +114,12 @@ both, an idle pane reads `Idle` (also with a dim suggestion after `❯`), a type
 
 `[machine] zellij_sessions = "project"` (opt-in; `"task"`, one session per workspace, is the default) puts each project's
 leads and tasks in one session named after the project, one tab each, titled with what `place::workspace_title` names:
-the task's shown name (`title::shown_of`, the slug, `docs/decisions/2026-12-19-short-tab-titles.md`) for a lead and in `[layout] mode = "workspaces"`, else the project's (so in `panes` and `tabs` mode the
-project's tasks share the one tab named after the project). `place::workspace_for` passes the project as the group of
+the task's shown name (`title::shown_of`: the item's number and title, such as `1176 Enforce six ready guard rules`, or
+the slug with no item, `docs/decisions/2027-01-02-readable-session-names.md`) for a lead and in `[layout] mode =
+"workspaces"`, else the project's (so in `panes` and `tabs` mode the project's tasks share the one tab named after the
+project). With `zellij_sessions = "task"` the title names a Zellij session, so it stays the slug. A tab or session is
+looked up by the shown name, the older `<project>/<slug>` or slug, and the full task name, so a session started before a
+naming change opens no second tab. `place::workspace_for` passes the project as the group of
 `TerminalHost::ensure_workspace_in`; the desk and every console call `TerminalHost::ensure_control_tab`, which puts each in one shared session
 `headwork-control` as a tab titled with its name (`desk`, `console`, `console-2`, ...), touched like any new session; closing
 one closes only its tab, and a blocked mark or notify reaches its tab by the tab id kept as the session's workspace. Without
@@ -188,8 +192,9 @@ The host waits by a `Clock`, so the tests in `crates/adapters/tests/zellij/late.
 `headwork-all`, one tab each (not `headwork`, which is a project session of the old layout). If this one session ends, the
 desk and every worker end with it.
 
-- A task's tab is `<project>/<title>`, or `<project>` when the title is the project's name; the desk's and the consoles' tabs
-  carry their title alone. A tab is looked up by its full name, so equal task names in two projects get two tabs.
+- A task's tab is its shown name alone when it is an item's (`1176 Enforce six ready guard rules`; item ids are global),
+  `<project>/<title>` for any other title, or `<project>` when the title is the project's name; the desk's and the consoles' tabs
+  carry their title alone. A tab is looked up by its full name, so equal slugs of two projects get two tabs.
   `workspaces` returns the titles without the `<project>/` prefix, which `ops/place.rs` compares with task names.
 - A tab that cannot be made falls back to a session of its own, as with project sessions; a late answer never does.
 - `headwork-all` is shared under every setting: a bare close never ends it, and ids recorded under another mode keep working.
@@ -229,10 +234,20 @@ shows everything in one place (`docs/decisions/2026-12-24-one-session-with-sideb
   Live check 2026-12-24 **[V]**: a session made by `attach -b` leaves the plugin at "needs permission" for good; the client way
   works, also when the client ends at once. With a file missing the session is made as before, with a note.
 - **States.** `zellij -s <session> pipe --name zj_radar.status.v1 -- <json>` with `status` `running`, `pending` (an ask or
-  awaited input, with the question), `done` or `idle`, the shown name as `task` and the project as `repo`; `msg` and `task`
-  are cut to 60 characters. A pipe can block for over 30 s though the message is delivered **[V]**, so it is killed after
+  awaited input, with the question), `done` or `idle`, the second line as `task` and the project as `repo`; `msg` and
+  `task` are cut to 60 characters. A pipe can block for over 30 s though the message is delivered **[V]**, so it is killed after
   2 s and counts as sent. Hooks send on a prompt, an ask opened or answered, `await_input`, a stop and a session end; sending
   never fails or changes a hook, a tick or an ask.
+- **Two lines.** The first is the tab's name, the shown name. The second is `task` (`core::sidebar`, at most 40
+  characters, from stored facts): `<project> · analysis`; `<project> · building`, with ` · epic <n>` for an epic's child;
+  `<project> · PR <n> open`; `<project> · review round <r> · PR <n>` while a review runs, also on the reviewer's row;
+  `<project> · fixing review · PR <n>` once the findings are delivered; `<project> · merged · PR <n>`; `<project> · part
+  <part>` for another part. The desk and the consoles keep their title. zj-radar draws it on the pane row, 40 columns (38
+  when the session waits for the user), keeps the old text when a new one is empty and clears it on `idle`, so an idle
+  session has no second line. It draws neither `repo` nor `branch`.
+- **Changed lines.** A stage can change with no hook (a merge the tick sees, a review round), so the line last sent is kept
+  in `<home>/zellij/lines/<session>` and the tick's `sidebar` stage sends a session again when it differs. A tick with no
+  change makes no call.
 - **Waiting for background work.** A finished turn with work still open is not sent as `done`. Order: `pending`, then a
   `running` turn, then waiting, then `done`, then `idle`. Work counts when `Store::background_open` still lists it (background
   `Bash`, `Monitor`, `Agent`, `Workflow`; the judgement the Stop rule uses) and it is younger than 2 hours, or when a job of

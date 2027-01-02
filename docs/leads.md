@@ -52,7 +52,7 @@ extra. A task the orchestrator spawns gets `lead = 1`; a part gets `lead = 0` an
 ## 2. Placement: one workspace per task, sessions as tabs
 
 The user chose tabs in one workspace over workspace groups (2026-11-21, `docs/history/decisions.md`). Each lead task gets a
-workspace of its own titled with the task's shown name (the slug, `docs/decisions/2026-12-19-short-tab-titles.md`). The lead opens in it full-screen, replacing the
+workspace of its own titled with the task's shown name (`docs/decisions/2027-01-02-readable-session-names.md`). The lead opens in it full-screen, replacing the
 fresh workspace's shell, as `mode = "workspaces"` does today. Every part and every helper opens as a new tab of that
 workspace (`Target::Tab`), with no splits. The workspace and the lead's tab carry the task name; a part's tab shows only
 the part (`review`), since the workspace title already names the task: `part_title`, default `{part}`, with
