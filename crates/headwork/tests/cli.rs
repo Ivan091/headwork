@@ -298,7 +298,7 @@ fn rule_test_decides_a_command_without_a_task() {
     let output = headwork(home.path(), &["rule", "test", "git push origin master"]);
     assert_eq!(output.status.code(), Some(1), "denied");
     assert!(
-        stdout(&output).starts_with("deny worker-git-outside (worker, shadow): "),
+        stdout(&output).starts_with("deny worker-git-outside (worker, enforced): "),
         "{}",
         stdout(&output)
     );

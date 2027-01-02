@@ -199,7 +199,7 @@ open get a line and no review), the lead's or part's tool `review_start` (`ops/r
 makes a detached worktree at the part's `worktree_path` with `git worktree add --detach`, starts the part
 `<slug>-review` of kind `review` (`REVIEW_KIND`) on `lead_model` with a brief holding every node's exact prompt from
 `core/src/review/prompt.rs`), `rules/reviewer.md` for that part, the guard rule `reviewer-write` (a review part edits
-only the temp folder and runs no git write, `gh pr` write or build); a review
+only the temp folder, and makes no commit, push, tag or branch and no `gh pr` write; its builds run in the cpu gate); a review
 part's worktree is removed with `git worktree remove --force`, never the project's command.
 R3 is the loop (`ops/review_loop.rs`): the reviewer tools (only a task of kind `review` sees them) `review_next` (ready
 nodes with their model and exact prompt, marked running, at most `parallel` at once), `review_node_done`
@@ -229,7 +229,7 @@ refuses a top-level one whose brief has no `Writes:` path under `[hooks] brief_w
 `--backlog` or the epic runner, whose ticket holds the report (`explore-no-report`,
 `explore_report_check(.., linked)` in `core/src/guard/grants.rs`; the `session-context` start hook adds an item line pointing at `item_show`,
 `hook::item_line`; `docs/backlog.md`, section 19); with no `brief_writable` root an unlinked one gets `Writes: <home>/reports/<project>-<slug>.md` added instead of a refusal (`explore::with_home_report`), the kind defaults to Opus (`ModelsConfig::for_kind`) and a silent close, and
-the guard rule `explore-write` (mode `Log` in code) keeps it to the scratchpad and its `Writes:` paths. `rules/explorer.md`
+the guard rule `explore-write` keeps its commits and pushes to its `Writes:` paths and refuses its `gh pr` writes. `rules/explorer.md`
 (`ops/rules.rs`) tells it to end its report with `## Backlog candidates` and ask the user one multi-select `AskUserQuestion` headed
 `Backlog`; `ops/explore.rs` records the answer as the event `backlog-picked` (from the `PostToolUse` hook) and lets the explorer, and
 only it, use `EXPLORER_TOOLS` (`backlog_add`, `ops/mcp.rs`): headwork caps its adds at the number of picks (`adds_left`,

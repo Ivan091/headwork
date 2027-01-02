@@ -144,6 +144,15 @@ impl LineBranches {
         self.on_default(scope, &key, scope.branch.as_deref(), may_skip)
     }
 
+    /// Whether `folder` lies under the temp folder and in no checkout of the task.
+    #[must_use]
+    pub(super) fn is_scratch(scope: &Scope, folder: &GuardPath) -> bool {
+        let session = GuardPath::new(&scope.cwd);
+        in_temp(scope, folder)
+            && checkout_root(scope, folder)
+                .is_none_or(|root| in_temp(scope, &root) && !session.is_within(&root))
+    }
+
     /// Whether a commit in `folder` lands on the default branch. The session's branch speaks for the session's checkout and
     /// for a folder the guard cannot tell; a commit elsewhere counts only after the line switched that checkout to a default
     /// branch, and never in a repository under the temp folder that is no checkout of the task.
@@ -154,12 +163,24 @@ impl LineBranches {
         may_skip: bool,
     ) -> bool {
         let key = self.key(scope, folder);
-        if checkout_root(scope, &key).is_none() && in_temp(scope, &key) {
+        if Self::is_scratch(scope, &key) {
             return false;
         }
         let before = scope.branch.as_deref().filter(|_| key == self.session);
         self.on_default(scope, &key, before, may_skip)
     }
+}
+
+/// Whether checking out `name` surely leaves no branch checked out: `HEAD`, a fetched or remote-tracking commit, an
+/// ancestor (`~`, `^`) or an abbreviated commit id.
+#[must_use]
+pub(super) fn detaches(name: &str) -> bool {
+    let hex = name.len() >= 6 && name.chars().all(|c| c.is_ascii_hexdigit());
+    hex || name.contains(['~', '^'])
+        || name.ends_with("HEAD")
+        || ["origin/", "upstream/", "refs/remotes/", "refs/tags/"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 fn in_temp(scope: &Scope, folder: &GuardPath) -> bool {

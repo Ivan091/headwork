@@ -768,9 +768,9 @@ fn the_shadow_report_marks_the_rules_that_enforce() {
     let install = install();
     let store = install.home.open_store().unwrap();
     log_would_deny(&store, "stop-unfinished");
-    log_would_deny(&store, "worker-git-outside");
+    log_would_deny(&store, "worker-backlog-cli");
     let hooks = Config::parse_tuned(
-        "[machine]\n[hooks]\nenforce_rules = [\"worker-git-outside\"]\n",
+        "[machine]\n[hooks]\nenforce_rules = [\"worker-backlog-cli\"]\n",
         "t",
     )
     .unwrap()
@@ -783,7 +783,7 @@ fn the_shadow_report_marks_the_rules_that_enforce() {
         .collect();
     assert_eq!(
         enforced,
-        [("stop-unfinished", true), ("worker-git-outside", false)],
+        [("stop-unfinished", true), ("worker-backlog-cli", false)],
         "only the mode in code enforces; the retired list changes nothing"
     );
     assert!(
@@ -793,7 +793,7 @@ fn the_shadow_report_marks_the_rules_that_enforce() {
     assert!(
         !report
             .enforce_rules
-            .contains(&"worker-git-outside".to_owned()),
+            .contains(&"worker-backlog-cli".to_owned()),
         "not by the retired list"
     );
     for rule in [
@@ -804,6 +804,9 @@ fn the_shadow_report_marks_the_rules_that_enforce() {
         "merge-auto-comment",
         "worker-fable",
         "worker-force-push",
+        "worker-git-outside",
+        "explore-write",
+        "reviewer-write",
     ] {
         assert!(
             report.enforce_rules.contains(&rule.to_owned()),

@@ -65,10 +65,7 @@ impl RuleId {
     #[must_use]
     pub const fn verdict(self) -> Option<Verdict> {
         match self {
-            Self::WorkerBacklogCli
-            | Self::WorkerGitOutside
-            | Self::ReviewerWrite
-            | Self::ExploreWrite => Some(Verdict::EXISTING),
+            Self::WorkerBacklogCli => Some(Verdict::EXISTING),
             Self::WorkerEditOutside
             | Self::WorkerDefaultBranch
             | Self::WorkerFable
@@ -76,6 +73,9 @@ impl RuleId {
             | Self::MergeAskUnanswered
             | Self::MergeAutoComment
             | Self::WorkerForcePush
+            | Self::WorkerGitOutside
+            | Self::ReviewerWrite
+            | Self::ExploreWrite
             | Self::AskOptionCount
             | Self::AskChangesOption
             | Self::AskReviewFile

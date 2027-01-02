@@ -698,16 +698,15 @@ fn shadow_mode_logs_what_it_would_deny_and_allows() {
     let mut w = world("", false);
     w.start();
     w.git = FixedGit::on("master");
-    let main = w.dir.path().join("demo").display().to_string();
-    let read = format!("git -C {main} add a.rs");
-    let reply = w.pre("Bash", &json!({ "command": read }));
+    let edit = "headwork backlog done 1";
+    let reply = w.pre("Bash", &json!({ "command": edit }));
     assert_eq!(reply, HookReply::default(), "allowed in shadow mode");
     let inside = w.worktree().join("src.rs").display().to_string();
     w.pre("Edit", &json!({ "file_path": inside }));
     w.pre("Bash", &json!({ "command": "git status" }));
     assert_eq!(
         w.denies(),
-        [("would-deny".to_owned(), "worker-git-outside".to_owned())],
+        [("would-deny".to_owned(), "worker-backlog-cli".to_owned())],
         "the log-only rule logged once, allows silent"
     );
 }
@@ -894,8 +893,8 @@ fn a_worker_closes_only_itself_and_writes_git_only_in_its_folders() {
     let rules: Vec<(String, String)> = [
         ("deny", "worker-admin"),
         ("deny", "worker-admin"),
-        ("would-deny", "worker-git-outside"),
-        ("would-deny", "worker-git-outside"),
+        ("deny", "worker-git-outside"),
+        ("deny", "worker-git-outside"),
     ]
     .iter()
     .map(|(kind, rule)| ((*kind).to_owned(), (*rule).to_owned()))
@@ -3809,8 +3808,7 @@ fn the_retired_enforce_rules_key_changes_no_rule_mode() {
         listed.exit, 2,
         "worker-hook-cli blocks by its mode in code, listed or not"
     );
-    let main = w.dir.path().join("demo").display().to_string();
-    let add = format!("git -C {main} add a.rs");
+    let add = "headwork backlog done 1";
     let logged = w.pre("Bash", &json!({ "command": add }));
     assert_eq!(
         logged,
@@ -3826,7 +3824,7 @@ fn the_retired_enforce_rules_key_changes_no_rule_mode() {
         w.denies(),
         [
             ("deny".to_owned(), "worker-hook-cli".to_owned()),
-            ("would-deny".to_owned(), "worker-git-outside".to_owned()),
+            ("would-deny".to_owned(), "worker-backlog-cli".to_owned()),
             ("deny".to_owned(), "worker-global-skill".to_owned())
         ],
         "events"
@@ -8789,14 +8787,24 @@ fn an_explorers_epic_is_related_to_its_own_item_and_a_new_pick_allows_a_new_epic
 }
 
 #[test]
-fn an_explorer_edits_only_the_scratchpad_and_its_report_in_shadow() {
+fn an_explorer_edits_only_its_folder_the_temp_folder_and_its_report() {
     let mut w = explore_world();
     w.start();
     let tree = w.worktree().join("src.rs").display().to_string();
-    w.pre("Write", &json!({ "file_path": tree, "content": "x" }));
+    let own = w.pre("Write", &json!({ "file_path": tree, "content": "x" }));
+    assert_eq!(own, HookReply::default(), "its own folder is free");
+    let main = w
+        .dir
+        .path()
+        .join("demo")
+        .join("src.rs")
+        .display()
+        .to_string();
+    let outside = w.pre("Write", &json!({ "file_path": main, "content": "x" }));
+    assert_eq!(outside.exit, 2, "blocked");
     assert_eq!(
         w.denies(),
-        [("would-deny".to_owned(), "explore-write".to_owned())]
+        [("deny".to_owned(), "explore-write".to_owned())]
     );
     let report = w
         .dir
@@ -13422,4 +13430,43 @@ fn the_cli_may_not_add_an_output_to_the_epic_of_a_workers_item() {
     let task = w.task.id;
     let (epic, child) = epic_with_child_of(&mut w, task);
     assert_output_add_guarded(&mut w, child, epic);
+}
+
+#[test]
+fn the_folder_guard_rules_block_in_a_hook() {
+    let mut w = world("", false);
+    w.start();
+    let main = w.dir.path().join("demo").display().to_string();
+    let add = format!("git -C {main} add a.rs");
+    assert_eq!(w.pre("Bash", &json!({ "command": add })).exit, 2, "worker");
+
+    let mut w = explore_world();
+    w.start();
+    let commit = json!({ "command": "git commit -m x" });
+    assert_eq!(w.pre("Bash", &commit).exit, 2, "explorer");
+    assert_eq!(
+        w.denies(),
+        [("deny".to_owned(), "explore-write".to_owned())]
+    );
+
+    let mut w = world_of("", "", false, "review");
+    w.start();
+    assert_eq!(w.pre("Bash", &commit).exit, 2, "reviewer");
+    assert_eq!(
+        w.denies(),
+        [("deny".to_owned(), "reviewer-write".to_owned())]
+    );
+}
+
+#[test]
+fn a_reviewer_leads_build_is_rewritten_into_the_cpu_gate() {
+    let mut w = world_of("", "", false, "review");
+    w.start();
+    let reply = w.pre("Bash", &json!({ "command": "cargo test" }));
+    assert_eq!(reply.exit, 0, "not blocked");
+    let body: Value = serde_json::from_str(&reply.stdout.unwrap()).unwrap();
+    assert_eq!(
+        body["hookSpecificOutput"]["updatedInput"]["command"],
+        "headwork gate run cpu -- bash -c 'cargo test'"
+    );
 }

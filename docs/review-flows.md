@@ -306,8 +306,10 @@ Rules:
 - `rules/lead.md` gets a section "Reviews": when the user asks for one, call `review_start`; wait for the findings (the
   stop rule lets a lead wait on a part); fix or dispute every finding, commit, then `review_resolve`; tell the user the
   outcome in one line when the review finishes; never argue with the reviewer outside `review_resolve`.
-- Guard: a `review` task's session writes nowhere but the scratchpad and runs no `git commit`, `push`, `checkout` or
-  builds (rule `reviewer-write`); its worktree is read-only to it. The implementing lead's `done` is refused while a
+- Guard: a `review` task's session edits nowhere but the temp folder, makes no commit, push, tag, branch or other git
+  write but a `fetch` with no `src:dst` refspec, `checkout` and `switch --detach` to a commit, `restore`, `reset` and `init`, and writes no pull
+  request (rule `reviewer-write`); any git command runs in a repository under the temp folder, and its heavy builds run in
+  the cpu gate. The implementing lead's `done` is refused while a
   review is open (`review-open`). The stop rule refuses a reviewer lead's stop while `review_next` would return nodes
   (a node is ready and a `parallel` slot is free) or a resolution waits on its verdict
   (`review-unfinished`), unless the lead's background work (its node or re-check subagents) still runs and will

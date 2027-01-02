@@ -1888,6 +1888,13 @@ fn worker_git_outside_table() {
         ),
         ("git -C /elsewhere stash", Some(RuleId::WorkerGitOutside)),
         ("cd - && git commit -m x", None),
+        ("git -C /elsewhere init", None),
+        ("cd /elsewhere && git init -q x", None),
+        ("cd /elsewhere && git clone git@github.com:a/b.git", None),
+        (
+            "cd S:/Code/me-sim/me-sim && git branch -D backup",
+            Some(RuleId::WorkerGitOutside),
+        ),
         (
             "cd /elsewhere && cd S:/Code/me-sim/me-sim-sand && git commit -m x",
             None,
@@ -3235,85 +3242,261 @@ fn a_refusal_in_a_granted_repository_says_why() {
 }
 
 #[test]
-fn an_explorer_reads_builds_and_writes_only_the_scratchpad_and_its_report() {
-    let scope = Scope {
-        explorer: true,
-        own_delivery: false,
-        extra_writable: vec![GuardPath::new("S:/Code/notes/report.md")],
-        ..worker("HEAD")
-    };
-    let table: &[(&str, Option<RuleId>)] = &[
-        ("git diff abc def", None),
-        ("rg foo src", None),
-        ("gh pr view 3", None),
-        ("git commit -m x", Some(RuleId::ExploreWrite)),
-        ("git push origin x", Some(RuleId::ExploreWrite)),
-        ("git checkout -b x", Some(RuleId::ExploreWrite)),
-        ("gh pr create --title x", Some(RuleId::ExploreWrite)),
-        ("gh pr merge 3", Some(RuleId::ExploreWrite)),
-        ("gh pr edit 3 --title x", Some(RuleId::ExploreWrite)),
-        ("gh pr close 3", Some(RuleId::ExploreWrite)),
-        ("gh pr comment 3 --body x", Some(RuleId::ExploreWrite)),
-        ("gh pr review 3 --approve", Some(RuleId::ExploreWrite)),
-        ("git stash", Some(RuleId::ExploreWrite)),
-        ("git stash push -m x", Some(RuleId::ExploreWrite)),
-        ("git stash list", None),
-        ("git worktree add ../x", Some(RuleId::ExploreWrite)),
-        ("git worktree list", None),
-        ("git branch -D x", Some(RuleId::ExploreWrite)),
-        ("git branch x", Some(RuleId::ExploreWrite)),
-        ("git branch --list", None),
-        ("git tag x", Some(RuleId::ExploreWrite)),
-        ("git tag -l", None),
-        ("git reset --hard", Some(RuleId::ExploreWrite)),
-        ("git rebase main", Some(RuleId::ExploreWrite)),
-        ("git merge main", Some(RuleId::ExploreWrite)),
-        ("git pull", Some(RuleId::ExploreWrite)),
-        ("git cherry-pick abc", Some(RuleId::ExploreWrite)),
-        ("git -C S:/Code/notes add report.md", None),
-        ("git -C S:/Code/notes commit -m x report.md", None),
-        ("git -C S:/Code/notes pull --ff-only", None),
-    ];
-    for (command, want) in table {
-        assert_eq!(
-            rule(&check_tool(&scope, &bash(command))),
-            *want,
-            "{command}"
-        );
-    }
-    assert_eq!(
-        rule(&check_tool(&scope, &bash("cargo test"))),
-        Some(RuleId::HeavyUngated),
-        "builds stay allowed: only the gate rule speaks"
+fn a_branch_deleted_from_the_main_checkout_is_sent_to_the_own_worktree() {
+    let decision = check_tool(
+        &worker("sand"),
+        &bash("git -C S:/Code/me-sim/me-sim branch -D backup"),
     );
-    let edit = |path| ToolCall::Write { tool: "Edit", path };
-    let cases = [
-        (
-            "S:/Code/me-sim/me-sim-sand/src/lib.rs",
-            Some(RuleId::ExploreWrite),
-        ),
-        ("S:/Code/notes/other.md", Some(RuleId::ExploreWrite)),
-        ("S:/Code/notes/report.md", None),
-        ("C:/Users/User/AppData/Local/Temp/claude/x/notes.md", None),
-    ];
-    for (path, want) in cases {
-        assert_eq!(rule(&check_tool(&scope, &edit(path))), want, "{path}");
-    }
-    let plain = Scope {
-        explorer: false,
-        plugin_machine_wide: false,
-        ..scope
-    };
-    assert_eq!(
-        rule(&check_tool(
-            &plain,
-            &edit("S:/Code/me-sim/me-sim-sand/src/lib.rs")
-        )),
-        None,
-        "a plain worker edits its worktree"
+    let reason = decision
+        .verdict()
+        .map(|verdict| verdict.reason.clone())
+        .unwrap_or_default();
+    assert!(
+        reason.contains("your worktree shares the branches"),
+        "{reason}"
     );
 }
 
+#[test]
+fn a_repository_in_the_scratchpad_is_a_temp_repository() {
+    let pad = "C:/Users/User/AppData/Local/Temp/claude/x/scratchpad";
+    for (reviewer, explorer) in [(true, false), (false, true)] {
+        let mut scope = Scope {
+            reviewer,
+            explorer,
+            ..worker("sand")
+        };
+        scope.writable.push(GuardPath::new(pad));
+        let command = format!("cd {pad}/repo && git init && git add -A && git commit -m x");
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(&command))),
+            None,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_reviewer_lead_commits_in_no_granted_repository() {
+    let scope = Scope {
+        reviewer: true,
+        extra_writable: vec![GuardPath::new("S:/Code/notes/report.md")],
+        ..worker("sand")
+    };
+    assert_eq!(
+        rule(&check_tool(
+            &scope,
+            &bash("git -C S:/Code/notes commit -m x report.md")
+        )),
+        Some(RuleId::ReviewerWrite)
+    );
+}
+
+const SCRATCH_REPO: &str = "C:/Users/User/AppData/Local/Temp/claude/x/repo";
+
+#[test]
+fn explore_write_table() {
+    let mut scope = Scope {
+        explorer: true,
+        own_delivery: false,
+        extra_writable: vec![GuardPath::new("S:/Code/notes/report.md")],
+        ..worker("sand")
+    };
+    scope
+        .writable
+        .push(GuardPath::new("C:/Users/User/.claude/projects"));
+    let refused = [
+        "git commit -m x",
+        "git push origin sand",
+        "cd src && git commit -am x",
+        "gh pr create --title x",
+        "gh pr merge 3",
+        "gh pr edit 3 --title x",
+        "gh pr close 3",
+        "gh pr comment 3 --body x",
+        "gh pr review 3 --approve",
+        "headwork wait --checks https://github.com/a/b/pull/1 --merge",
+        "git --git-dir=.git commit -am x",
+        "git --git-dir=.git push origin sand",
+        "git --work-tree=. commit -m x",
+        "git --work-tree=/tmp/x commit -m x",
+        "(cd -); git commit -m x",
+        "(cd /tmp/r && git init); git commit -am x",
+    ];
+    for command in refused {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            Some(RuleId::ExploreWrite),
+            "{command}"
+        );
+    }
+    let allowed = [
+        "gh pr view 3",
+        "git merge --ff-only origin/master",
+        "git checkout --detach origin/master",
+        "git checkout -b x",
+        "git switch -c y",
+        "git restore src/lib.rs",
+        "git reset --hard",
+        "git apply x.patch",
+        "git add -A",
+        "git stash",
+        "git worktree add ../x",
+        "git init /tmp/r",
+        "cd /tmp/r && git init && git add -A && git commit -qm x",
+        "cd \"$d\" && git init -q && git commit -qm x",
+        "cd - && git commit -m x",
+        "git -C S:/Code/notes commit -m x report.md",
+    ];
+    for command in allowed {
+        assert_eq!(rule(&check_tool(&scope, &bash(command))), None, "{command}");
+    }
+    let scratch = format!("git -C {SCRATCH_REPO} commit -m x && git -C {SCRATCH_REPO} push");
+    assert_eq!(
+        rule(&check_tool(&scope, &bash(&scratch))),
+        None,
+        "{scratch}"
+    );
+    assert_eq!(
+        rule(&check_tool(&scope, &bash("git -C /elsewhere commit -m x"))),
+        Some(RuleId::WorkerGitOutside),
+        "another folder is judged as a worker's"
+    );
+    let edits = [
+        ("S:/Code/me-sim/me-sim-sand/src/lib.rs", None),
+        ("C:/Users/User/AppData/Local/Temp/claude/x/notes.md", None),
+        ("C:/Users/User/.claude/projects/p/memory/a.md", None),
+        ("S:/Code/notes/report.md", None),
+        ("S:/Code/notes/other.md", Some(RuleId::ExploreWrite)),
+        (
+            "S:/Code/me-sim/me-sim/src/lib.rs",
+            Some(RuleId::ExploreWrite),
+        ),
+    ];
+    for (path, want) in edits {
+        let call = ToolCall::Write { tool: "Edit", path };
+        assert_eq!(rule(&check_tool(&scope, &call)), want, "{path}");
+    }
+}
+
+const REVIEWER_REFUSED: &[&str] = &[
+    "git commit -m x",
+    "git push origin x",
+    "git tag v1",
+    "git tag -d v1",
+    "git branch x",
+    "git branch -D x",
+    "git checkout -b x",
+    "git switch -c x",
+    "git switch master",
+    "git fetch origin master:master",
+    "git merge origin/master",
+    "git rebase origin/master",
+    "git cherry-pick abc",
+    "git pull",
+    "git stash",
+    "git checkout topic",
+    "git checkout -",
+    "git checkout release/1.2",
+    "git checkout topic --",
+    "git checkout --conflict merge topic",
+    "git --work-tree=/tmp/x commit --allow-empty -m x",
+    "git --work-tree=/tmp/x push origin HEAD:topic",
+    "git checkout -B master HEAD",
+    "git checkout --orphan x",
+    "git checkout -t origin/x",
+    "git checkout --track origin/x",
+    "git switch -d -c x",
+    "git switch --detach -C x",
+    "git switch --detach --create x",
+    "git switch --detach --force-create x",
+    "git switch --detach --orphan x",
+    "git update-ref refs/heads/x HEAD",
+    "git symbolic-ref HEAD refs/heads/x",
+    "git apply x.patch",
+    "git --git-dir=.git commit -m x",
+    "git --work-tree=. commit -am x",
+    "git --git-dir .git branch -D y",
+    "(cd /tmp/r && git init); git commit -m x",
+    "cd /tmp/r | cat; git commit -m x",
+    "gh pr create --title x",
+    "gh pr merge 3",
+    "gh pr edit 3 --title x",
+    "gh pr close 3",
+    "gh pr comment 3 --body x",
+    "gh pr review 3 --approve",
+    "headwork wait --checks https://github.com/a/b/pull/1 --merge",
+];
+
+#[test]
+fn reviewer_write_table() {
+    let scope = Scope {
+        reviewer: true,
+        own_delivery: false,
+        ..worker("HEAD")
+    };
+    for command in REVIEWER_REFUSED {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            Some(RuleId::ReviewerWrite),
+            "{command}"
+        );
+    }
+    let allowed = [
+        "git fetch",
+        "git fetch origin pull/3/head",
+        "git checkout --detach FETCH_HEAD",
+        "git checkout abc123",
+        "git checkout origin/master",
+        "git checkout HEAD~2",
+        "git checkout -- src/lib.rs",
+        "git checkout .",
+        "git checkout origin/master src/lib.rs",
+        "(cd -); git checkout .",
+        "git switch -d origin/master",
+        "git apply --check x.patch",
+        "git symbolic-ref HEAD",
+        "git fetch --depth 1 origin",
+        "cd - && git commit -m x",
+        "git --git-dir=/tmp/r/.git commit -m x",
+        "(cd /tmp/r && git init && git commit -qm x)",
+        "git switch --detach origin/master",
+        "git restore .",
+        "git reset --hard",
+        "git diff abc def",
+        "git init /tmp/r",
+        "cd /tmp/r && git init && git commit -qm x && git branch b && git tag t",
+        "cargo --version",
+        "cargo fmt --all --check",
+        "cargo nextest --version",
+        "gh pr view 3",
+    ];
+    for command in allowed {
+        assert_eq!(rule(&check_tool(&scope, &bash(command))), None, "{command}");
+    }
+    let scratch = format!("git -C {SCRATCH_REPO} commit -m x");
+    assert_eq!(
+        rule(&check_tool(&scope, &bash(&scratch))),
+        None,
+        "{scratch}"
+    );
+    assert_eq!(
+        rule(&check_tool(&scope, &bash("cargo test"))),
+        Some(RuleId::HeavyUngated),
+        "a build is the gate rule's alone"
+    );
+    let edits = [
+        ("C:/Users/User/AppData/Local/Temp/claude/x/notes.md", None),
+        (
+            "S:/Code/me-sim/me-sim-sand/src/lib.rs",
+            Some(RuleId::ReviewerWrite),
+        ),
+    ];
+    for (path, want) in edits {
+        let call = ToolCall::Write { tool: "Edit", path };
+        assert_eq!(rule(&check_tool(&scope, &call)), want, "{path}");
+    }
+}
 #[test]
 fn explore_write_does_not_see_shell_writes_inside_the_folder() {
     let scope = Scope {
@@ -3379,61 +3562,6 @@ fn a_lead_waiting_on_a_live_part_may_stop() {
         }),
         Some(RuleId::StopUnfinished),
         "without a live part the stop is unfinished"
-    );
-}
-
-#[test]
-fn a_reviewer_lead_reads_and_writes_only_the_scratchpad() {
-    let scope = Scope {
-        reviewer: true,
-        own_delivery: false,
-        ..worker("HEAD")
-    };
-    let table: &[(&str, Option<RuleId>)] = &[
-        ("git diff abc def", None),
-        ("git -C S:/Code/me-sim/me-sim-sand log --oneline", None),
-        ("git show HEAD:src/lib.rs", None),
-        ("rg foo src", None),
-        ("git commit -m x", Some(RuleId::ReviewerWrite)),
-        ("git checkout --detach abc", Some(RuleId::ReviewerWrite)),
-        ("git push origin x", Some(RuleId::ReviewerWrite)),
-        ("git stash", Some(RuleId::ReviewerWrite)),
-        ("cargo test", Some(RuleId::ReviewerWrite)),
-        ("gh pr comment 3 --body x", Some(RuleId::ReviewerWrite)),
-        ("gh pr view 3", None),
-    ];
-    for (command, want) in table {
-        assert_eq!(
-            rule(&check_tool(&scope, &bash(command))),
-            *want,
-            "{command}"
-        );
-    }
-    let edit = |path| ToolCall::Write { tool: "Edit", path };
-    assert_eq!(
-        rule(&check_tool(
-            &scope,
-            &edit("S:/Code/me-sim/me-sim-sand/src/lib.rs")
-        )),
-        Some(RuleId::ReviewerWrite),
-        "its own worktree is read-only"
-    );
-    assert_eq!(
-        rule(&check_tool(
-            &scope,
-            &edit("C:/Users/User/AppData/Local/Temp/claude/x/scratchpad/notes.md")
-        )),
-        None,
-        "the scratchpad is writable"
-    );
-    let plain = worker("sand");
-    assert_eq!(
-        rule(&check_tool(
-            &plain,
-            &bash("headwork gate run cpu -- cargo test")
-        )),
-        None,
-        "a plain worker builds"
     );
 }
 
@@ -3671,8 +3799,7 @@ fn a_worker_runs_heavy_commands_only_inside_a_gate() {
 }
 
 #[test]
-fn the_heavy_rule_names_the_gate_command_and_leaves_the_orchestrator_and_reviewers_to_their_rules()
-{
+fn the_heavy_rule_names_the_gate_command_for_a_worker_and_a_reviewer_lead_alike() {
     let verdict = |scope: &Scope| match check_tool(scope, &bash("cargo test")) {
         Decision::Deny(verdict) => Some((verdict.rule, verdict.reason)),
         Decision::Allow | Decision::Rewrite(_) => None,
@@ -3690,7 +3817,7 @@ fn the_heavy_rule_names_the_gate_command_and_leaves_the_orchestrator_and_reviewe
         ..worker("sand")
     };
     let rule_of = |scope: &Scope| verdict(scope).map(|(rule, _)| rule);
-    assert_eq!(rule_of(&reviewer), Some(RuleId::ReviewerWrite));
+    assert_eq!(rule_of(&reviewer), Some(RuleId::HeavyUngated));
 }
 
 #[test]
