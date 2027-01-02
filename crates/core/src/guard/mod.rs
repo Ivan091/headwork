@@ -29,7 +29,7 @@ use serde::Serialize;
 use crate::release::COMMAND as RELEASE;
 use crate::{Role, RuleId};
 use grants::{ForceKind, GrantedGit, PushForm, classify_push, granted_git};
-use line_branch::{LineBranches, switch_target};
+use line_branch::{LineBranches, detaches};
 pub use merge_ask::{merge_ask, runs_delivery_merge};
 pub use paths::{GuardPath, Places};
 pub use reserved::Reserved;
@@ -799,13 +799,17 @@ fn check_git(
 /// by ([`moves_are_plain`]) spares nothing: it is judged from the session's folder.
 #[must_use]
 fn kind_rules_spare(scope: &Scope, command: &SimpleCommand, at: AtFolder<'_>) -> bool {
-    let Some(cwd) = at.cwd else {
+    let cwd = if at.followed {
+        at.cwd
+    } else {
+        Some(scope.cwd.as_str())
+    };
+    let Some(cwd) = cwd else {
         return true;
     };
-    let mut folder = scope
-        .places
-        .resolve(&scope.cwd, if at.followed { cwd } else { &scope.cwd });
+    let mut folder = scope.places.resolve(&scope.cwd, cwd);
     let mut named = Vec::new();
+    let mut names_repository = false;
     let mut words = command.args().iter().map(String::as_str);
     while let Some(word) = words.next() {
         match word {
@@ -817,24 +821,27 @@ fn kind_rules_spare(scope: &Scope, command: &SimpleCommand, at: AtFolder<'_>) ->
             "-c" | "--namespace" => {
                 words.next();
             }
-            "--git-dir" | "--work-tree" => named.extend(words.next()),
+            "--git-dir" => {
+                names_repository = true;
+                named.extend(words.next());
+            }
+            "--work-tree" => named.extend(words.next()),
             flag if flag.starts_with('-') => {
-                named.extend(
-                    flag.strip_prefix("--git-dir=")
-                        .or_else(|| flag.strip_prefix("--work-tree=")),
-                );
+                if let Some(dir) = flag.strip_prefix("--git-dir=") {
+                    names_repository = true;
+                    named.push(dir);
+                }
+                named.extend(flag.strip_prefix("--work-tree="));
             }
             _ => break,
         }
     }
     let spared =
         |folder: &GuardPath| hides_folder(folder) || LineBranches::is_scratch(scope, folder);
-    if named.is_empty() {
-        return spared(&folder);
-    }
-    named
-        .iter()
-        .all(|name| spared(&scope.places.resolve(folder.as_str(), name)))
+    (names_repository || spared(&folder))
+        && named
+            .iter()
+            .all(|name| spared(&scope.places.resolve(folder.as_str(), name)))
 }
 
 /// Whether the folder's name comes from a variable or a substitution the line does not spell out.
@@ -891,6 +898,24 @@ fn names_destination(args: &[String]) -> bool {
         .any(|refspec| refspec.contains(':'))
 }
 
+/// Whether the words of a `git checkout` without `--detach` surely leave no branch checked out: paths after `--`, a
+/// commit with paths, `.`, nothing, or one commit that [detaches]. A lone name such as `release/1.2` may be a branch.
+#[must_use]
+fn keeps_detached(args: &[String]) -> bool {
+    if args.iter().skip_while(|arg| *arg != "--").nth(1).is_some() {
+        return true;
+    }
+    let names: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|arg| *arg == "-" || !arg.starts_with('-'))
+        .collect();
+    match names.as_slice() {
+        [name] => *name == "." || detaches(name),
+        _ => true,
+    }
+}
+
 /// Whether a git write only moves the worktree it runs in: no new branch, and no branch left checked out, where a later
 /// `reset` would rewrite it.
 #[must_use]
@@ -908,8 +933,9 @@ fn moves_worktree(sub: &str, args: &[String]) -> bool {
         "checkout" => {
             !has_letter(&['b', 'B', 't'])
                 && !has_long(&["--orphan", "--track"])
-                && (has_long(&["--detach"])
-                    || switch_target(sub, args).is_none_or(|target| target.detaches()))
+                && (has_long(&["--detach", "--patch"])
+                    || has_letter(&['p'])
+                    || keeps_detached(args))
         }
         "switch" => {
             (has_letter(&['d']) || has_long(&["--detach"]))

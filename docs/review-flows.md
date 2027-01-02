@@ -307,7 +307,7 @@ Rules:
   stop rule lets a lead wait on a part); fix or dispute every finding, commit, then `review_resolve`; tell the user the
   outcome in one line when the review finishes; never argue with the reviewer outside `review_resolve`.
 - Guard: a `review` task's session edits nowhere but the temp folder, makes no commit, push, tag, branch or other git
-  write but `fetch`, `checkout` and `switch --detach` to a commit, `restore`, `reset` and `init`, and writes no pull
+  write but a `fetch` with no `src:dst` refspec, `checkout` and `switch --detach` to a commit, `restore`, `reset` and `init`, and writes no pull
   request (rule `reviewer-write`); any git command runs in a repository under the temp folder, and its heavy builds run in
   the cpu gate. The implementing lead's `done` is refused while a
   review is open (`review-open`). The stop rule refuses a reviewer lead's stop while `review_next` would return nodes
