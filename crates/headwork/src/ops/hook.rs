@@ -2604,14 +2604,10 @@ fn backticked(question: &str) -> impl Iterator<Item = &str> {
     question.split('`').skip(1).step_by(2)
 }
 
-/// Whether an answered `Allow` ask opens Fable: a granted question with the word `Fable` in backticks.
+/// Whether an answered `Allow` ask opens Fable: a granted question that names `Fable`, alone, in backticks.
 fn allows_fable(asked: &Value, response: &Value) -> bool {
     allow_granted(asked, response).iter().any(|question| {
-        backticked(question).any(|quoted| {
-            quoted
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|word| word.eq_ignore_ascii_case("fable"))
-        })
+        backticked(question).any(|quoted| quoted.trim().eq_ignore_ascii_case("fable"))
     })
 }
 

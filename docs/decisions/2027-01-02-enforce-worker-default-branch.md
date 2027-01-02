@@ -11,5 +11,6 @@ fixed first: the rule follows a `git switch` or `git checkout` earlier on the li
 Known limits of the fix:
 
 - the guard reads the line before it runs, so `git switch -c a; git commit` where the switch fails still counts as on `a`;
-- a lone `checkout` word with a dot is read as a path; one without a dot is read as a branch, a folder name included;
+- a lone `checkout` word with a dot or ending in `/` is read as a path; any other is read as a branch, so `git checkout docs`
+  counts as a switch;
 - a commit in the main checkout is left to `worker-git-outside`.

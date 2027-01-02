@@ -5926,6 +5926,142 @@ fn a_commit_is_judged_by_the_branch_and_folder_the_line_leaves_it_in() {
 }
 
 #[test]
+fn a_line_switch_belongs_to_its_checkout_and_the_session_branch_to_its_own() {
+    let refused = Some(RuleId::WorkerDefaultBranch);
+    let table: &[(&str, &str, &str, Option<RuleId>)] = &[
+        ("git -C @HELPER@ commit -m x", "master", "@OWN@", None),
+        (
+            "git -C @HELPER@ switch master && git -C @HELPER@ commit -m x",
+            "sand",
+            "@OWN@",
+            refused,
+        ),
+        (
+            "git -C @HELPER@ switch -c a-b && git commit -m x",
+            "master",
+            "@OWN@",
+            refused,
+        ),
+        ("cd ../.. && git commit -m x", "master", "@SUB@", refused),
+        ("git -C ../.. commit -m x", "master", "@SUB@", refused),
+        ("cd @NESTED@ && git commit -m x", "master", "@OWN@", None),
+        (
+            "git -C @NESTED@ switch -c a && git commit -m x",
+            "master",
+            "@OWN@",
+            refused,
+        ),
+        (
+            "git switch -c a-b && (cd crates && cargo fmt) && git commit -m x",
+            "master",
+            "@OWN@",
+            None,
+        ),
+        (
+            "git switch master && (cd crates && ls) && git commit -m x",
+            "sand",
+            "@OWN@",
+            refused,
+        ),
+    ];
+    assert_in_checkouts(table);
+}
+
+#[test]
+fn a_line_switch_is_read_as_git_reads_it() {
+    let refused = Some(RuleId::WorkerDefaultBranch);
+    let table: &[(&str, &str, &str, Option<RuleId>)] = &[
+        (
+            "git switch master && git pull --ff-only && git switch - && git commit -m x",
+            "sand",
+            "@OWN@",
+            None,
+        ),
+        (
+            "git switch -c tmp && git switch - && git commit -m x",
+            "master",
+            "@OWN@",
+            refused,
+        ),
+        (
+            "git switch -c tmp && git checkout @{-1} && git commit -m x",
+            "master",
+            "@OWN@",
+            refused,
+        ),
+        (
+            "git switch -c fix-x || git commit -m x",
+            "master",
+            "@OWN@",
+            refused,
+        ),
+        (
+            "git switch --detach && git commit -m x",
+            "master",
+            "@OWN@",
+            None,
+        ),
+        (
+            "git switch --create=a-b && git commit -m x",
+            "master",
+            "@OWN@",
+            None,
+        ),
+        (
+            "git switch --track origin/master && git commit -m x",
+            "sand",
+            "@OWN@",
+            refused,
+        ),
+        (
+            "git checkout -p a-b && git commit -m x",
+            "master",
+            "@OWN@",
+            refused,
+        ),
+        (
+            "git checkout docs/ && git commit -m x",
+            "master",
+            "@OWN@",
+            refused,
+        ),
+    ];
+    assert_in_checkouts(table);
+}
+
+/// Checks each line in a task folder `@OWN@` with a helper worktree `@HELPER@` and a worktree `@NESTED@` inside the task's.
+fn assert_in_checkouts(table: &[(&str, &str, &str, Option<RuleId>)]) {
+    let own = "S:/Code/demo-task";
+    let helper = "S:/Code/demo-helper";
+    let worktrees = "S:/Code/demo-task/.claude/worktrees";
+    let filled = |text: &str| {
+        text.replace("@OWN@", own)
+            .replace("@SUB@", &format!("{own}/crates/core"))
+            .replace("@HELPER@", helper)
+            .replace("@NESTED@", &format!("{worktrees}/agent-1"))
+    };
+    for (command, branch, cwd, expected) in table {
+        let mut scope = worker(branch);
+        scope.cwd = filled(cwd);
+        scope
+            .writable
+            .extend([own, helper, worktrees].map(GuardPath::new));
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(&filled(command)))),
+            *expected,
+            "{command} on {branch} in {cwd}"
+        );
+    }
+}
+
+#[test]
+fn a_temp_repository_is_free_even_when_the_session_stands_in_it() {
+    let mut scope = worker("master");
+    scope.cwd = format!("{TEMP}/probe");
+    assert_eq!(rule(&check_tool(&scope, &bash("git commit -m x"))), None);
+}
+
+#[test]
 fn a_push_after_a_switch_is_judged_by_the_new_branch() {
     let table: &[(&str, &str, Option<RuleId>)] = &[
         (

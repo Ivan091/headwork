@@ -5147,6 +5147,20 @@ fn a_fable_subagent_goes_after_an_allow_answer_that_names_fable() {
         "Keep it mine",
     );
     assert_eq!(w.pre("Agent", &fable_agent()).exit, 2, "kept");
+    answer_fable(&mut w, "git push origin e12-fable-audit");
+    assert_eq!(
+        w.pre("Agent", &fable_agent()).exit,
+        2,
+        "a command that only holds the word opens nothing"
+    );
+    answered(
+        &mut w,
+        "Review",
+        "May this task use `Fable`?",
+        &["Allow it for this task (Recommended)", "Keep it mine"],
+        "Allow it for this task (Recommended)",
+    );
+    assert_eq!(w.pre("Agent", &fable_agent()).exit, 2, "another header");
     answer_fable(&mut w, "Fable");
     assert_eq!(
         w.pre("Agent", &fable_agent()),

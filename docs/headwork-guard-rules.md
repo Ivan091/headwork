@@ -136,11 +136,13 @@ for a Windows-only cmdlet, which the guard reads. The desk's and the console's P
   push (`git push origin master`, `git push origin HEAD:master`) is allowed in every project since 2026-12-24; branch, pull
   request and merge stay the way to deliver (`docs/decisions/2026-12-24-default-branch-pushes-and-loops.md`). A `git switch` or
   `git checkout` earlier on the same line counts: `git switch -c a-b && git commit` passes on the default branch, and a switch to
-  the default branch before a commit is refused. A checkout of paths (`--`, `-p`, or a lone word with a dot) switches nothing.
-- The same rule judges a commit by the folder it runs in (followed through `cd` and `git -C`). The session's branch speaks for
-  the session's folder and for a folder the guard cannot tell; elsewhere a commit is refused only after the line switched that
-  folder to a default branch, and never under the temp folder, so a throwaway repository is free. Other checkouts, the main one
-  included, stay with `worker-git-outside`.
+  the default branch before a commit is refused. A checkout of paths (`--`, `-p`, `--patch`, or a lone word with a dot, `*` or `\\` or ending in `/`) switches nothing.
+- The same rule judges a commit by the folder it runs in (followed through `cd` and `git -C`), taken to its checkout: the
+  narrowest writable folder around it, the temp folder itself apart. The session's branch speaks for the session's checkout and
+  for a folder the guard cannot tell; another checkout is refused only after the line switched it to a default branch; a
+  repository under the temp folder that is no checkout of the task is free, the session's folder or not. The main checkout
+  stays with `worker-git-outside`. `git switch -` and `@{-1}` restore the branch before the line's switch. On a line with
+  `||` a switch may not have run, so the branch before it counts too.
 - `reset-soft-moving`: `git reset --soft` onto a remote-tracking ref (`origin/...`, `upstream/...`, `refs/remotes/...`,
   `@{u}`, `@{upstream}`); the squash target is the fork point, `git reset --soft "$(git merge-base HEAD origin/master)"`
   (`docs/decisions/2026-12-17-rollback-guard.md`).
@@ -149,7 +151,7 @@ for a Windows-only cmdlet, which the guard reads. The desk's and the console's P
 - `merge-auto-comment`: the same merges of a task on `merge: auto` while a comment of the user's on its pull requests has no
   `pr_reply`; an earlier `Merge` answer does not release it (epic #501, `docs/internals.md`, "PR comments").
 - `worker-fable`: an `Agent`, `Task` or `Workflow` call of a worker on Fable. It opens for the task when the user picks an
-  option starting with `Allow` in an `AskUserQuestion` headed `Allow` whose question names `Fable` in backticks (event
+  option starting with `Allow` in an `AskUserQuestion` headed `Allow` whose question names `Fable`, alone, in backticks (event
   `fable-allowed`), or answers the task's own Fable ask with the allow choice. A part asks for itself.
 
 ### Reserved commands
@@ -196,4 +198,4 @@ word as an argument (`echo do x`) is an argument (`docs/decisions/2026-12-24-def
 | `ask-push` | `Enforce` since 2026-12-18, the desk included; the refusal says how to load the deferred `PushNotification` (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`) |
 | `subagent-opus` | `Enforce` since 2026-12-19: an `Agent` or `Task` call on Opus without an `Opus because:` line in its prompt (`docs/decisions/2026-12-19-enforce-subagent-opus.md`) |
 | `review-unfinished` | `Enforce` since 2026-12-18, once the notice parser recognised subagent hand-backs (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`) |
-| `worker-git-outside` | open decision: backlog #354 |
+| `worker-git-outside` | verdict under #856 |

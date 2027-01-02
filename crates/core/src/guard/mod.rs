@@ -342,7 +342,7 @@ pub enum MergeAsk {
     /// error.
     Unread(String),
     /// The task is on `merge: auto` and this many comments of the user's on its pull requests are not answered with
-    /// `pr_reply`: `gh pr merge` is refused under `merge-auto-comment` until the user answers a `Merge` ask.
+    /// `pr_reply`: `gh pr merge` is refused under `merge-auto-comment` until each is answered.
     Comments(usize),
     /// The unanswered comments of a task on `merge: auto` could not be read: `gh pr merge` is refused under
     /// `merge-auto-comment`, with this error.
@@ -503,7 +503,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str) -> Decision {
         denies.extend(unaccounted_home(&parsed, line, home));
         denies.extend(sandboxed_merge(&parsed, line, home));
     }
-    let mut branches = LineBranches::new(scope);
+    let mut branches = LineBranches::new(scope, line);
     for (at, command) in parsed.iter().enumerate() {
         match command.program_name().as_str() {
             "cd" | "pushd" => {
@@ -760,7 +760,7 @@ fn check_worker_command(
         GitPlace::Granted => return Decision::Allow,
         GitPlace::Refused(decision) => return decision,
     }
-    branches.note(folder.clone(), &sub, &args);
+    branches.note(scope, folder.as_ref(), &sub, &args);
     match sub.as_str() {
         "commit" if branches.commits_on_default(scope, folder.as_ref()) => Decision::deny(
             RuleId::WorkerDefaultBranch,
