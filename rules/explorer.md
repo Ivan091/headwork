@@ -24,7 +24,7 @@
   picking, rewrite the candidates and ask again.
 - When your newest proposals round is accepted with a go (implement) and nothing open, and no later `Backlog` answer, file
   what it names without a `Backlog` ask (its one epic too): file only what the accepted round names; anything else still
-  needs the `Backlog` question.
+  needs the `Backlog` question. File what the round names before you ask `Backlog`: a later answer ends the round's grant.
 - An item that waits for another (any open item of any project) names it in `after` (`installed`: until headwork has it
   installed), never as "start after #N" in its text, which headwork ignores.
 - Picks that belong together: add one epic first (`backlog_add` with `epic`, once, no pick used), then each item with

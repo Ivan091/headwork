@@ -71,7 +71,7 @@ it has a narrow `backlog_add` that adds only what the user picked in its `Backlo
 round is accepted with a go (implement) and nothing open, and no later `Backlog` answer, what that round names,
 with no pick (`backlog-unasked` otherwise; headwork cannot
 match an add to a proposal, so the rules say to file only what the round names), logs `backlog-added` with its task and appends ` Source: <report>, task <name>` (`docs/decisions/2026-11-27-explore-kind.md`).
-It may also create one epic for its picks (`epic`, once per pick, not counted against them, related `See also` to its own item;
+It may also create one epic for its picks (`epic`, once per pick, and once in all after any round was accepted with a go, not counted against them, related `See also` to its own item;
 an accepted round needs no pick for it either) and
 set it as the `parent` of its items (`docs/decisions/2026-12-08-explorer-creates-epic.md`).
 A lead or a part (not one of an exploration) also has `backlog_add`, whose add is a proposal: a plain item for an agent (no epic, parent or owner `user`), in the backlog (blocked `depends` while an item named in `after` or `installed` is not done) with a note naming the proposing task and its item (a part's lead's), and the event `item-proposed`, with no cap; the analysis runner picks it up and its grill is the user's gate (`docs/decisions/2026-12-20-proposals-go-to-analysis.md`).
@@ -863,7 +863,7 @@ the spawn, then `spawn_linked`). Its brief (`core::backlog::analysis_brief`) has
 `notes_file`, `plan_file_name`), and says: analysis
 only, read only on code; a previous analysis may be in the file (update it); `analysis_finish` writes the fixed headings
 and the analyzer writes free sections; one task: `analysis_brief`; several: `analysis_split`, then `plan_add` and
-`plan_depend`, never `plan_finish`; not worth doing: verdict `reject`; then the scoping questions (below), `analysis_finish`, `SendUserFile` of the finished file, `done` (refused before `analysis_finish`); no `Backlog` or `Close` ask.
+`plan_depend`, never `plan_finish`; not worth doing: verdict `reject`; then the scoping questions (below), `analysis_finish`, `SendUserFile` of the finished file, `done` (refused before `analysis_finish`); no `Backlog` ask about the item analyzed (other items only as an accepted round or a `Backlog` answer allows), no `Close` ask.
 
 **Stored first.** The store is the source of truth for an analysis; the plan file is its draft. `analysis_finish` renders the
 file, then stores it as the item's `plan` output (title `Analysis plan`) with the fixed fields in its `meta`: `summary`, `verdict`

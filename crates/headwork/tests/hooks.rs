@@ -8498,6 +8498,33 @@ fn a_backlog_answer_after_an_accepted_round_wins_over_it() {
 }
 
 #[test]
+fn an_accepted_rounds_epic_stays_after_a_later_backlog_answer() {
+    let mut w = explore_world();
+    w.start();
+    let question = put_proposals(&mut w);
+    reply_proposals(&mut w, &question, "implement");
+    let (is_error, text) = add_epic(&mut w);
+    assert!(!is_error, "{text}");
+    let epic = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap()
+        .pop()
+        .unwrap()
+        .id;
+    answer_backlog(&mut w, "Guard x");
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(
+        identity,
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Guard x.", "parent": epic }),
+    );
+    assert!(!is_error, "{text}");
+    let (is_error, text) = add_epic(&mut w);
+    assert!(is_error && text.contains("one epic"), "{text}");
+}
+
+#[test]
 fn a_child_of_an_explorers_epic_does_not_wait_for_it() {
     let mut w = explore_world();
     w.start();

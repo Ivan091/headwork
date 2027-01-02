@@ -2271,6 +2271,24 @@ impl Store {
             .optional()?)
     }
 
+    /// The newest epic `task` added, however many `Backlog` answers came after it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn newest_explorer_epic(&self, task: TaskId) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT json_extract(data, '$.id') FROM events
+                 WHERE task_id = ?1 AND type = ?2 AND json_extract(data, '$.kind') = 'epic'
+                 ORDER BY id DESC LIMIT 1",
+                params![task.0, EVENT_BACKLOG_ADDED],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Moves an item's status through the guard ([`transition`]) and logs `backlog-moved` in the same transaction.
     ///
     /// # Errors

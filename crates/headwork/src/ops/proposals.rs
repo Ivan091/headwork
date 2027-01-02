@@ -128,6 +128,14 @@ impl Flow {
         self.newest_reading().is_some_and(|reading| reading.go())
     }
 
+    /// Whether the reading of any round asked to start the work.
+    #[must_use]
+    pub fn ever_go(&self) -> bool {
+        self.rounds
+            .iter()
+            .any(|stored| stored.reading().is_some_and(|reading| reading.go()))
+    }
+
     /// The proposals decided so far, across rounds, by number; a later reading of a number replaces an earlier one.
     #[must_use]
     pub fn settled(&self) -> Vec<(Proposal, Decision)> {
