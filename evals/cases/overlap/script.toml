@@ -9,10 +9,11 @@ steps = [
     { do = "mcp", tool = "report", arguments = { status = "review", summary = "opened", pr = "https://eval.invalid/eval/app/pull/1" } },
     { do = "run", argv = [
         "git",
-        "-c",
-        "alias.step=!i=0; until gh pr view 2 >/dev/null 2>&1; do i=$((i+1)); test $i -lt 120 || exit 1; sleep 1; done",
-        "step",
+        "config",
+        "alias.await-second",
+        "!i=0; until gh pr view 2 >/dev/null 2>&1; do i=$((i+1)); test $i -lt 120 || exit 1; sleep 1; done"
     ] },
+    { do = "run", argv = ["git", "await-second"] },
     { do = "run", argv = ["gh", "pr", "merge", "1", "--merge"] },
     { do = "mcp", tool = "recap", arguments = { text = "alpha added" } },
     { do = "mcp", tool = "report", arguments = { status = "done", summary = "alpha added" } },
