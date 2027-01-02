@@ -17,7 +17,7 @@ use crate::{Store, StoreError, TaskId};
 /// question that got an answer.
 pub const EVENT_ANALYSIS_ANSWERED: &str = "analysis-answered";
 
-/// The event of the user's pick in an analyzer's question headed `Go`: `{"item": N, "pick": "go" | "park" | "drop"}`.
+/// The event of a Park or Drop pick, or of its clearing: `{"item": N, "pick": "park" | "drop" | null}`.
 pub const EVENT_ANALYSIS_PICKED: &str = "analysis-picked";
 
 /// The event of a request to park the item once its analysis finishes: `{"item": N}`, logged on the analyzer's task by the
@@ -79,19 +79,18 @@ fn since_analysis(
         .collect())
 }
 
-/// What one ask said about the grill's `Go` question.
+/// What one ask said about the grill's pick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GoAnswer {
-    /// The ask held no answered question headed `Go`: the pick stays as it was.
+    /// The ask said nothing about the pick: it stays as it was.
     NotAsked,
-    /// The `Go` question was answered: with this pick, or with none (typed text, two picks, options that are not the
-    /// grill's), which clears an earlier pick.
+    /// The ask decided the pick: this one, or none, which clears an earlier pick.
     Answered(Option<GrillPick>),
 }
 
 impl Store {
     /// Logs one of analyzer `task`'s asks about `item` in one transaction: its answers ([`EVENT_ANALYSIS_ANSWERED`], when
-    /// there are any) and, when the `Go` question was answered, the pick or its absence ([`EVENT_ANALYSIS_PICKED`] with
+    /// there are any) and, when `go` is [`GoAnswer::Answered`], the pick or its absence ([`EVENT_ANALYSIS_PICKED`] with
     /// `pick` null).
     ///
     /// # Errors

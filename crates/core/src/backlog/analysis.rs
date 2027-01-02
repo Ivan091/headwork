@@ -18,20 +18,14 @@ pub const MAX_QUESTIONS: usize = 5;
 /// The plan file's fixed headings, in the order headwork writes them.
 pub const FIXED_HEADINGS: [&str; 5] = ["Summary", "Verdict", "Estimate", "Questions", "Answers"];
 
-/// The header of the grill's last question, whose options are [`GrillPick`]'s: `Go`, `Park` and `Drop`.
-pub const GRILL_HEADER: &str = "Go";
-
 /// What separates a question from the user's answer on a line of the plan file's `## Answers` section: an em dash between
 /// spaces, which a question rarely holds and a Markdown reader shows as one.
 pub const ANSWER_SEPARATOR: &str = " \u{2014} ";
 
-/// The suffix an option label of the `Go` question may carry after its word.
-pub const RECOMMENDED_SUFFIX: &str = " (Recommended)";
-
 /// The fixed fields of a finished analysis, as the `plan` output's `meta` keeps them.
 ///
 /// Its keys: `summary`, `verdict` (the verdict line, e.g. `epic: 3 children`), `estimate`, `questions`, `answers`
-/// (`<question> — <answer>`, the `Go` question left out), `pick` (`go`, `park` or `drop`, null when none) and
+/// (`<question> — <answer>`), `pick` (`go`, `park` or `drop`, null when none) and
 /// `children` (`{id, title}` each).
 #[must_use]
 pub fn plan_meta(
@@ -139,130 +133,6 @@ text_enum!(
         Drop => "drop",
     }
 );
-
-impl GrillPick {
-    /// The pick an option label names: exactly the word (`Go`, `Park`, `Drop`), optionally followed by
-    /// [`RECOMMENDED_SUFFIX`], without regard to case; `None` for any other label (`Drop later`, `Going`).
-    #[must_use]
-    pub fn from_label(label: &str) -> Option<Self> {
-        let label = label.trim();
-        let word = label
-            .len()
-            .checked_sub(RECOMMENDED_SUFFIX.len())
-            .and_then(|cut| {
-                let (word, suffix) = (label.get(..cut)?, label.get(cut..)?);
-                suffix
-                    .eq_ignore_ascii_case(RECOMMENDED_SUFFIX)
-                    .then_some(word)
-            })
-            .unwrap_or(label);
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|pick| pick.as_str().eq_ignore_ascii_case(word))
-    }
-}
-
-/// The question that ends the grill, as the hook reads it: its options and the labels the user picked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GoQuestion<'a> {
-    /// Whether the question allowed several picks.
-    pub multi_select: bool,
-    /// Its option labels.
-    pub options: &'a [String],
-    /// The option labels the user picked.
-    pub picked: &'a [String],
-}
-
-impl GoQuestion<'_> {
-    /// Whether the question is the grill's: single-select, with exactly three options that name Go, Park and Drop once
-    /// each ([`GrillPick::from_label`]).
-    #[must_use]
-    pub fn is_grill(&self) -> bool {
-        let mut named: Vec<GrillPick> = self
-            .options
-            .iter()
-            .filter_map(|label| GrillPick::from_label(label))
-            .collect();
-        named.sort_unstable();
-        !self.multi_select && self.options.len() == GrillPick::ALL.len() && named == GrillPick::ALL
-    }
-
-    /// The pick: the one picked label of a grill question ([`GoQuestion::is_grill`]); `None` for typed text, two picks
-    /// or a question that is not the grill's.
-    #[must_use]
-    pub fn pick(&self) -> Option<GrillPick> {
-        match self.picked {
-            [label] if self.is_grill() => GrillPick::from_label(label),
-            _ => None,
-        }
-    }
-}
-
-/// What an answer to a question the analyzer worded itself picks about the item `item`.
-///
-/// `None` when the question is not about what becomes of the item: single-select, naming `#<item>` and no other
-/// number written as `#N`, none of them a pull request's, with options that include `Park` and `Drop`.
-/// `Some(None)` for such a question answered otherwise: only an answer that is exactly one of
-/// those two options picks, never typed text that holds the word.
-#[must_use]
-pub fn disposition_pick(
-    asked: &GoQuestion<'_>,
-    (question, answer): (&str, &str),
-    item: i64,
-) -> Option<Option<GrillPick>> {
-    let number = item.to_string();
-    let mut named = question
-        .split('#')
-        .skip(1)
-        .map(|rest| {
-            rest.split(|c: char| !c.is_ascii_digit())
-                .next()
-                .unwrap_or_default()
-        })
-        .filter(|digits| !digits.is_empty())
-        .peekable();
-    let names_item = named.peek().is_some() && named.all(|digits| digits == number);
-    let offers = |pick| {
-        asked
-            .options
-            .iter()
-            .any(|label| GrillPick::from_label(label) == Some(pick))
-    };
-    if asked.multi_select
-        || !names_item
-        || names_pull_request(question)
-        || !offers(GrillPick::Park)
-        || !offers(GrillPick::Drop)
-    {
-        return None;
-    }
-    let picked = asked
-        .options
-        .iter()
-        .find(|label| label.trim() == answer.trim())
-        .and_then(|label| GrillPick::from_label(label))
-        .filter(|pick| matches!(pick, GrillPick::Park | GrillPick::Drop));
-    Some(picked)
-}
-
-/// Whether a `#N` of `question` is written as a pull request's, after `PR` or `pull request`.
-fn names_pull_request(question: &str) -> bool {
-    let lower = question.to_lowercase();
-    let mut before: Vec<&str> = lower.split('#').collect();
-    before.pop();
-    before.iter().any(|text| {
-        let mut words = text
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .rev();
-        match words.next() {
-            Some("pr") => true,
-            Some("request") => words.next() == Some("pull"),
-            _ => false,
-        }
-    })
-}
 
 /// Why a `reject` leaves nothing for the user to decide, so headwork closes the item.
 ///
@@ -459,7 +329,7 @@ impl AnalysisReport {
         })
     }
 
-    /// The same report with the grill's answers (the `Go` question left out) and the user's pick, for `## Answers`.
+    /// The same report with the grill's answers and the user's pick, for `## Answers`.
     #[must_use]
     pub fn with_grill(self, answers: Vec<GrillAnswer>, pick: Option<GrillPick>) -> Self {
         Self {

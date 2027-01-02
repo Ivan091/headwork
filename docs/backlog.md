@@ -916,9 +916,8 @@ asks no final `Go` question (backlog #679, `docs/decisions/2026-12-13-analysis-g
 `Go` ask of `docs/decisions/2026-12-03-analyzer-grill.md`): a finished analysis starts the item by default. After
 `analysis_finish` it sends the finished plan file again with `SendUserFile`.
 
-The outcome of `analysis_finish`, in order: the user's recorded pick (Go, Park or Drop, from an older analyzer's `Go` ask,
-which the hook still records, or a Park or Drop answered to the analyzer's own question about the item: single-select, naming
-`#<id>` and no other `#N` (never as `PR #<id>`), with `Park` and `Drop` among its options, the answer exactly that option), else a park request, else the analyzer's `park` argument, else Go. A park request is the
+The outcome of `analysis_finish`, in order: the user's recorded pick (Park or Drop, from a proposals reading), else a park
+request, else the analyzer's `park` argument, else Go. A park request is the
 event `analysis-park-requested` `{item}` on the analyzer's task, logged by the user's `backlog later` on an item under
 analysis with its analyzer live (reply "parked when its analysis finishes") or by `backlog analyze --park` (console
 `backlog_analyze` with `park: true`) right after the analyze move links the analyzer. `park` is the user's words, quoted and
@@ -929,7 +928,7 @@ closes the item with no ask (`docs/decisions/2027-01-01-analyses-close-themselve
 run that shows the work is there; it must hold a number) ends it `done`; `duplicate_of` (another item, not cancelled) ends it
 `cancelled` with the note `duplicate of #N`, relates the two, stores what this one reported as a `note` output on the other
 while it is open, and moves the open items that wait on it to wait on the other (an edge the dependency guard refuses is only
-removed). The user's Go, Park or Drop and a park request win over a reason. `digest` says each such close in one line under
+removed). The user's Park or Drop and a park request win over a reason. `digest` says each such close in one line under
 `Decided for you` for 48 hours, unless the item is reopened (`backlog_reopen`; a moved dependency stays on the other item).
 A `reject` without a reason also ends the item when the user's newest proposals reading accepted
 all and asked to go: then the item ends `done` (note `analysis ready: reject, done`, a move `via grill`), so its `depends` dependents
@@ -938,19 +937,18 @@ act on other open items: each is stored as a `decision` output `Follow-up from a
 refused without an accepted round (`docs/decisions/2026-12-21-accepted-reject-done.md`).
 Drop is the user's alone (`backlog cancel`, or their own Drop answer). `## Answers` and the plan output's `meta` (`pick`, `pick_how`) say how the
 outcome came about: `Pick: go (default)`, `Pick: park ("<words>", the analyzer)`, `Pick: park (requested by the user)`,
-`Pick: park` for an answered ask.
+`Pick: park` for a proposals reading.
 
 The answers are stored from the hook, the user's real picks, never the agent's claim. The `PostToolUse` hook of an
 `AskUserQuestion` by an analyzer whose item is under analysis (`ops::analysis::record_grill`) logs, in one transaction
 (`Store::record_grill_ask`):
 
 - `analysis-answered` `{item, answers: [{header, question, answer}]}` for every question that got an answer (a typed
-  answer counts too);
-- `analysis-picked` `{item, pick}` when the question headed `Go` (trimmed, without regard to case) was answered. `pick` is
-  set only when the question is the grill's (`core::backlog::GoQuestion`: single-select, exactly three options naming Go,
-  Park and Drop once each, every label exactly its word, optionally followed by ` (Recommended)`, without regard to case:
-  `GrillPick::from_label`) and exactly one of them was picked; typed text, two picks or other options (`Drop later`) log
-  `pick` null, which clears an earlier pick.
+  answer counts too).
+
+Such an answer picks nothing, whatever its header or options. The pick comes from a proposals round (`ops::proposals::record`),
+which logs `analysis-picked` `{item, pick}` for a Park or Drop reading, and `pick` null, which clears an earlier pick, for a
+later reading that asks to go.
 
 Then it rebuilds the item's `decision` output `The user's answers` (`ops::analysis::ANSWERS_OUTPUT_TITLE`) from the events:
 the same text as the plan's `## Answers` (`core::backlog::render_answers`). It is stored with `Replaces::SameTitle`
@@ -961,7 +959,7 @@ ask.
 `Store::grill_replies`, `Store::grill_pick` (the newest `analysis-picked`, null read as none) and `Store::park_requested`
 read only events after the newest move of kind `analyze` that linked the task, so a re-analysis starts clean. No store migration. `analysis_finish`
 writes `## Answers` from the stored answers: a numbered list `N. <question> — <answer>` (an em dash between spaces,
-`core::backlog::ANSWER_SEPARATOR`) without the `Go` question, or `none`, then `Pick: <go|park|drop>` with how it came about. Go with verdict
+`core::backlog::ANSWER_SEPARATOR`), or `none`, then `Pick: <go|park|drop>` with how it came about. Go with verdict
 `reject` is refused ("the user picked Go: change the verdict to single or epic, or ask again"). The pick decides what
 follows the analysis block, all in one transaction (`Store::finish_analysis`: the block, then an epic's children, then
 the pick's move):
@@ -999,7 +997,7 @@ tool, `docs/internals.md`, "Proposals"; `docs/decisions/2026-12-13-proposals-too
 round (`ops::proposals::record`):
 
 - a reading with `pick` Park or Drop (the `Park` or `Drop` option, or the typed words) on an analyzer whose item is under analysis is logged as
-  `analysis-picked`, the same trusted path as the old `Go` ask's pick, and `finish_analysis` honours it. An `Accept all and implement` reading
+  `analysis-picked`, and `finish_analysis` honours it. An `Accept all and implement` reading
   (`go`) is recorded but needs no pick, since Go is the default; it clears an earlier Park or Drop pick;
 - the answers output `The user's answers` is rebuilt, and the questions headed `Proposals` are never logged as plain answers;
 - `analysis_finish` is refused while the newest round has open proposals ("proposals 4, 5 are still open"), unless its reading

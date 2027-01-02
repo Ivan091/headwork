@@ -1,10 +1,9 @@
-//! The analyzer's grill (`docs/backlog.md`, section 15, "The grill"): the pick a `Go` option names and the guard rows of
-//! the analyzer's Go, Park and Drop.
+//! The analyzer's grill (`docs/backlog.md`, section 15, "The grill"): the pick's words and the guard rows of the analyzer's Go, Park
+//! and Drop.
 
 use headwork_core::backlog::{
-    BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect, GRILL_HEADER,
-    GoQuestion, GrillPick, LinkEffect, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target,
-    drop_cancels_child, transition,
+    BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect, GrillPick, LinkEffect,
+    MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target, drop_cancels_child, transition,
 };
 use proptest::prelude::*;
 
@@ -42,78 +41,6 @@ fn review() -> BacklogStatus {
         note: Some("analysis ready: single, park".to_owned()),
         before: ReturnTo::InProgress,
     })
-}
-
-#[test]
-fn a_pick_is_exactly_its_word_with_an_optional_recommended_suffix() {
-    let table: &[(&str, Option<GrillPick>)] = &[
-        ("Go", Some(GrillPick::Go)),
-        ("Go (Recommended)", Some(GrillPick::Go)),
-        ("go", Some(GrillPick::Go)),
-        ("park (recommended)", Some(GrillPick::Park)),
-        (" Park ", Some(GrillPick::Park)),
-        ("DROP", Some(GrillPick::Drop)),
-        ("  PARK it for later", None),
-        ("Drop later", None),
-        ("drop: not worth it", None),
-        ("Go(Recommended)", None),
-        ("Going", None),
-        ("Let's go", None),
-        ("", None),
-        ("(Recommended)", None),
-    ];
-    for (label, want) in table {
-        assert_eq!(GrillPick::from_label(label), *want, "{label:?}");
-    }
-    assert_eq!(GRILL_HEADER, "Go");
-}
-
-type PickRow<'a> = (&'a [String], bool, &'a [&'a str], Option<GrillPick>);
-
-fn labels(words: &[&str]) -> Vec<String> {
-    words.iter().map(|word| (*word).to_owned()).collect()
-}
-
-#[test]
-fn only_a_single_select_go_park_drop_question_with_one_pick_picks() {
-    let grill = labels(&["Go (Recommended)", "Park", "Drop"]);
-    let reordered = labels(&["drop", "GO", "Park (Recommended)"]);
-    let table: &[PickRow<'_>] = &[
-        (&grill, false, &["Park"], Some(GrillPick::Park)),
-        (&grill, false, &["Go (Recommended)"], Some(GrillPick::Go)),
-        (&reordered, false, &["drop"], Some(GrillPick::Drop)),
-        (&grill, true, &["Park"], None),
-        (&grill, false, &["Park", "Drop"], None),
-        (&grill, false, &[], None),
-    ];
-    for (options, multi_select, picked, want) in table {
-        let picked = labels(picked);
-        let question = GoQuestion {
-            multi_select: *multi_select,
-            options,
-            picked: &picked,
-        };
-        assert_eq!(
-            question.pick(),
-            *want,
-            "{options:?} {multi_select} {picked:?}"
-        );
-    }
-    for options in [
-        labels(&["Go", "Park", "Drop later"]),
-        labels(&["Go", "Park"]),
-        labels(&["Go", "Park", "Drop", "Other"]),
-        labels(&["Go", "Go", "Drop"]),
-    ] {
-        let picked = labels(&["Go"]);
-        let question = GoQuestion {
-            multi_select: false,
-            options: &options,
-            picked: &picked,
-        };
-        assert!(!question.is_grill(), "{options:?}");
-        assert_eq!(question.pick(), None, "{options:?}");
-    }
 }
 
 #[test]
