@@ -141,8 +141,8 @@ for a Windows-only cmdlet, which the guard reads. The desk's and the console's P
   narrowest writable folder around it, the temp folder itself apart. The session's branch speaks for the session's checkout and
   for a folder the guard cannot tell; another checkout is refused only after the line switched it to a default branch; a
   repository under the temp folder that is no checkout of the task is free, the session's folder or not. The main checkout
-  stays with `worker-git-outside`. `git switch -` and `@{-1}` restore the branch before the line's switch. On a line with
-  `||` a switch may not have run, so the branch before it counts too.
+  stays with `worker-git-outside`. `git switch -` and `@{-1}` restore the branch before the line's switch. A command that
+  follows a `||` in its and-or list may run without the switch, so the branch before it counts too.
 - `reset-soft-moving`: `git reset --soft` onto a remote-tracking ref (`origin/...`, `upstream/...`, `refs/remotes/...`,
   `@{u}`, `@{upstream}`); the squash target is the fork point, `git reset --soft "$(git merge-base HEAD origin/master)"`
   (`docs/decisions/2026-12-17-rollback-guard.md`).

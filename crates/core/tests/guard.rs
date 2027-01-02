@@ -5996,6 +5996,30 @@ fn a_line_switch_is_read_as_git_reads_it() {
             refused,
         ),
         (
+            "git switch -c fix-x && git commit -m \"fix: a || b\"",
+            "master",
+            "@OWN@",
+            None,
+        ),
+        (
+            "git switch -c fix-x && git commit -m x || echo failed",
+            "master",
+            "@OWN@",
+            None,
+        ),
+        (
+            "git switch -c fix-x || { echo taken; git commit -m x; }",
+            "master",
+            "@OWN@",
+            refused,
+        ),
+        (
+            "git switch -c fix-x || true && git commit -m x",
+            "master",
+            "@OWN@",
+            refused,
+        ),
+        (
             "git switch --detach && git commit -m x",
             "master",
             "@OWN@",

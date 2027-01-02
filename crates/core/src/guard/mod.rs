@@ -503,7 +503,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str) -> Decision {
         denies.extend(unaccounted_home(&parsed, line, home));
         denies.extend(sandboxed_merge(&parsed, line, home));
     }
-    let mut branches = LineBranches::new(scope, line);
+    let mut branches = LineBranches::new(scope);
     for (at, command) in parsed.iter().enumerate() {
         match command.program_name().as_str() {
             "cd" | "pushd" => {
@@ -762,14 +762,16 @@ fn check_worker_command(
     }
     branches.note(scope, folder.as_ref(), &sub, &args);
     match sub.as_str() {
-        "commit" if branches.commits_on_default(scope, folder.as_ref()) => Decision::deny(
-            RuleId::WorkerDefaultBranch,
-            "never commit on the default branch: create a kebab-case branch first",
-        ),
+        "commit" if branches.commits_on_default(scope, folder.as_ref(), command.follows_or()) => {
+            Decision::deny(
+                RuleId::WorkerDefaultBranch,
+                "never commit on the default branch: create a kebab-case branch first",
+            )
+        }
         "push" => check_push(
             scope,
             &args,
-            branches.pushes_default(scope, folder.as_ref()),
+            branches.pushes_default(scope, folder.as_ref(), command.follows_or()),
         ),
         "reset" => reset_soft::check_reset_soft(&args).unwrap_or(Decision::Allow),
         _ => Decision::Allow,

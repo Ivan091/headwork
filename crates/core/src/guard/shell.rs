@@ -94,6 +94,7 @@ pub struct SimpleCommand {
     outer: Vec<String>,
     scope: Vec<usize>,
     moved: bool,
+    ored: bool,
     unreadable: Option<Unreadable>,
 }
 
@@ -306,6 +307,13 @@ impl SimpleCommand {
     #[must_use]
     pub fn reaches(&self, later: &Self) -> bool {
         later.scope.starts_with(&self.scope)
+    }
+
+    /// Whether a `||` stands before the command in its and-or list, or in one around it, so it may run although a command
+    /// before it failed or did not run.
+    #[must_use]
+    pub const fn follows_or(&self) -> bool {
+        self.ored
     }
 
     /// Whether a wrapper or launcher starts the command in another folder than the line's (`env -C <dir>`, `sudo -D <dir>`,
@@ -534,8 +542,15 @@ impl Reader {
                 scope,
                 ..inherited.clone()
             };
+            let (first, first_behind) = (self.out.len(), self.behind.len());
             self.keywords(&written.words, &inherited);
             self.words(&written.words, &inherited);
+            if written.ored {
+                let behind = self.behind.iter_mut().skip(first_behind);
+                for command in self.out.iter_mut().skip(first).chain(behind) {
+                    command.ored = true;
+                }
+            }
         }
     }
 
@@ -547,6 +562,27 @@ impl Reader {
             let read = std::mem::replace(&mut self.out, out);
             self.behind.extend(read);
         }
+    }
+
+    /// Adds a command read as written, in the shell and launcher `inherited` names.
+    fn push(
+        &mut self,
+        words: Vec<String>,
+        env: Vec<String>,
+        assignments: Vec<String>,
+        inherited: &Inherited,
+        moved: bool,
+    ) {
+        self.out.push(SimpleCommand {
+            words,
+            env,
+            assignments,
+            outer: inherited.assignments.clone(),
+            scope: inherited.scope.clone(),
+            moved,
+            ored: false,
+            unreadable: None,
+        });
     }
 
     fn words(&mut self, written: &[String], inherited: &Inherited) {
@@ -562,15 +598,7 @@ impl Reader {
         let scope = inherited.scope.clone();
         if words.is_empty() {
             if !own.is_empty() {
-                self.out.push(SimpleCommand {
-                    words,
-                    env: own,
-                    assignments,
-                    outer,
-                    scope,
-                    moved,
-                    unreadable: None,
-                });
+                self.push(words, own, assignments, inherited, moved);
             }
             return;
         }
@@ -587,6 +615,7 @@ impl Reader {
             outer: outer.clone(),
             scope: scope.clone(),
             moved,
+            ored: false,
             unreadable: Some(reason),
         };
         let launched_by = |reader: &mut Self, env: Vec<String>| Inherited {
@@ -629,27 +658,11 @@ impl Reader {
             if let Some(script) = operand
                 && !shell.stdin_flag
             {
-                self.out.push(SimpleCommand {
-                    words: script.to_vec(),
-                    env,
-                    assignments,
-                    outer,
-                    scope,
-                    moved,
-                    unreadable: None,
-                });
+                self.push(script.to_vec(), env, assignments, inherited, moved);
                 return;
             }
         }
-        self.out.push(SimpleCommand {
-            words,
-            env,
-            assignments,
-            outer,
-            scope,
-            moved,
-            unreadable: None,
-        });
+        self.push(words, env, assignments, inherited, moved);
     }
 }
 
@@ -1037,6 +1050,7 @@ enum Quote {
 struct Written {
     words: Vec<String>,
     path: Vec<usize>,
+    ored: bool,
 }
 
 /// A group that runs its commands in a shell of their own: parentheses (a subshell, `$(...)`), braces (counted as one
@@ -1089,6 +1103,15 @@ struct Shells {
     link: Option<Link>,
     piped: bool,
     joined: bool,
+    or: Ored,
+}
+
+/// Whether a `||` stands before the commands read now: in their and-or list (`here`), or in a list around the group they are
+/// in (`around`), which a new list inside the group keeps.
+#[derive(Debug, Default, Clone, Copy)]
+struct Ored {
+    here: bool,
+    around: bool,
 }
 
 /// An open group: its kind and the state of the enclosing shell to restore when it closes.
@@ -1098,6 +1121,7 @@ struct Frame {
     base: Vec<usize>,
     element: Option<usize>,
     link: Option<Link>,
+    or: Ored,
 }
 
 impl Shells {
@@ -1121,6 +1145,7 @@ impl Shells {
         match separator {
             Separator::Pipe => self.piped = true,
             Separator::And | Separator::Or => {
+                self.or.here |= separator == Separator::Or;
                 self.join(separator);
                 self.piped = false;
                 self.joined = true;
@@ -1129,6 +1154,7 @@ impl Shells {
             Separator::List | Separator::Background => {
                 self.element = None;
                 self.link = None;
+                self.or.here = self.or.around;
                 self.piped = false;
                 self.joined = false;
             }
@@ -1165,7 +1191,9 @@ impl Shells {
             base: std::mem::replace(&mut self.base, base),
             element: self.element.take(),
             link: self.link.take(),
+            or: self.or,
         });
+        self.or.around = self.or.here;
         self.piped = false;
         self.joined = false;
     }
@@ -1178,6 +1206,8 @@ impl Shells {
             self.base = frame.base;
             self.element = frame.element;
             self.link = frame.link;
+            self.or.here |= frame.or.here;
+            self.or.around = frame.or.around;
         }
         self.piped = false;
         self.joined = false;
@@ -1240,7 +1270,8 @@ impl Builder {
         let empty = words.is_empty();
         if !empty {
             let path = self.shells.path(separator);
-            self.commands.push(Written { words, path });
+            let ored = self.shells.or.here;
+            self.commands.push(Written { words, path, ored });
         }
         self.shells.after(separator, empty);
     }

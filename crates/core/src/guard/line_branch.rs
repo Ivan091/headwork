@@ -36,18 +36,15 @@ enum Target {
 pub(super) struct LineBranches {
     session: GuardPath,
     switched: Vec<(GuardPath, String)>,
-    /// The line holds `||`, so a command may run although a switch before it did not.
-    unsure: bool,
 }
 
 impl LineBranches {
-    /// Starts `line` in the session's folder.
-    pub(super) fn new(scope: &Scope, line: &str) -> Self {
+    /// Starts a line in the session's folder.
+    pub(super) fn new(scope: &Scope) -> Self {
         let cwd = scope.places.resolve(&scope.cwd, &scope.cwd);
         Self {
             session: checkout_root(scope, &cwd).unwrap_or(cwd),
             switched: Vec::new(),
-            unsure: line.contains("||"),
         }
     }
 
@@ -97,11 +94,17 @@ impl LineBranches {
     }
 
     /// Whether the checkout `key` may be on a default branch when the command runs: by the line's last switch there, else
-    /// by `before`, the branch it had before the line; by either on a line with `||`.
-    fn on_default(&self, scope: &Scope, key: &GuardPath, before: Option<&str>) -> bool {
+    /// by `before`, the branch it had before the line; by either when `may_skip`, a command that may run without the switch.
+    fn on_default(
+        &self,
+        scope: &Scope,
+        key: &GuardPath,
+        before: Option<&str>,
+        may_skip: bool,
+    ) -> bool {
         let last = self.switches(key).next_back();
         let now = last.or(before);
-        let skipped = before.filter(|_| self.unsure);
+        let skipped = before.filter(|_| may_skip);
         [now, skipped]
             .into_iter()
             .flatten()
@@ -109,21 +112,31 @@ impl LineBranches {
     }
 
     /// Whether a push from `folder` leaves the default branch: by the line's switch there, else by the session's branch.
-    pub(super) fn pushes_default(&self, scope: &Scope, folder: Option<&GuardPath>) -> bool {
+    pub(super) fn pushes_default(
+        &self,
+        scope: &Scope,
+        folder: Option<&GuardPath>,
+        may_skip: bool,
+    ) -> bool {
         let key = self.key(scope, folder);
-        self.on_default(scope, &key, scope.branch.as_deref())
+        self.on_default(scope, &key, scope.branch.as_deref(), may_skip)
     }
 
     /// Whether a commit in `folder` lands on the default branch. The session's branch speaks for the session's checkout and
     /// for a folder the guard cannot tell; a commit elsewhere counts only after the line switched that checkout to a default
     /// branch, and never in a repository under the temp folder that is no checkout of the task.
-    pub(super) fn commits_on_default(&self, scope: &Scope, folder: Option<&GuardPath>) -> bool {
+    pub(super) fn commits_on_default(
+        &self,
+        scope: &Scope,
+        folder: Option<&GuardPath>,
+        may_skip: bool,
+    ) -> bool {
         let key = self.key(scope, folder);
         if checkout_root(scope, &key).is_none() && in_temp(scope, &key) {
             return false;
         }
         let before = scope.branch.as_deref().filter(|_| key == self.session);
-        self.on_default(scope, &key, before)
+        self.on_default(scope, &key, before, may_skip)
     }
 }
 
