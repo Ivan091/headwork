@@ -905,11 +905,15 @@ fn keeps_detached(args: &[String]) -> bool {
     if args.iter().skip_while(|arg| *arg != "--").nth(1).is_some() {
         return true;
     }
-    let names: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .filter(|arg| *arg == "-" || !arg.starts_with('-'))
-        .collect();
+    let mut words = args.iter().map(String::as_str);
+    let mut names = Vec::new();
+    while let Some(word) = words.next() {
+        if word == "--conflict" {
+            words.next();
+        } else if word == "-" || !word.starts_with('-') {
+            names.push(word);
+        }
+    }
     match names.as_slice() {
         [name] => *name == "." || detaches(name),
         _ => true,

@@ -3399,6 +3399,7 @@ const REVIEWER_REFUSED: &[&str] = &[
     "git checkout -",
     "git checkout release/1.2",
     "git checkout topic --",
+    "git checkout --conflict merge topic",
     "git --work-tree=/tmp/x commit --allow-empty -m x",
     "git --work-tree=/tmp/x push origin HEAD:topic",
     "git checkout -B master HEAD",
