@@ -2375,6 +2375,23 @@ fn record_background(store: &Store, call: &Call<'_>, tool: &str) -> Result<bool>
     Ok(false)
 }
 
+/// Records the Markdown or text file a task's `Write` or `Edit` just changed, when it lies in a scratchpad below the temp
+/// folder, so `item_output_add` may read it by its path; whether the call was one of those tools. A failure is only noted.
+fn record_scratch_text(store: &Store, call: &Call<'_>, tool: &str) -> Result<bool> {
+    if !matches!(tool, "Write" | "Edit" | "MultiEdit") {
+        return Ok(false);
+    }
+    let written = call
+        .text_of_input("file_path")
+        .and_then(|path| super::outputs::scratch_text(call.env.temp, path));
+    if let (Some(task), Some(path)) = (call.task, written)
+        && let Err(error) = store.record_scratch_text(Actor::Hook, task.id, &call.session.id, &path)
+    {
+        note(store, call, &json!({ "scratch-text": error.to_string() }))?;
+    }
+    Ok(true)
+}
+
 fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let tool = call.text("tool_name").unwrap_or_default();
     if let Err(error) = record_self_made_worktrees(store, call, tool) {
@@ -2384,7 +2401,7 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             &json!({ "self-made-worktree": error.to_string() }),
         )?;
     }
-    if record_background(store, call, tool)? {
+    if record_scratch_text(store, call, tool)? || record_background(store, call, tool)? {
         return Ok(HookReply::default());
     }
     if !TRACKED_TOOLS.contains(&tool) {

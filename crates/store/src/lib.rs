@@ -113,7 +113,9 @@ pub use numbers::{
     EVENT_ITEM_TOOL_CALL, EVENT_TICKET_DB_READ, EndedCycle, LongWait, Loss, MergedItem, TickPass,
     ToolCounts,
 };
-pub use outputs::{EVENT_OUTPUT_ADDED, ItemOutput, ItemOutputs, NewOutput, Replaces, TaskItems};
+pub use outputs::{
+    EVENT_OUTPUT_ADDED, EVENT_SCRATCH_TEXT, ItemOutput, ItemOutputs, NewOutput, Replaces, TaskItems,
+};
 pub use park::{JobRow, LOST_NOTE_PREFIX, NewJob, NewRecap, ParkRow, RecapRow};
 pub use pr_comments::{
     CommentCounts, EVENT_PR_STATE_SETTLED, PolledPr, PrCommentRow, SeenComment, Settled,
