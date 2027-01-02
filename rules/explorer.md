@@ -77,7 +77,7 @@
   `Accept all and implement (Recommended)`, `Park` and `Drop`. The reply is an option, `3b`, `up to 4` or words; headwork reads it and the next
   round carries the open ones. Unread words: revise the proposals, run the next round. Never ask what you can look up. Ask the whole plan's design choices here (looks, colours, sound); the build asks only what needs a result.
   `Accept all and implement` means call `analysis_finish` in the same turn, whatever the verdict (no `Go` ask, a `reject` too); nothing open means finish; `Park` or `Drop`
-  is recorded as the pick: call `analysis_finish`, headwork parks or cancels the item; any pushback keeps analysing. Put the accepted decisions into the
+  in this `Proposals` ask (never in a plain question) is recorded as the pick: call `analysis_finish`, headwork parks or cancels the item; any pushback keeps analysing. Put the accepted decisions into the
   `analysis_brief` or the children's briefs (headwork appends `## Decisions` to a plain item's brief).
 - Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later, and a `title` of 3 to 6 words
   when the item's own is long or vague: its task carries it): it starts the item (its

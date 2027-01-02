@@ -3250,7 +3250,7 @@ fn a_plain_question_headed_go_or_offering_park_and_drop_picks_nothing() {
 }
 
 #[test]
-fn a_task_that_is_not_an_analyzer_records_nothing_for_a_go_answer() {
+fn a_task_that_is_not_an_analyzer_records_nothing_for_an_answer() {
     let mut w = world();
     let notes = w.notes();
     w.ok(

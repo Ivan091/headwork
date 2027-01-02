@@ -223,8 +223,8 @@ impl Store {
         )
     }
 
-    /// The pick of the newest `Go` answer analyzer `task` got about `item` since its newest analyze move; `None` before
-    /// the user picked, or when the newest answer picked nothing.
+    /// The newest pick recorded for analyzer `task` about `item` since its newest analyze move; `None` before one, or when
+    /// the newest cleared it.
     ///
     /// # Errors
     ///

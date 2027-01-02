@@ -3,8 +3,9 @@
 //! `analysis_brief` stores a plain item's plan, `analysis_split` makes it an epic, and `analysis_finish` writes the plan
 //! file's fixed headings, blocks the item for the user's review and carries out the outcome: Go (the default) starts it
 //! (backlog #387), Park moves it back to the backlog, Drop cancels it, and a `reject` with no pick and no park stays in
-//! Review. Park comes from the user's pick, a park request, or the analyzer's `park` words; the answers and a pick come from
-//! the user's own `AskUserQuestion` replies, which the `PostToolUse` hook records ([`record_grill`]).
+//! Review. Park comes from the user's pick, a park request, or the analyzer's `park` words. The user's own `AskUserQuestion`
+//! replies are recorded by the `PostToolUse` hook: a plain question's as answers ([`record_grill`]), a `Proposals` round's
+//! as a pick (`ops::proposals::record`).
 //!
 //! Each tool resolves the calling task as the analyzer of its item ([`Analyzer::of`]) and acts only while the item is under
 //! analysis: in progress and linked to that task.
@@ -279,7 +280,7 @@ fn outcome(
 /// words, else Go.
 ///
 /// Checks, in order: the verdict against the item ([`check_verdict`]); the outcome, in that order: the pick of this analyzer
-/// on its item since it was linked ([`Store::grill_pick`], from the hook, so an analyzer that still asks keeps working),
+/// on its item since it was linked ([`Store::grill_pick`], from a proposals reading, `ops::proposals::record`),
 /// else a park request ([`Store::park_requested`]: `backlog later` during the analysis or `backlog analyze --park`), else
 /// `park` (the user's words, quoted, logged as the analyzer's Park pick), else Go. A `reject` with none of them stays in
 /// Review: the item is blocked `decision` with the note `analysis ready: reject` and nothing moves after the block. A
