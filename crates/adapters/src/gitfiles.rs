@@ -55,6 +55,15 @@ pub fn dirs(dir: &Path) -> Option<GitDirs> {
     Some(GitDirs { git_dir, common })
 }
 
+/// The branch a stopped rebase returns to, in the checkout `dir` lies in; `None` when there is none or it cannot be read.
+#[must_use]
+pub fn rebasing(dir: &Path) -> Option<String> {
+    let checkout = dir
+        .ancestors()
+        .find(|folder| folder.join(".git").exists())?;
+    dirs(checkout)?.rebasing()
+}
+
 /// The files do not settle the question: ask git.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NeedsGit;
@@ -218,13 +227,20 @@ mod tests {
 
     #[test]
     fn a_stopped_rebase_names_the_branch_it_returns_to() {
-        let (_root, dirs) = plain();
+        let (root, dirs) = plain();
         assert_eq!(dirs.rebasing(), None, "no rebase");
         write(
             &dirs.git_dir.join("rebase-merge").join("head-name"),
             "refs/heads/master\n",
         );
         assert_eq!(dirs.rebasing(), Some("master".to_owned()));
+        let below = root.path().join("crates").join("core");
+        std::fs::create_dir_all(&below).unwrap();
+        assert_eq!(
+            rebasing(&below),
+            Some("master".to_owned()),
+            "from a subfolder"
+        );
         std::fs::remove_dir_all(dirs.git_dir.join("rebase-merge")).unwrap();
         write(
             &dirs.git_dir.join("rebase-apply").join("head-name"),

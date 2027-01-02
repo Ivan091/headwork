@@ -26,7 +26,7 @@ that Claude Code kills before it answers let the call through; over an eval home
 - files a shell line writes (`echo x > file`, `sed -i`): only the edit tools are held to the folders;
 - for every rule but `user-only`, a command behind `headwork gate run <gate> --` (backlog #856);
 - a command in `$(...)` inside double quotes, but for `user-only` and the worker's git rules (force push, default branch,
-  push repository, git outside, `reset --soft`).
+  push repository, git outside, `reset --soft`, and `explore-write` on a git write).
 
 ## Modes
 
@@ -136,7 +136,8 @@ for a Windows-only cmdlet, which the guard reads. The desk's and the console's P
   `GIT_CONFIG*`; a forced push whose remote, refspec or option comes from a variable or a substitution (the expected commit
   of `--force-with-lease=<branch>:<commit>` may); a wide lease push (`--all`, `--tags`, `--delete`, a `*`, `:` or `:branch`
   refspec), one of a tag (`refs/tags/...`, `tag <name>`) or one with an option that changes what is pushed; and a lease push with no refspec or `HEAD` while no branch is
-  known, unless the line switched to one or ran `git rebase --continue` first (the branch the rebase returns to counts). `--force-with-lease` and `--force-if-includes` may rewrite any
+  known, unless the line switched to one or ran `git rebase --continue` first. A branch is known in the session's checkout
+  only; elsewhere name it. After `--continue` the branch the stopped rebase returns to counts, and an unread one is unknown. `--force-with-lease` and `--force-if-includes` may rewrite any
   branch but a default one, which stays with `worker-default-branch`.
 - `worker-default-branch`: a commit on the default branch, and a push that reaches it other than plainly: forced, deleting
   (`:master`, `--delete`), wide from the default branch (`--all`, `--tags`; from a task branch `--all` passes, as before, and

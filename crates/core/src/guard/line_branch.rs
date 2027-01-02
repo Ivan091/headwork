@@ -24,9 +24,6 @@ const PREVIOUS: &[&str] = &["-", "@{-1}", "@"];
 /// What a switch leaves checked out when it names no branch.
 const DETACHED: &str = "HEAD";
 
-/// What a finished rebase leaves checked out when the branch it returns to is unread: a branch, but no default one.
-const REBASED: &str = "@rebased";
-
 /// Where a `git switch` or `git checkout` moves to.
 #[derive(Debug)]
 enum Target {
@@ -67,13 +64,14 @@ impl LineBranches {
             .map(|(_, branch)| branch.as_str())
     }
 
-    /// What `folder`'s checkout has checked out: by the line's last move there, else the session's branch.
+    /// What `folder`'s checkout has checked out: by the line's last move there, else, in the session's checkout, the
+    /// session's branch; `None` when neither tells.
     pub(super) fn checked_out(&self, scope: &Scope, folder: Option<&GuardPath>) -> Option<String> {
         let key = self.key(scope, folder);
         self.switches(&key)
             .next_back()
             .map(str::to_owned)
-            .or_else(|| scope.branch.clone())
+            .or_else(|| scope.branch.clone().filter(|_| key == self.session))
     }
 
     /// Remembers the branch a `git switch` or `git checkout` in `folder` leaves checked out, and a `git rebase --continue`.
@@ -89,9 +87,11 @@ impl LineBranches {
             && self.checked_out(scope, folder).as_deref() == Some(DETACHED)
         {
             let key = self.key(scope, folder);
-            let returned = scope.rebasing.clone().filter(|_| key == self.session);
-            self.switched
-                .push((key, returned.unwrap_or_else(|| REBASED.to_owned())));
+            if key == self.session
+                && let Some(returned) = scope.rebasing.clone()
+            {
+                self.switched.push((key, returned));
+            }
             return;
         }
         let Some(target) = switch_target(sub, args) else {

@@ -104,7 +104,7 @@ pub trait GitProbe: std::fmt::Debug {
     fn branch(&self, dir: &str) -> Option<String>;
     /// The branch a rebase stopped in `dir` returns to.
     fn rebasing(&self, dir: &str) -> Option<String> {
-        gitfiles::dirs(Path::new(dir)).and_then(|dirs| dirs.rebasing())
+        gitfiles::rebasing(Path::new(dir))
     }
     /// The remotes of `dir`: name and `owner/name`.
     fn remotes(&self, dir: &str) -> Vec<(String, String)>;

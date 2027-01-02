@@ -27,6 +27,8 @@ Known limits:
   inside one is still refused; quoted text such as a `printf` argument is no command;
 - the shell splits an unquoted substitution into words, so one in the expected commit of a lease could add a refspec; the
   guard does not see that;
-- `git rebase --continue` counts whether or not it succeeds. The branch it returns to is read from the session folder's
-  rebase state only, so in another checkout, or when the rebase itself started on the same line, it counts as not default;
+- `git rebase --continue` counts whether or not it succeeds. The branch it returns to is read from the rebase state of the
+  session's checkout; when that cannot be read (a reftable repository, a rebase of a detached `HEAD`) the branch stays
+  unknown and a push with no refspec or `HEAD` is refused. Another checkout, a helper worktree included, has no known
+  branch unless the line switches there, so its lease push names the branch;
 - a tag named bare (`git push --force-with-lease origin v1`) cannot be told from a branch.

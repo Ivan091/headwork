@@ -1530,8 +1530,10 @@ fn worker_force_push_table() {
     ];
     for (command, branch, expected) in table {
         let call = bash(command);
+        let mut scope = worker(branch);
+        scope.rebasing = (*branch == "HEAD").then(|| "sand".to_owned());
         assert_eq!(
-            rule(&check_tool(&worker(branch), &call)),
+            rule(&check_tool(&scope, &call)),
             *expected,
             "{command} on {branch}"
         );
@@ -6266,8 +6268,28 @@ fn a_detached_head_takes_a_lease_push_only_after_the_line_names_a_branch() {
         ),
         (
             format!("git -C {other} rebase --continue && git -C {other} push --force-with-lease"),
+            Some("sand"),
+            force,
+        ),
+        (
+            format!("git -C {other} switch b && git -C {other} push --force-with-lease"),
             None,
             None,
+        ),
+        (
+            format!("git -C {other} push --force-with-lease origin HEAD"),
+            None,
+            force,
+        ),
+        (
+            format!("git -C {other} push --force-with-lease origin b"),
+            None,
+            None,
+        ),
+        (
+            "git rebase --continue && git push --force-with-lease".to_owned(),
+            None,
+            force,
         ),
     ];
     for (command, rebasing, expected) in table {
