@@ -513,6 +513,8 @@ round of numbered proposals. The pure part is `core::proposals` (`docs/decisions
 - **Who uses it.** Since #736 the rules say so: analyzers, epic and re-plan explorers (before `plan_add`), a report explorer's
   `## Open questions`, a lead's scope confirmation, workers with two or more open choices, and the desk. The console and single
   choices keep `AskUserQuestion` (`docs/decisions/2026-12-13-proposals-flow.md`).
+- **Waiting analysis.** `analysis_finish` `after`/`installed` reach the store as `AnalysisFinish::waits_for` and `AnalysisGo`
+  (`docs/backlog.md`, section 15, "The grill"), so the edges and the recorded go land with the analysis block.
 - **The analysis.** See `docs/backlog.md`, section 15, "The grill": a Park or Drop reading is the user's pick, `analysis_finish`
   refuses while proposals are open, the decisions head `## Answers` and the plan output's `meta.decisions`, and a plain item's
   spawned brief gets a `## Decisions` section.

@@ -5231,3 +5231,217 @@ fn a_close_frees_needs_you_so_a_ready_item_starts() {
     );
     assert!(headwork::ops::kanban::wip(&w.store).unwrap().pull_allowed());
 }
+
+fn run_items(w: &mut World) {
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Tick,
+    };
+    headwork::ops::items::run(&mut w.store, &env);
+}
+
+fn single_after(after: &[i64]) -> Value {
+    let mut report = single_report();
+    report["after"] = json!(after);
+    report
+}
+
+fn analyzed_with_brief(w: &mut World, text: &str, slug: &str) -> (i64, String) {
+    let (id, analyzer) = w.analyze_plain(text);
+    plan_with_brief(w, id, &analyzer, slug);
+    (id, analyzer)
+}
+
+fn block_of(w: &World, id: i64) -> (BlockReason, Option<String>) {
+    let status = w.status(id);
+    let Some(block) = status.block() else {
+        unreachable!("#{id} is {status}")
+    };
+    (block.reason, block.note.clone())
+}
+
+#[test]
+fn a_go_of_an_item_that_waits_keeps_the_go_and_starts_once_the_dependency_is_done() {
+    let mut w = world();
+    let first = add_item(&mut w, "First");
+    let (id, analyzer) = analyzed_with_brief(&mut w, "Second", "second");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &single_after(&[first]));
+    assert_eq!(finished["pick"], json!("go"));
+    assert_eq!(finished["waits_for"], json!(format!("#{first} (open)")));
+    assert!(
+        finished.get("spawned").is_none_or(Value::is_null),
+        "{finished}"
+    );
+    assert!(
+        finished["next"].as_str().unwrap().contains("waits for"),
+        "{finished}"
+    );
+    assert_eq!(
+        block_of(&w, id),
+        (BlockReason::Depends, Some(format!("#{first}")))
+    );
+    let item = w.store.backlog_item(id).unwrap();
+    assert!(item.go_at.is_some(), "the go is kept");
+    assert_eq!(item.deps, vec![first]);
+    assert_eq!(
+        w.store.board(true).unwrap().tasks.len(),
+        1,
+        "only the analyzer"
+    );
+    run_items(&mut w);
+    assert_eq!(block_of(&w, id).0, BlockReason::Depends, "still waits");
+    w.ok("backlog_done", &json!({ "id": first, "note": "by hand" }));
+    run_items(&mut w);
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
+    let started = w.store.backlog_item(id).unwrap().task.unwrap().name;
+    assert_ne!(started, analyzer, "a task spawned from the stored plan");
+}
+
+#[test]
+fn a_go_of_an_item_whose_dependency_is_done_starts_at_once() {
+    let mut w = world();
+    let first = add_item(&mut w, "First");
+    w.ok("backlog_done", &json!({ "id": first, "note": "by hand" }));
+    let (id, analyzer) = analyzed_with_brief(&mut w, "Second", "second");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &single_after(&[first]));
+    assert!(finished.get("waits_for").is_none(), "{finished}");
+    assert_started(&w, id, &finished, &analyzer);
+    assert_eq!(w.store.backlog_item(id).unwrap().deps, vec![first]);
+}
+
+#[test]
+fn a_cancelled_dependency_of_a_waiting_item_shows_as_dep_cancelled() {
+    let mut w = world();
+    let first = add_item(&mut w, "First");
+    let (id, analyzer) = analyzed_with_brief(&mut w, "Second", "second");
+    w.worker_ok(&analyzer, "analysis_finish", &single_after(&[first]));
+    user_moves(&mut w, first, headwork_core::backlog::Target::Cancelled);
+    assert_eq!(block_of(&w, id).0, BlockReason::DepCancelled);
+}
+
+#[test]
+fn a_park_stores_the_dependencies_and_parks() {
+    let mut w = world();
+    let first = add_item(&mut w, "First");
+    let (id, analyzer) = analyzed_with_brief(&mut w, "Second", "second");
+    let mut report = single_after(&[first]);
+    report["park"] = json!("later please");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &report);
+    assert_eq!(finished["waits_for"], json!(format!("#{first} (open)")));
+    assert_eq!(block_of(&w, id).0, BlockReason::Depends);
+    assert!(w.store.backlog_item(id).unwrap().go_at.is_none(), "no go");
+}
+
+#[test]
+fn a_drop_ignores_the_dependencies() {
+    let mut w = world();
+    let first = add_item(&mut w, "First");
+    let (id, analyzer) = analyzed_with_brief(&mut w, "Second", "second");
+    w.grill(&analyzer, GrillPick::Drop);
+    w.worker_ok(&analyzer, "analysis_finish", &single_after(&[first]));
+    assert_eq!(w.status(id), BacklogStatus::Cancelled);
+    assert_eq!(w.store.backlog_item(id).unwrap().deps, Vec::<i64>::new());
+}
+
+#[test]
+fn a_refused_dependency_writes_nothing_and_leaves_the_analysis_open() {
+    let mut w = world();
+    let cancelled = add_item(&mut w, "Cancelled");
+    user_moves(&mut w, cancelled, headwork_core::backlog::Target::Cancelled);
+    let (id, analyzer) = analyzed_with_brief(&mut w, "Second", "second");
+    let waiter = add_item(&mut w, "Waiter");
+    w.store
+        .add_backlog_dependency(waiter, id, Actor::User, None)
+        .unwrap();
+    let open = add_item(&mut w, "Open");
+    let plan = format!("{}/ideas/{id}-second.md", w.home_dir());
+    let before = std::fs::read_to_string(&plan).unwrap();
+    let title = w.store.backlog_item(id).unwrap().title;
+    for (key, ids, why) in [
+        ("after", vec![open, id], "itself"),
+        ("after", vec![9999], "9999"),
+        ("after", vec![cancelled], "cancelled"),
+        ("after", vec![waiter], "cycle"),
+        ("installed", vec![open], "installed"),
+    ] {
+        let mut report = single_report();
+        report[key] = json!(ids);
+        report["title"] = json!("Renamed by a refused call");
+        let (is_error, text) = w.worker(&analyzer, "analysis_finish", &report);
+        assert!(is_error && text.contains(why), "{key} {why}: {text}");
+        assert_eq!(w.status(id), BacklogStatus::InProgress, "{why}");
+        assert!(w.store.backlog_item(id).unwrap().deps.is_empty(), "{why}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&plan).unwrap(),
+        before,
+        "not rewritten"
+    );
+    assert_eq!(
+        w.store.backlog_item(id).unwrap().title,
+        title,
+        "not renamed"
+    );
+    assert_eq!(
+        w.store.item_outputs(id).unwrap().current,
+        Vec::new(),
+        "nothing stored"
+    );
+    for (verdict, why) in [("epic", "plan_depend"), ("reject", "builds nothing")] {
+        let mut report = single_after(&[open]);
+        report["verdict"] = json!(verdict);
+        let (is_error, text) = w.worker(&analyzer, "analysis_finish", &report);
+        assert!(is_error && text.contains(why), "{verdict}: {text}");
+        assert_eq!(w.status(id), BacklogStatus::InProgress, "{verdict}");
+    }
+}
+
+#[test]
+fn a_go_of_a_waiting_item_under_a_dispatch_pause_starts_after_the_dependency_and_the_resume() {
+    let mut w = world();
+    let first = add_item(&mut w, "First");
+    let (id, analyzer) = analyzed_with_brief(&mut w, "Second", "second");
+    w.store.pause_dispatch(Some("freeze"), Actor::User).unwrap();
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &single_after(&[first]));
+    assert_eq!(finished["waits_for"], json!(format!("#{first} (open)")));
+    assert_eq!(block_of(&w, id).0, BlockReason::Depends);
+    assert!(w.store.backlog_item(id).unwrap().go_at.is_some());
+    w.ok("backlog_done", &json!({ "id": first, "note": "by hand" }));
+    run_items(&mut w);
+    assert_eq!(
+        w.status(id),
+        BacklogStatus::Backlog,
+        "paused: nothing starts"
+    );
+    w.store.resume_dispatch(Actor::User).unwrap();
+    run_items(&mut w);
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
+}
+
+#[test]
+fn a_go_waits_for_an_installed_dependency_that_is_done_but_not_installed() {
+    let mut w = world();
+    w.config.update.project = "demo".parse().unwrap();
+    let first = add_item(&mut w, "First");
+    w.ok("backlog_done", &json!({ "id": first, "note": "by hand" }));
+    let (id, analyzer) = analyzed_with_brief(&mut w, "Second", "second");
+    let mut report = single_report();
+    report["installed"] = json!([first]);
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &report);
+    assert_eq!(
+        finished["waits_for"],
+        json!(format!("#{first} (merged, not installed)"))
+    );
+    assert_eq!(block_of(&w, id).0, BlockReason::Depends);
+    let item = w.store.backlog_item(id).unwrap();
+    assert!(item.go_at.is_some(), "the go is kept");
+    assert_eq!(item.uninstalled_deps, vec![first]);
+    assert_eq!(
+        w.store.board(true).unwrap().tasks.len(),
+        1,
+        "only the analyzer"
+    );
+}

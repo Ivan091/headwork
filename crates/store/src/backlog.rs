@@ -278,6 +278,20 @@ pub struct AnalysisFinish<'a> {
     /// Why the analyzer's `reject` closes the item: logged for the digest, and for a duplicate what waits on the item
     /// waits on the other one instead.
     pub closing: Option<&'a Closing>,
+    /// The items this one waits for, each with what it waits for, stored after the block and before any later move.
+    pub waits_for: &'a [(i64, DepNeeds)],
+    /// What a Go does besides `then`; `None` for any other outcome.
+    pub go: Option<AnalysisGo<'a>>,
+}
+
+/// How [`Store::finish_analysis`] carries out a Go: by `then`, unless the item cannot start now, when the go is recorded
+/// on it for the item runner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisGo<'a> {
+    /// The move made instead of `then` while a dependency holds the item: back to the backlog, where it is blocked for it.
+    pub held: BacklogMove<'a>,
+    /// Whether dispatch is paused, so nothing starts now: `then` is left out.
+    pub paused: bool,
 }
 
 /// What [`Store::finish_analysis`] did.
@@ -289,6 +303,8 @@ pub struct FinishedAnalysis {
     pub cancelled: Vec<BacklogItem>,
     /// The open children a live task works on, which a Drop leaves open ([`drop_cancels_child`]).
     pub kept_open: Vec<i64>,
+    /// The dependencies that hold the item.
+    pub waiting: WaitingDependencies,
 }
 
 impl<'a> BacklogMove<'a> {
@@ -1503,11 +1519,72 @@ const fn refused(id: i64, reason: String) -> StoreError {
     StoreError::BacklogRefused { id, reason }
 }
 
+/// Records the user's go on item `id` as headwork, so the item runner starts it once it can.
+fn record_analysis_go(tx: &Transaction<'_>, id: i64) -> Result<(), StoreError> {
+    tx.execute(
+        &format!(
+            "UPDATE backlog_items SET go_at = coalesce(go_at, {NOW}), updated_at = {NOW} WHERE id = ?1"
+        ),
+        params![id],
+    )?;
+    event(tx, Actor::Hook, None, EVENT_BACKLOG_EDITED, &load(tx, id)?)
+}
+
 /// Records "`item` depends on `dep`" after the dependency guard, and blocks an item in the backlog for `depends` while the
 /// dependency is not done. An item already blocked keeps its block; an edge that exists is left as it is.
 pub(crate) fn add_dependency(
     tx: &Transaction<'_>,
     item: i64,
+    dep: i64,
+    needs: DepNeeds,
+    by: Actor,
+    task: Option<TaskId>,
+) -> Result<(), StoreError> {
+    add_dependency_from(tx, (item, Standing::AsStored), dep, needs, by, task)
+}
+
+/// Where the dependency guard takes an item to stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// As the store holds it.
+    AsStored,
+    /// As an item in the backlog: the one whose analysis is finishing, which does not start before its dependencies are
+    /// stored.
+    Analyzed,
+}
+
+/// The dependency guard on "`from` depends on `to`", `from` taken to stand as `standing` says.
+fn check_edge(
+    conn: &Connection,
+    (from, standing): (&BacklogItem, Standing),
+    to: &BacklogItem,
+) -> Result<(), StoreError> {
+    let (status, returns_to) = match standing {
+        Standing::AsStored => (
+            from.draft.status.kind(),
+            from.draft.status.block().map(|block| block.before),
+        ),
+        Standing::Analyzed => (ItemStatus::Backlog, None),
+    };
+    check_dependency(
+        &edges(conn)?,
+        DepNode {
+            id: from.id,
+            status,
+            returns_to,
+        },
+        DepNode {
+            id: to.id,
+            status: to.draft.status.kind(),
+            returns_to: to.draft.status.block().map(|block| block.before),
+        },
+    )
+    .map_err(|refusal| refused(from.id, refusal.to_string()))
+}
+
+fn add_dependency_from(
+    tx: &Transaction<'_>,
+    (item, standing): (i64, Standing),
     dep: i64,
     needs: DepNeeds,
     by: Actor,
@@ -1530,20 +1607,7 @@ pub(crate) fn add_dependency(
         }
         return Ok(());
     }
-    check_dependency(
-        &edges(tx)?,
-        DepNode {
-            id: item,
-            status: from.draft.status.kind(),
-            returns_to: from.draft.status.block().map(|block| block.before),
-        },
-        DepNode {
-            id: dep,
-            status: to.draft.status.kind(),
-            returns_to: to.draft.status.block().map(|block| block.before),
-        },
-    )
-    .map_err(|refusal| refused(item, refusal.to_string()))?;
+    check_edge(tx, (&from, standing), &to)?;
     tx.execute(
         &format!(
             "INSERT INTO backlog_deps (item_id, depends_on_id, added_by_task, created_at, needs) VALUES (?1, ?2, ?3, {NOW}, ?4)"
@@ -2421,10 +2485,28 @@ impl Store {
         }
     }
 
+    /// Refuses, writing nothing, each of `deps` the analyzed item `id` cannot wait for: itself, an unknown or cancelled
+    /// item, or one that closes a cycle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::BacklogRefused`] with the dependency guard reason, [`StoreError::UnknownBacklogItem`], or a
+    /// read error.
+    pub fn check_analysis_dependencies(&self, id: i64, deps: &[i64]) -> Result<(), StoreError> {
+        let from = load(&self.conn, id)?;
+        for dep in deps {
+            let to = load(&self.conn, *dep)?;
+            check_edge(&self.conn, (&from, Standing::Analyzed), &to)?;
+        }
+        Ok(())
+    }
+
     /// Finishes the analysis of item `id` in one transaction, nothing moving when one move is refused
-    /// (`docs/backlog.md`, section 15, "The grill"): first the analysis block, then each child of the item that
-    /// [`drop_cancels_child`] takes is cancelled by `cancel_children`, then the follow-up move. Everything it returns is
-    /// read inside the transaction.
+    /// (`docs/backlog.md`, section 15, "The grill"): first the analysis block and the dependencies of `waits_for`, then each
+    /// child of the item that [`drop_cancels_child`] takes is cancelled by `cancel_children`, then the follow-up move. A Go
+    /// ([`AnalysisGo`]) of an item a dependency holds takes the move `held` instead, once the guard allows `then` too, and
+    /// records the go, as it does under a dispatch pause, where it makes no move. Everything it returns is read inside the
+    /// transaction.
     ///
     /// # Errors
     ///
@@ -2440,6 +2522,17 @@ impl Store {
         let before = load(&tx, id)?;
         let step = check(&tx, &before, &finish.block)?;
         let mut item = write_move(&tx, &before, &step, &finish.block)?;
+        for &(dep, needs) in finish.waits_for {
+            add_dependency_from(
+                &tx,
+                (id, Standing::Analyzed),
+                dep,
+                needs,
+                finish.block.by,
+                finish.block.actor_task,
+            )?;
+        }
+        let waiting = waiting_dependencies(&tx, id)?;
         let mut cancelled = Vec::new();
         let mut kept_open = Vec::new();
         if let Some(request) = &finish.cancel_children {
@@ -2467,15 +2560,30 @@ impl Store {
                 &serde_json::json!({ "item": id, "why": closing.why() }),
             )?;
         }
-        if let Some(request) = &finish.then {
+        let held = finish.go.as_ref().filter(|_| waiting.any());
+        let paused = finish.go.as_ref().is_some_and(|go| go.paused);
+        if let Some(request) = &finish.then
+            && (held.is_some() || !paused)
+        {
             let step = check(&tx, &item, request)?;
-            item = write_move(&tx, &item, &step, request)?;
+            match held {
+                Some(go) => {
+                    let step = check(&tx, &item, &go.held)?;
+                    item = write_move(&tx, &item, &step, &go.held)?;
+                }
+                None => item = write_move(&tx, &item, &step, request)?,
+            }
+        }
+        if held.is_some() || paused {
+            record_analysis_go(&tx, id)?;
+            item = load(&tx, id)?;
         }
         tx.commit()?;
         Ok(FinishedAnalysis {
             item,
             cancelled,
             kept_open,
+            waiting,
         })
     }
 

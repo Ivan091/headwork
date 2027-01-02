@@ -178,6 +178,8 @@ impl World {
             }),
             cancel_children: None,
             closing: None,
+            waits_for: &[],
+            go: None,
         };
         self.store.finish_analysis(id, &finish).unwrap();
         self.end_tasks();

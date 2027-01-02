@@ -577,6 +577,12 @@ pub(super) const TOOLS: &[ToolDef] = &[
                         },
                         "description": "Accepted actions on other open items, each stored there as a decision output.",
                     },
+                    "after": {
+                        "type": "array",
+                        "items": { "type": "integer" },
+                        "description": "`single`: items it waits for; a Go then starts it once they are done.",
+                    },
+                    "installed": { "type": "array", "items": { "type": "integer" }, "description": "As `after`, until installed." },
                     "done_by": { "type": "string", "description": "`reject`, already done: the item, PR or run that shows it." },
                     "duplicate_of": { "type": "integer", "description": "`reject`: the item that holds the same work." },
                     "park": {
@@ -1477,6 +1483,10 @@ impl<'a> Server<'a> {
                 let park = args.get("park").and_then(Value::as_str);
                 let title = args.get("title").and_then(Value::as_str);
                 let follow_ups = follow_ups_arg(args)?;
+                let waits = analysis::Waits {
+                    after: ids(args, "after")?,
+                    installed: ids(args, "installed")?,
+                };
                 let closing = headwork_core::backlog::Closing::new(
                     analyzer.item,
                     verdict,
@@ -1489,7 +1499,7 @@ impl<'a> Server<'a> {
                     &analyzer,
                     &report,
                     (verdict, park, title, closing.as_ref()),
-                    &follow_ups,
+                    (&follow_ups, &waits),
                 )?)
             }
             other => bail!("unknown tool `{other}`"),
